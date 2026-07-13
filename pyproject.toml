@@ -1,7 +1,21 @@
 [project]
 name = "kusama"
 version = "0.1.0"
-description = "Add your description here"
+description = "Agent-native data analysis and machine-learning studio"
 readme = "README.md"
 requires-python = ">=3.14"
-dependencies = []
+dependencies = [
+    "duckdb>=1.5.4",
+    "fastapi>=0.139.0",
+    "python-multipart>=0.0.32",
+    "supabase>=2.31.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "uvicorn>=0.51.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

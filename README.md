@@ -1,0 +1,48 @@
+# Kusama
+
+Kusama is an agent-native data and machine-learning studio. The first working
+slice imports CSV or Parquet files, normalizes them to immutable Parquet,
+profiles their schema and health with DuckDB, and exposes a read-only SQL view.
+
+## Local development
+
+Requirements: Bun, uv, Docker, and Chrome.
+
+```bash
+bun --cwd apps/web install
+uv sync
+apps/web/node_modules/.bin/supabase start
+```
+
+Start the API from the repository root:
+
+```bash
+eval "$(apps/web/node_modules/.bin/supabase status -o env)"
+SUPABASE_URL="$API_URL" \
+SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+uv run uvicorn kusama.api:app --reload
+```
+
+Start the web app in another terminal:
+
+```bash
+bun --cwd apps/web dev
+```
+
+Open [http://localhost:3000/datasets/new](http://localhost:3000/datasets/new).
+Uploads are capped at 50 MiB in this synchronous first slice.
+
+## Checks
+
+```bash
+uv run python -m pytest
+bun --cwd apps/web run typecheck
+bun --cwd apps/web run lint
+bun --cwd apps/web run test:e2e
+```
+
+The live import test additionally requires the API and Supabase to be running:
+
+```bash
+KUSAMA_LIVE_E2E=1 bun --cwd apps/web run test:e2e -- --project=desktop tests/dataset-import.spec.ts
+```

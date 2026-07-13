@@ -181,7 +181,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <aside className="fixed top-[52px] bottom-0 left-14 z-20 hidden w-[186px] border-r bg-background px-3 py-4 xl:block">
         <div className="mb-5 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-          PROJECTS <span>+</span>
+          PROJECTS{" "}
+          <Link href="/datasets/new" aria-label="Import dataset">
+            +
+          </Link>
         </div>
         <div className="font-mono text-[11px]">
           <p className="mb-2 text-muted-foreground">⌄ platform</p>
