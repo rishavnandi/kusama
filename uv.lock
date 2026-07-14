@@ -2,6 +2,11 @@ version = 1
 revision = 3
 requires-python = ">=3.14"
 
+[manifest]
+members = [
+    "kusama-api",
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.4"
@@ -306,9 +311,9 @@ wheels = [
 ]
 
 [[package]]
-name = "kusama"
+name = "kusama-api"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "apps/api" }
 dependencies = [
     { name = "duckdb" },
     { name = "fastapi" },

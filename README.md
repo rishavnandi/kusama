@@ -10,7 +10,7 @@ Requirements: Bun, uv, Docker, and Chrome.
 
 ```bash
 bun --cwd apps/web install
-uv sync
+uv sync --package kusama-api
 apps/web/node_modules/.bin/supabase start
 ```
 
@@ -20,7 +20,7 @@ Start the API from the repository root:
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 SUPABASE_URL="$API_URL" \
 SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
-uv run uvicorn kusama.api:app --reload
+uv run --package kusama-api uvicorn kusama.api:app --reload
 ```
 
 Start the web app in another terminal:
@@ -35,7 +35,7 @@ Uploads are capped at 50 MiB in this synchronous first slice.
 ## Checks
 
 ```bash
-uv run python -m pytest
+uv run --package kusama-api python -m pytest apps/api/tests
 bun --cwd apps/web run typecheck
 bun --cwd apps/web run lint
 bun --cwd apps/web run test:e2e
