@@ -5,11 +5,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from kusama.auth import authenticated_user_id
 from kusama.datasets import DatasetQueryError, QueryResult, profile_dataset, query_dataset
 from kusama.store import download_normalized, get_dataset, persist_dataset
 
@@ -47,6 +48,7 @@ def health() -> dict[str, str]:
 async def create_dataset(
     file: Annotated[UploadFile, File()],
     name: Annotated[str | None, Form()] = None,
+    user_id: str = Depends(authenticated_user_id),
 ) -> DatasetCreated:
     filename = Path(file.filename or "").name
     extension = Path(filename).suffix.lower()
@@ -75,6 +77,7 @@ async def create_dataset(
                 source,
                 normalized,
                 profile,
+                user_id,
             )
         except ValueError as error:
             raise HTTPException(400, str(error)) from error
@@ -86,9 +89,11 @@ async def create_dataset(
 
 
 @app.get("/datasets/{version_id}")
-def read_dataset(version_id: str) -> dict:
+def read_dataset(
+    version_id: str, user_id: str = Depends(authenticated_user_id)
+) -> dict:
     try:
-        return get_dataset(version_id)
+        return get_dataset(version_id, user_id)
     except ValueError as error:
         raise HTTPException(400, "Invalid dataset version ID") from error
     except Exception as error:
@@ -96,9 +101,13 @@ def read_dataset(version_id: str) -> dict:
 
 
 @app.post("/datasets/{version_id}/query", response_model=QueryResult)
-def run_query(version_id: str, request: DatasetQuery) -> QueryResult:
+def run_query(
+    version_id: str,
+    request: DatasetQuery,
+    user_id: str = Depends(authenticated_user_id),
+) -> QueryResult:
     try:
-        with download_normalized(version_id) as normalized:
+        with download_normalized(version_id, user_id) as normalized:
             return query_dataset(Path(normalized.name), request.sql)
     except DatasetQueryError as error:
         raise HTTPException(400, str(error)) from error

@@ -20,16 +20,22 @@ Start the API from the repository root:
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 SUPABASE_URL="$API_URL" \
 SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
+SUPABASE_ANON_KEY="$ANON_KEY" \
 uv run --package kusama-api uvicorn kusama.api:app --reload
 ```
 
 Start the web app in another terminal:
 
 ```bash
+eval "$(apps/web/node_modules/.bin/supabase status -o env)"
+NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$ANON_KEY" \
 bun --cwd apps/web dev
 ```
 
-Open [http://localhost:3000/datasets/new](http://localhost:3000/datasets/new).
+Open [http://localhost:3000/signup](http://localhost:3000/signup), create an
+account, and continue to the private dataset workspace. Local Supabase is
+configured with email confirmation disabled.
 Uploads are capped at 50 MiB in this synchronous first slice.
 
 ## Checks

@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import os
+from functools import lru_cache
+from typing import Annotated
+
+from fastapi import Header, HTTPException, status
+from supabase import Client, create_client
+
+
+@lru_cache(maxsize=1)
+def get_auth_client() -> Client:
+    url = os.environ.get("SUPABASE_URL")
+    key = os.environ.get("SUPABASE_ANON_KEY")
+    if not url or not key:
+        raise RuntimeError("SUPABASE_URL and SUPABASE_ANON_KEY must be configured")
+    return create_client(url, key)
+
+
+def authenticated_user_id(
+    authorization: Annotated[str | None, Header()] = None,
+) -> str:
+    scheme, _, token = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not token:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "A valid bearer token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    try:
+        response = get_auth_client().auth.get_user(token)
+        user = response.user if response else None
+    except Exception as error:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "A valid bearer token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from error
+
+    if not user:
+        raise HTTPException(
+            status.HTTP_401_UNAUTHORIZED,
+            "A valid bearer token is required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    return str(user.id)

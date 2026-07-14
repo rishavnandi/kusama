@@ -1,7 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-test("landing and product mock interactions", async ({ page, isMobile }) => {
-  test.skip(Boolean(isMobile), "Desktop workflow")
+test("landing routes unauthenticated users to sign in", async ({ page }) => {
   const consoleErrors: string[] = []
   page.on("console", (message) => {
     if (message.type() === "error") consoleErrors.push(message.text())
@@ -14,29 +13,18 @@ test("landing and product mock interactions", async ({ page, isMobile }) => {
   ).toBeVisible()
 
   await page.getByRole("link", { name: "Explore the interface" }).click()
-  await expect(page).toHaveURL(/datasets\/customer-churn/)
-  await page
-    .getByRole("textbox", { name: "Filter dataset columns" })
-    .fill("churn_score")
-  await expect(page.locator("tbody tr")).toHaveCount(1)
-  await expect(page.getByRole("cell", { name: "churn_score" })).toBeVisible()
-
-  await page.goto("/analysis/churn-drivers")
-  await page.getByRole("button", { name: "Pause plan" }).click()
-  await expect(page.getByText("PAUSED", { exact: true })).toBeVisible()
-  await expect(page.getByRole("button", { name: "Run plan" })).toBeVisible()
+  await expect(page).toHaveURL(/\/login$/)
+  await expect(
+    page.getByRole("heading", { name: "Sign in to your workspace" })
+  ).toBeVisible()
   expect(consoleErrors).toEqual([])
 })
 
-test("mobile dataset navigation remains usable", async ({ page, isMobile }) => {
-  test.skip(!isMobile, "Mobile workflow")
-  await page.goto("/datasets/customer-churn")
+test("signup form is available", async ({ page }) => {
+  await page.goto("/signup")
   await expect(
-    page.getByRole("heading", { name: "customer_churn_v3" })
+    page.getByRole("heading", { name: "Create your workspace" })
   ).toBeVisible()
-  await page.getByRole("button", { name: "Open navigation" }).click()
-  await expect(page.getByRole("heading", { name: "KUSAMA" })).toBeVisible()
-  await expect(
-    page.getByRole("navigation", { name: "Studio navigation" })
-  ).toBeVisible()
+  await expect(page.getByLabel("EMAIL")).toBeVisible()
+  await expect(page.getByLabel("PASSWORD")).toBeVisible()
 })

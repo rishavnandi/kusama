@@ -26,9 +26,13 @@ export type DatasetVersion = {
 
 export const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000"
 
-export async function getDataset(versionId: string): Promise<DatasetVersion> {
+export async function getDataset(
+  versionId: string,
+  accessToken: string
+): Promise<DatasetVersion> {
   const response = await fetch(`${apiUrl}/datasets/${versionId}`, {
     cache: "no-store",
+    headers: { authorization: `Bearer ${accessToken}` },
   })
   if (!response.ok) throw new Error("Dataset version not found")
   const dataset = (await response.json()) as DatasetVersion
