@@ -17,6 +17,10 @@ PROJECT_ID = "00000000-0000-0000-0000-000000000001"
 BUCKET = "datasets"
 
 
+class DatasetNotFoundError(Exception):
+    pass
+
+
 @lru_cache(maxsize=1)
 def get_client() -> Client:
     url = os.environ.get("SUPABASE_URL")
@@ -121,9 +125,11 @@ def get_dataset(version_id: str) -> dict:
         .table("dataset_versions")
         .select("*,datasets!inner(name,slug),dataset_columns(*)")
         .eq("id", version_id)
-        .single()
+        .maybe_single()
         .execute()
     )
+    if response.data is None:
+        raise DatasetNotFoundError(version_id)
     return response.data
 
 

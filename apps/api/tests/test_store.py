@@ -2,11 +2,13 @@ from __future__ import annotations
 
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from kusama import store
 from kusama.datasets import DatasetProfile
+from kusama.store import DatasetNotFoundError
 
 
 class FakeStorageBucket:
@@ -73,6 +75,32 @@ class FakeResponse(BytesIO):
 
     def __exit__(self, *_args):
         self.close()
+
+
+class EmptyDatasetQuery:
+    def select(self, *_args):
+        return self
+
+    def eq(self, *_args):
+        return self
+
+    def maybe_single(self):
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=None)
+
+
+class EmptyDatasetClient:
+    def table(self, _name):
+        return EmptyDatasetQuery()
+
+
+def test_get_dataset_maps_empty_result_to_not_found(monkeypatch):
+    monkeypatch.setattr(store, "get_client", lambda: EmptyDatasetClient())
+
+    with pytest.raises(DatasetNotFoundError):
+        store.get_dataset("00000000-0000-0000-0000-000000000000")
 
 
 def test_persist_dataset_attempts_database_cleanup_when_storage_cleanup_fails(

@@ -11,7 +11,12 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
 from kusama.datasets import DatasetQueryError, QueryResult, profile_dataset, query_dataset
-from kusama.store import download_normalized, get_dataset, persist_dataset
+from kusama.store import (
+    DatasetNotFoundError,
+    download_normalized,
+    get_dataset,
+    persist_dataset,
+)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
@@ -89,10 +94,10 @@ async def create_dataset(
 def read_dataset(version_id: str) -> dict:
     try:
         return get_dataset(version_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
     except ValueError as error:
         raise HTTPException(400, "Invalid dataset version ID") from error
-    except Exception as error:
-        raise HTTPException(404, "Dataset version not found") from error
 
 
 @app.post("/datasets/{version_id}/query", response_model=QueryResult)
@@ -102,7 +107,7 @@ def run_query(version_id: str, request: DatasetQuery) -> QueryResult:
             return query_dataset(Path(normalized.name), request.sql)
     except DatasetQueryError as error:
         raise HTTPException(400, str(error)) from error
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
     except ValueError as error:
         raise HTTPException(400, "Invalid dataset version ID") from error
-    except Exception as error:
-        raise HTTPException(404, "Dataset version not found") from error
