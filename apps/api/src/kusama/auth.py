@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import Header, HTTPException, status
 from supabase import Client, create_client
+from supabase_auth.errors import AuthApiError, AuthInvalidJwtError
 
 
 @lru_cache(maxsize=1)
@@ -31,7 +32,12 @@ def authenticated_user_id(
     try:
         response = get_auth_client().auth.get_user(token)
         user = response.user if response else None
-    except Exception as error:
+    except (AuthApiError, AuthInvalidJwtError) as error:
+        if not isinstance(error, AuthInvalidJwtError) and error.code not in {
+            "bad_jwt",
+            "invalid_jwt",
+        }:
+            raise
         raise HTTPException(
             status.HTTP_401_UNAUTHORIZED,
             "A valid bearer token is required",

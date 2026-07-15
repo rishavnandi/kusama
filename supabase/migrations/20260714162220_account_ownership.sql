@@ -37,34 +37,10 @@ using (
   )
 );
 
-create policy "Users can create their datasets"
-on public.datasets for insert
-to authenticated
-with check (
-  exists (
-    select 1 from public.projects
-    where projects.id = datasets.project_id
-      and projects.owner_id = (select auth.uid())
-  )
-);
-
 create policy "Users can read their dataset versions"
 on public.dataset_versions for select
 to authenticated
 using (
-  exists (
-    select 1
-    from public.datasets
-    join public.projects on projects.id = datasets.project_id
-    where datasets.id = dataset_versions.dataset_id
-      and projects.owner_id = (select auth.uid())
-  )
-);
-
-create policy "Users can create their dataset versions"
-on public.dataset_versions for insert
-to authenticated
-with check (
   exists (
     select 1
     from public.datasets

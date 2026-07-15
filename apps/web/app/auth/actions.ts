@@ -42,7 +42,7 @@ export async function signup(
 
   const supabase = await createClient()
   const { data, error } = await supabase.auth.signUp(values)
-  if (error) return { error: error.message }
+  if (error) return { error: "Unable to create account. Please try again." }
   if (!data.session) {
     return { error: "Email confirmations must be disabled for this auth flow." }
   }
