@@ -3,6 +3,8 @@ from __future__ import annotations
 from datetime import date, datetime, time
 from decimal import Decimal
 from math import isfinite
+import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -132,8 +134,27 @@ def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
         connection.close()
 
 
-def query_dataset(normalized: Path, sql: str) -> QueryResult:
+QUERY_TIMEOUT_SECONDS = float(
+    os.environ.get("KUSAMA_QUERY_TIMEOUT_SECONDS", "30")
+)
+
+
+def query_dataset(
+    normalized: Path,
+    sql: str,
+    timeout_seconds: float | None = QUERY_TIMEOUT_SECONDS,
+) -> QueryResult:
     connection = duckdb.connect()
+    timed_out = threading.Event()
+    timer = None
+    if timeout_seconds is not None:
+        def interrupt_query() -> None:
+            timed_out.set()
+            connection.interrupt()
+
+        timer = threading.Timer(timeout_seconds, interrupt_query)
+        timer.daemon = True
+        timer.start()
     try:
         statements = connection.extract_statements(sql)
         if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
@@ -152,6 +173,10 @@ def query_dataset(normalized: Path, sql: str) -> QueryResult:
             raise DatasetQueryError("Queries are limited to 1,000 result rows")
         return QueryResult(columns=columns, rows=rows)
     except duckdb.Error as error:
+        if timed_out.is_set():
+            raise DatasetQueryError("Query timed out") from error
         raise DatasetQueryError(str(error)) from error
     finally:
+        if timer is not None:
+            timer.cancel()
         connection.close()

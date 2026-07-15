@@ -38,6 +38,12 @@ dataset_agent = Agent(
     ),
 )
 
+_thread_locks: dict[str, asyncio.Lock] = {}
+
+
+def _get_thread_lock(thread_id: str) -> asyncio.Lock:
+    return _thread_locks.setdefault(thread_id, asyncio.Lock())
+
 
 @dataset_agent.tool
 def inspect_dataset(ctx: RunContext[DatasetAgentDeps]) -> dict:
@@ -79,30 +85,31 @@ async def stream_dataset_chat(
         user_id,
     )
     thread_id = thread["id"]
-    await asyncio.to_thread(append_agent_message, thread_id, "user", prompt)
-    history = ModelMessagesTypeAdapter.validate_python(thread["model_messages"])
-    deps = DatasetAgentDeps(version_id=version_id, user_id=user_id)
+    async with _get_thread_lock(thread_id):
+        await asyncio.to_thread(append_agent_message, thread_id, "user", prompt)
+        history = ModelMessagesTypeAdapter.validate_python(thread["model_messages"])
+        deps = DatasetAgentDeps(version_id=version_id, user_id=user_id)
 
-    yield {"type": "thread", "thread_id": thread_id}
-    async with dataset_agent.run_stream(
-        prompt,
-        deps=deps,
-        message_history=history,
-        usage_limits=UsageLimits(request_limit=8, tool_calls_limit=8),
-    ) as result:
-        async for delta in result.stream_text(delta=True):
-            yield {"type": "delta", "content": delta}
+        yield {"type": "thread", "thread_id": thread_id}
+        async with dataset_agent.run_stream(
+            prompt,
+            deps=deps,
+            message_history=history,
+            usage_limits=UsageLimits(request_limit=8, tool_calls_limit=8),
+        ) as result:
+            async for delta in result.stream_text(delta=True):
+                yield {"type": "delta", "content": delta}
 
-        output = await result.get_output()
-        message = await asyncio.to_thread(
-            append_agent_message,
-            thread_id,
-            "assistant",
-            output,
-        )
-        await asyncio.to_thread(
-            update_agent_history,
-            thread_id,
-            to_jsonable_python(result.all_messages()),
-        )
-        yield {"type": "done", "message": message}
+            output = await result.get_output()
+            message = await asyncio.to_thread(
+                append_agent_message,
+                thread_id,
+                "assistant",
+                output,
+            )
+            await asyncio.to_thread(
+                update_agent_history,
+                thread_id,
+                to_jsonable_python(result.all_messages()),
+            )
+            yield {"type": "done", "message": message}

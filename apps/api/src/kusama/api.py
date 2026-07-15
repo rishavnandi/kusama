@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -28,6 +29,7 @@ from kusama.workflows import enqueue_dataset, functions, inngest_client
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
+logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="Kusama API", version="0.1.0")
 app.add_middleware(
@@ -83,6 +85,7 @@ async def create_dataset(
     with TemporaryDirectory() as directory:
         source = Path(directory) / f"source{extension}"
         size = 0
+        version_id: str | None = None
         with source.open("wb") as output:
             while chunk := await file.read(CHUNK_SIZE):
                 size += len(chunk)
@@ -102,14 +105,24 @@ async def create_dataset(
             )
             await enqueue_dataset(version_id, user_id)
         except ValueError as error:
+            await _mark_failed_dataset(version_id, error)
             raise HTTPException(400, str(error)) from error
         except RuntimeError as error:
+            await _mark_failed_dataset(version_id, error)
             raise HTTPException(503, str(error)) from error
         except Exception as error:
-            if "version_id" in locals():
-                await run_in_threadpool(mark_dataset_failed, version_id, str(error))
+            await _mark_failed_dataset(version_id, error)
             raise HTTPException(503, "Dataset ingestion could not be queued") from error
     return DatasetCreated(version_id=version_id, status="processing")
+
+
+async def _mark_failed_dataset(version_id: str | None, error: Exception) -> None:
+    if version_id is None:
+        return
+    try:
+        await run_in_threadpool(mark_dataset_failed, version_id, str(error))
+    except Exception:
+        logger.exception("Failed to mark dataset version %s as failed", version_id)
 
 
 @app.get("/datasets/{version_id}")
@@ -178,6 +191,7 @@ def create_agent_message(
             ):
                 yield json.dumps(event) + "\n"
         except Exception:
+            logger.exception("Agent chat stream failed for dataset %s", version_id)
             yield json.dumps(
                 {
                     "type": "error",

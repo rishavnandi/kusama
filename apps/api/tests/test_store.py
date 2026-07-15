@@ -240,7 +240,7 @@ def test_create_pending_attempts_database_cleanup_when_storage_cleanup_fails(
     source = tmp_path / "source.csv"
     source.write_bytes(b"id,value\n1,test\n")
 
-    with pytest.raises(RuntimeError, match="storage cleanup failed"):
+    with pytest.raises(RuntimeError, match="database insert failed"):
         store.create_pending_dataset(
             "Dataset",
             "source.csv",
@@ -278,6 +278,27 @@ def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
         temporary.close()
 
     assert ("sign", "normalized.parquet", 60) in events
+
+
+def test_download_normalized_rejects_non_ready_dataset_without_download(
+    monkeypatch,
+):
+    events: list[tuple] = []
+    client = PersistenceClient(events)
+    monkeypatch.setattr(store, "get_client", lambda: client)
+    monkeypatch.setattr(
+        store,
+        "get_dataset",
+        lambda _version_id, _user_id: {
+            "normalized_path": "normalized.parquet",
+            "status": "processing",
+        },
+    )
+
+    with pytest.raises(ValueError, match="not complete"):
+        store.download_normalized("version-id", "user-id")
+
+    assert not any(event[0] == "sign" for event in events)
 
 
 def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):
@@ -347,3 +368,4 @@ def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):
     )
     assert ready["status"] == "ready"
     assert ready["row_count"] == 1
+    assert ready["updated_at"]

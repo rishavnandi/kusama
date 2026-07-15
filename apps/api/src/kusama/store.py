@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,7 @@ from supabase import Client, create_client
 from kusama.datasets import profile_dataset
 
 BUCKET = "datasets"
+logger = logging.getLogger(__name__)
 
 
 class DatasetNotFoundError(Exception):
@@ -129,11 +131,16 @@ def create_pending_dataset(
         ).execute()
         return str(version_id)
     except Exception:
-        try:
-            if uploaded:
+        logger.exception("Failed to create dataset version %s", version_id)
+        if uploaded:
+            try:
                 client.storage.from_(BUCKET).remove([source_path])
-        finally:
+            except Exception:
+                logger.exception("Failed to clean up uploaded source %s", source_path)
+        try:
             client.table("datasets").delete().eq("id", str(dataset_id)).execute()
+        except Exception:
+            logger.exception("Failed to clean up dataset %s", dataset_id)
         raise
 
 
@@ -335,13 +342,7 @@ def download_normalized(version_id: str, user_id: str) -> NamedTemporaryFile:
         raise ValueError("Dataset ingestion is not complete")
     temporary = NamedTemporaryFile(suffix=".parquet")
     try:
-        signed_url = get_client().storage.from_(BUCKET).create_signed_url(
-            dataset["normalized_path"], 60
-        )["signedURL"]
-        if not signed_url:
-            raise RuntimeError("Supabase did not return a download URL")
-        with urlopen(signed_url, timeout=60) as response:
-            shutil.copyfileobj(response, temporary, length=1024 * 1024)
+        _download_storage_object(dataset["normalized_path"], Path(temporary.name))
         temporary.flush()
         return temporary
     except Exception:
