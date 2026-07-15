@@ -1,0 +1,48 @@
+import { expect, test } from "@playwright/test"
+
+test("imports, inspects, and queries a real dataset", async ({ page }) => {
+  test.skip(!process.env.KUSAMA_LIVE_E2E, "Requires local API and Supabase")
+
+  await page.goto("/datasets/new")
+  await page.getByPlaceholder("Defaults to the file name").fill("QA customers")
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "customers.csv",
+    mimeType: "text/csv",
+    buffer: Buffer.from(
+      "customer_id,segment,monthly_charges\nc_1,small,42.5\nc_2,enterprise,79\nc_3,enterprise,\n"
+    ),
+  })
+  await page.getByRole("button", { name: "Import dataset" }).click()
+
+  await expect(page).toHaveURL(/\/datasets\/[0-9a-f-]{36}$/)
+  await expect(
+    page.getByRole("heading", { name: "QA customers" })
+  ).toBeVisible()
+  await expect(page.getByRole("cell", { name: "c_1" })).toBeVisible()
+
+  await page.reload()
+  await expect(
+    page.getByRole("heading", { name: "QA customers" })
+  ).toBeVisible()
+
+  await page.getByRole("tab", { name: "Health" }).click()
+  await expect(page.getByText("COMPLETENESS", { exact: true })).toBeVisible()
+  await page.getByRole("tab", { name: "History" }).click()
+  await expect(page.getByText("Version 1", { exact: true })).toBeVisible()
+
+  await page.getByRole("tab", { name: "Schema" }).click()
+  await expect(
+    page.getByRole("cell", { name: "monthly_charges" })
+  ).toBeVisible()
+
+  await page
+    .getByLabel("SQL query")
+    .fill(
+      "SELECT segment, count(*) AS customers FROM dataset GROUP BY segment ORDER BY customers DESC"
+    )
+  await page.getByRole("button", { name: "Run query" }).click()
+  await expect(page.getByRole("cell", { name: "enterprise" })).toBeVisible()
+  await expect(
+    page.locator("section").last().getByRole("cell", { name: "2", exact: true })
+  ).toBeVisible()
+})

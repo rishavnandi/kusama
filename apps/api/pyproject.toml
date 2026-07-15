@@ -1,0 +1,27 @@
+[project]
+name = "kusama-api"
+version = "0.1.0"
+description = "Kusama dataset ingestion and query API"
+requires-python = ">=3.14"
+dependencies = [
+    "duckdb>=1.5.4",
+    "fastapi>=0.139.0",
+    "python-multipart>=0.0.32",
+    "supabase>=2.31.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "uvicorn>=0.51.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.11.28,<0.12"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "kusama"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

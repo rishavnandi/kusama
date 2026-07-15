@@ -1,6 +1,7 @@
 "use client"
 
 import { useMemo, useState } from "react"
+import Link from "next/link"
 import {
   RiAddLine,
   RiMore2Line,
@@ -10,7 +11,7 @@ import {
 } from "@remixicon/react"
 
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Progress } from "@/components/ui/progress"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -66,10 +67,10 @@ export function DatasetExplorer() {
             <RiRefreshLine data-icon="inline-start" />
             Refresh
           </Button>
-          <Button size="sm">
+          <Link href="/datasets/new" className={buttonVariants({ size: "sm" })}>
             <RiAddLine data-icon="inline-start" />
-            New version
-          </Button>
+            Import dataset
+          </Link>
           <Button variant="outline" size="icon-sm" aria-label="More actions">
             <RiMore2Line />
           </Button>
