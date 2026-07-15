@@ -11,7 +11,9 @@ function credentials(formData: FormData) {
     .trim()
     .toLowerCase()
   const password = String(formData.get("password") ?? "")
-  if (!email || !email.includes("@")) return { error: "Enter a valid email." }
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return { error: "Enter a valid email." }
+  }
   if (password.length < 6) {
     return { error: "Password must be at least 6 characters." }
   }

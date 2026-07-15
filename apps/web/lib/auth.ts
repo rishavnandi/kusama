@@ -13,6 +13,7 @@ export async function requireUser() {
   const {
     data: { session },
   } = await supabase.auth.getSession()
+  // A missing session after getUser() means the auth cookies changed mid-request.
   if (!session) redirect("/login")
 
   return { user, accessToken: session.access_token }

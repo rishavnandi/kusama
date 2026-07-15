@@ -7,6 +7,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from uuid import UUID, uuid4
 
+from postgrest.exceptions import APIError
 from supabase import Client, create_client
 
 from kusama.datasets import DatasetProfile
@@ -49,7 +50,9 @@ def get_or_create_project(user_id: str) -> str:
             .execute()
         )
         return created.data[0]["id"]
-    except Exception:
+    except APIError as error:
+        if error.code != "23505":
+            raise
         response = (
             client.table("projects")
             .select("id")
