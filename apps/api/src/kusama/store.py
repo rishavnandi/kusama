@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.request import urlopen
 from uuid import UUID, uuid4
 
 from supabase import Client, create_client
@@ -104,9 +106,11 @@ def persist_dataset(
             ).execute()
         return str(version_id)
     except Exception:
-        if uploaded:
-            client.storage.from_(BUCKET).remove(uploaded)
-        client.table("datasets").delete().eq("id", str(dataset_id)).execute()
+        try:
+            if uploaded:
+                client.storage.from_(BUCKET).remove(uploaded)
+        finally:
+            client.table("datasets").delete().eq("id", str(dataset_id)).execute()
         raise
 
 
@@ -126,8 +130,16 @@ def get_dataset(version_id: str) -> dict:
 def download_normalized(version_id: str) -> NamedTemporaryFile:
     dataset = get_dataset(version_id)
     temporary = NamedTemporaryFile(suffix=".parquet")
-    temporary.write(
-        get_client().storage.from_(BUCKET).download(dataset["normalized_path"])
-    )
-    temporary.flush()
-    return temporary
+    try:
+        signed_url = get_client().storage.from_(BUCKET).create_signed_url(
+            dataset["normalized_path"], 60
+        )["signedURL"]
+        if not signed_url:
+            raise RuntimeError("Supabase did not return a download URL")
+        with urlopen(signed_url, timeout=60) as response:
+            shutil.copyfileobj(response, temporary, length=1024 * 1024)
+        temporary.flush()
+        return temporary
+    except Exception:
+        temporary.close()
+        raise

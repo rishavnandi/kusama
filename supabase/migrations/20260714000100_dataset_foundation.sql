@@ -44,6 +44,12 @@ create table public.dataset_columns (
   unique (dataset_version_id, position)
 );
 
+-- The unique (project_id, slug) constraint above already indexes project_id.
+create index dataset_versions_dataset_id_idx
+  on public.dataset_versions(dataset_id);
+create index dataset_columns_dataset_version_id_idx
+  on public.dataset_columns(dataset_version_id);
+
 alter table public.projects enable row level security;
 alter table public.datasets enable row level security;
 alter table public.dataset_versions enable row level security;

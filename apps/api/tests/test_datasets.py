@@ -52,3 +52,7 @@ def test_query_dataset_allows_selects_and_rejects_mutations(profiled_dataset):
 
     with pytest.raises(DatasetQueryError, match="file system operations are disabled"):
         query_dataset(normalized, "SELECT * FROM read_csv('/etc/passwd')")
+
+
+def test_dataset_query_error_is_not_a_value_error():
+    assert not issubclass(DatasetQueryError, ValueError)
