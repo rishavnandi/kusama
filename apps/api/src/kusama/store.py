@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -138,7 +139,11 @@ def create_pending_dataset(
 
 def mark_dataset_failed(version_id: str, message: str) -> None:
     get_client().table("dataset_versions").update(
-        {"status": "failed", "error_message": message}
+        {
+            "status": "failed",
+            "error_message": message,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
     ).eq("id", version_id).execute()
 
 
@@ -185,6 +190,7 @@ def process_dataset_version(version_id: str, user_id: str) -> str:
             {
                 "status": "ready",
                 "error_message": None,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
                 "row_count": profile.row_count,
                 "column_count": profile.column_count,
                 "size_bytes": profile.size_bytes,
