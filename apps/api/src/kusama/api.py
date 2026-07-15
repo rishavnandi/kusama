@@ -29,6 +29,8 @@ from kusama.workflows import enqueue_dataset, functions, inngest_client
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 CHUNK_SIZE = 1024 * 1024
+DATASET_REQUEST_ERROR = "Dataset could not be created."
+DATASET_INGESTION_ERROR = "Dataset ingestion could not be queued."
 logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="Kusama API", version="0.1.0")
@@ -105,22 +107,32 @@ async def create_dataset(
             )
             await enqueue_dataset(version_id, user_id)
         except ValueError as error:
-            await _mark_failed_dataset(version_id, error)
-            raise HTTPException(400, str(error)) from error
+            await _mark_failed_dataset(version_id, error, DATASET_REQUEST_ERROR)
+            raise HTTPException(400, DATASET_REQUEST_ERROR) from error
         except RuntimeError as error:
-            await _mark_failed_dataset(version_id, error)
-            raise HTTPException(503, str(error)) from error
+            await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
+            raise HTTPException(503, DATASET_INGESTION_ERROR) from error
         except Exception as error:
-            await _mark_failed_dataset(version_id, error)
-            raise HTTPException(503, "Dataset ingestion could not be queued") from error
+            await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
+            raise HTTPException(503, DATASET_INGESTION_ERROR) from error
     return DatasetCreated(version_id=version_id, status="processing")
 
 
-async def _mark_failed_dataset(version_id: str | None, error: Exception) -> None:
+async def _mark_failed_dataset(
+    version_id: str | None,
+    error: Exception,
+    public_message: str,
+) -> None:
+    logger.error(
+        "Dataset ingestion failed for version %s: %s",
+        version_id,
+        error,
+        exc_info=(type(error), error, error.__traceback__),
+    )
     if version_id is None:
         return
     try:
-        await run_in_threadpool(mark_dataset_failed, version_id, str(error))
+        await run_in_threadpool(mark_dataset_failed, version_id, public_message)
     except Exception:
         logger.exception("Failed to mark dataset version %s as failed", version_id)
 

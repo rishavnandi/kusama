@@ -283,9 +283,7 @@ def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
 def test_download_normalized_rejects_non_ready_dataset_without_download(
     monkeypatch,
 ):
-    events: list[tuple] = []
-    client = PersistenceClient(events)
-    monkeypatch.setattr(store, "get_client", lambda: client)
+    downloads: list[tuple] = []
     monkeypatch.setattr(
         store,
         "get_dataset",
@@ -294,11 +292,16 @@ def test_download_normalized_rejects_non_ready_dataset_without_download(
             "status": "processing",
         },
     )
+    monkeypatch.setattr(
+        store,
+        "_download_storage_object",
+        lambda *args: downloads.append(args),
+    )
 
     with pytest.raises(ValueError, match="not complete"):
         store.download_normalized("version-id", "user-id")
 
-    assert not any(event[0] == "sign" for event in events)
+    assert downloads == []
 
 
 def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):

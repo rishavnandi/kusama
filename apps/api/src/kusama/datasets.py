@@ -179,4 +179,5 @@ def query_dataset(
     finally:
         if timer is not None:
             timer.cancel()
+            timer.join()
         connection.close()

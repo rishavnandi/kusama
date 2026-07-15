@@ -10,6 +10,8 @@ from kusama.store import mark_dataset_failed, process_dataset_version
 
 DATASET_UPLOADED_EVENT = "kusama/dataset.uploaded"
 PROCESS_RETRIES = 3
+DATASET_FAILURE_MESSAGE = "Dataset ingestion failed."
+logger = logging.getLogger("uvicorn.error")
 
 inngest_client = inngest.Inngest(
     app_id="kusama",
@@ -17,7 +19,7 @@ inngest_client = inngest.Inngest(
         os.environ.get("INNGEST_SIGNING_KEY")
         or os.environ.get("INNGEST_EVENT_KEY")
     ),
-    logger=logging.getLogger("uvicorn.error"),
+    logger=logger,
 )
 
 
@@ -41,10 +43,20 @@ async def process_dataset(ctx: inngest.Context) -> dict[str, str]:
             )
         except Exception as error:
             if ctx.attempt >= PROCESS_RETRIES:
+                logger.error(
+                    "Dataset ingestion failed for version %s: %s",
+                    version_id,
+                    error,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
                 try:
-                    await asyncio.to_thread(mark_dataset_failed, version_id, str(error))
+                    await asyncio.to_thread(
+                        mark_dataset_failed,
+                        version_id,
+                        DATASET_FAILURE_MESSAGE,
+                    )
                 except Exception:
-                    logging.getLogger("uvicorn.error").exception(
+                    logger.exception(
                         "Failed to mark dataset version %s as failed",
                         version_id,
                     )
