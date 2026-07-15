@@ -1,7 +1,46 @@
+from types import SimpleNamespace
+
 import pytest
 from pydantic_ai.models.test import TestModel
 
 from kusama import agent
+from kusama.datasets import DatasetQueryError
+
+
+def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
+    class Normalized:
+        name = "/tmp/normalized.parquet"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(
+        agent,
+        "download_normalized",
+        lambda _version_id, _user_id: Normalized(),
+    )
+    def fail_query(*_args):
+        raise DatasetQueryError("Table with name train does not exist")
+
+    monkeypatch.setattr(agent, "query_dataset", fail_query)
+
+    result = agent.run_dataset_sql(
+        SimpleNamespace(
+            deps=agent.DatasetAgentDeps(version_id="version-1", user_id="user-1")
+        ),
+        "SELECT * FROM train",
+    )
+
+    assert result == {
+        "error": "Table with name train does not exist",
+        "hint": (
+            "The only available SQL table is `dataset`. Correct the query "
+            "to use FROM dataset and retry."
+        ),
+    }
 
 
 @pytest.mark.anyio

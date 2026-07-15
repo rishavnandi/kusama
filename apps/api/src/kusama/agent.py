@@ -9,7 +9,7 @@ from typing import AsyncIterator
 from pydantic_ai import Agent, ModelMessagesTypeAdapter, RunContext, UsageLimits
 from pydantic_core import to_jsonable_python
 
-from kusama.datasets import query_dataset
+from kusama.datasets import DatasetQueryError, query_dataset
 from kusama.store import (
     append_agent_message,
     download_normalized,
@@ -33,8 +33,10 @@ dataset_agent = Agent(
     instructions=(
         "You are Kusama's dataset analyst. Answer only from the selected dataset. "
         "Inspect its schema before making claims and use read-only SQL for quantitative "
-        "questions. Explain findings plainly, mention important caveats, and never invent "
-        "rows, columns, or statistics."
+        "questions. The SQL tool exposes exactly one table named `dataset`; always use "
+        "FROM dataset and never infer a table name from the file name. If a SQL tool "
+        "error is returned, correct the query and retry. Explain findings plainly, "
+        "mention important caveats, and never invent rows, columns, or statistics."
     ),
 )
 
@@ -63,9 +65,18 @@ def inspect_dataset(ctx: RunContext[DatasetAgentDeps]) -> dict:
 
 @dataset_agent.tool
 def run_dataset_sql(ctx: RunContext[DatasetAgentDeps], sql: str) -> dict:
-    """Run one read-only SQL query against the selected dataset."""
+    """Run read-only SQL against the selected dataset's ``dataset`` table."""
     with download_normalized(ctx.deps.version_id, ctx.deps.user_id) as normalized:
-        return query_dataset(Path(normalized.name), sql).model_dump()
+        try:
+            return query_dataset(Path(normalized.name), sql).model_dump()
+        except DatasetQueryError as error:
+            return {
+                "error": str(error),
+                "hint": (
+                    "The only available SQL table is `dataset`. Correct the query "
+                    "to use FROM dataset and retry."
+                ),
+            }
 
 
 @dataset_agent.tool
