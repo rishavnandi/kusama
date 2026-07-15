@@ -5,10 +5,136 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from postgrest.exceptions import APIError
 
 from kusama import store
 from kusama.datasets import DatasetProfile
 from kusama.store import DatasetNotFoundError
+
+
+class DatasetVersionQuery:
+    def __init__(self, data):
+        self.data = data
+
+    def select(self, _columns):
+        return self
+
+    def eq(self, _column, _value):
+        return self
+
+    def maybe_single(self):
+        return self
+
+    def execute(self):
+        return SimpleNamespace(data=self.data)
+
+
+class DatasetClient:
+    def __init__(self, data):
+        self.data = data
+
+    def table(self, name):
+        assert name == "dataset_versions"
+        return DatasetVersionQuery(self.data)
+
+
+def dataset_for(owner_id):
+    return {
+        "id": "20000000-0000-0000-0000-000000000001",
+        "datasets": {
+            "name": "Customers",
+            "slug": "customers",
+            "projects": {"owner_id": owner_id},
+        },
+        "dataset_columns": [],
+    }
+
+
+def test_get_dataset_allows_only_its_owner(monkeypatch):
+    owner_id = "10000000-0000-0000-0000-000000000001"
+    monkeypatch.setattr(
+        store, "get_client", lambda: DatasetClient(dataset_for(owner_id))
+    )
+
+    result = store.get_dataset("20000000-0000-0000-0000-000000000001", owner_id)
+
+    assert result["datasets"] == {"name": "Customers", "slug": "customers"}
+
+
+def test_get_dataset_hides_another_users_data(monkeypatch):
+    monkeypatch.setattr(
+        store,
+        "get_client",
+        lambda: DatasetClient(
+            dataset_for("10000000-0000-0000-0000-000000000001")
+        ),
+    )
+
+    with pytest.raises(DatasetNotFoundError, match="not found"):
+        store.get_dataset(
+            "20000000-0000-0000-0000-000000000001",
+            "10000000-0000-0000-0000-000000000002",
+        )
+
+
+class ProjectTable:
+    def __init__(self, insert_error):
+        self.insert_error = insert_error
+        self.operations = []
+        self.select_count = 0
+
+    def select(self, _columns):
+        self.operations.append("select")
+        self.select_count += 1
+        return self
+
+    def eq(self, _column, _value):
+        return self
+
+    def limit(self, _size):
+        return self
+
+    def insert(self, _values):
+        self.operations.append("insert")
+        return self
+
+    def execute(self):
+        if self.operations[-1] == "select":
+            data = [] if self.select_count == 1 else [{"id": "project-id"}]
+            return SimpleNamespace(data=data)
+        raise self.insert_error
+
+
+class ProjectClient:
+    def __init__(self, insert_error):
+        self.projects = ProjectTable(insert_error)
+
+    def table(self, name):
+        assert name == "projects"
+        return self.projects
+
+
+def test_get_or_create_project_reraises_non_conflict_errors(monkeypatch):
+    error = APIError({"code": "42501", "message": "permission denied"})
+    client = ProjectClient(error)
+    monkeypatch.setattr(store, "get_client", lambda: client)
+
+    with pytest.raises(APIError) as raised:
+        store.get_or_create_project("10000000-0000-0000-0000-000000000001")
+
+    assert raised.value is error
+    assert client.projects.operations == ["select", "insert"]
+
+
+def test_get_or_create_project_reselects_after_conflict(monkeypatch):
+    error = APIError({"code": "23505", "message": "duplicate key"})
+    client = ProjectClient(error)
+    monkeypatch.setattr(store, "get_client", lambda: client)
+
+    result = store.get_or_create_project("10000000-0000-0000-0000-000000000001")
+
+    assert result == "project-id"
+    assert client.projects.operations == ["select", "insert", "select"]
 
 
 class FakeStorageBucket:
@@ -51,7 +177,7 @@ class FakeTable:
         return self
 
 
-class FakeClient:
+class PersistenceClient:
     def __init__(self, events: list[tuple]):
         self.events = events
         self.bucket = FakeStorageBucket(events)
@@ -100,14 +226,18 @@ def test_get_dataset_maps_empty_result_to_not_found(monkeypatch):
     monkeypatch.setattr(store, "get_client", lambda: EmptyDatasetClient())
 
     with pytest.raises(DatasetNotFoundError):
-        store.get_dataset("00000000-0000-0000-0000-000000000000")
+        store.get_dataset(
+            "00000000-0000-0000-0000-000000000000",
+            "10000000-0000-0000-0000-000000000001",
+        )
 
 
 def test_persist_dataset_attempts_database_cleanup_when_storage_cleanup_fails(
     monkeypatch, tmp_path: Path
 ):
     events: list[tuple] = []
-    monkeypatch.setattr(store, "get_client", lambda: FakeClient(events))
+    monkeypatch.setattr(store, "get_client", lambda: PersistenceClient(events))
+    monkeypatch.setattr(store, "get_or_create_project", lambda _user_id: "project-id")
     source = tmp_path / "source.csv"
     normalized = tmp_path / "normalized.parquet"
     source.write_bytes(b"id,value\n1,test\n")
@@ -128,6 +258,7 @@ def test_persist_dataset_attempts_database_cleanup_when_storage_cleanup_fails(
                 columns=[],
                 preview=[],
             ),
+            "10000000-0000-0000-0000-000000000001",
         )
 
     remove_event = next(event for event in events if event[0] == "remove")
@@ -137,19 +268,19 @@ def test_persist_dataset_attempts_database_cleanup_when_storage_cleanup_fails(
 
 def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
     events: list[tuple] = []
-    client = FakeClient(events)
+    client = PersistenceClient(events)
     payload = b"parquet payload"
     monkeypatch.setattr(store, "get_client", lambda: client)
     monkeypatch.setattr(
         store,
         "get_dataset",
-        lambda _version_id: {"normalized_path": "normalized.parquet"},
+        lambda _version_id, _user_id: {"normalized_path": "normalized.parquet"},
     )
     monkeypatch.setattr(
         store, "urlopen", lambda *_args, **_kwargs: FakeResponse(payload)
     )
 
-    temporary = store.download_normalized("version-id")
+    temporary = store.download_normalized("version-id", "user-id")
     try:
         temporary.seek(0)
         assert temporary.read() == payload

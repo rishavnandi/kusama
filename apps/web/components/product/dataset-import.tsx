@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiUrl } from "@/lib/datasets"
+import { authenticatedFetch } from "@/lib/api-client"
 
 export function DatasetImport() {
   const router = useRouter()
@@ -31,7 +32,7 @@ export function DatasetImport() {
     if (name.trim()) data.append("name", name.trim())
 
     try {
-      const response = await fetch(`${apiUrl}/datasets`, {
+      const response = await authenticatedFetch(`${apiUrl}/datasets`, {
         method: "POST",
         body: data,
       })

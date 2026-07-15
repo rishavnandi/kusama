@@ -10,12 +10,14 @@ import {
   RiFlaskLine,
   RiHome5Line,
   RiMenuLine,
+  RiLogoutBoxRLine,
   RiRobot2Line,
   RiSearchLine,
   RiSettings4Line,
 } from "@remixicon/react"
 
 import { BrandMark } from "@/components/brand-mark"
+import { logout } from "@/app/auth/actions"
 import { buttonVariants } from "@/components/ui/button"
 import {
   Sheet,
@@ -101,7 +103,14 @@ function Navigation({ compact = false }: { compact?: boolean }) {
   )
 }
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({
+  children,
+  email,
+}: {
+  children: ReactNode
+  email: string
+}) {
+  const initials = email.slice(0, 2).toUpperCase()
   return (
     <div className="min-h-svh bg-background text-foreground">
       <header className="fixed inset-x-0 top-0 z-40 flex h-[52px] items-center border-b bg-background">
@@ -127,11 +136,20 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
           <div className="ml-auto flex items-center gap-2">
             <span className="hidden font-mono text-[10px] text-muted-foreground md:inline">
-              rishav@kusama.ai
+              {email}
             </span>
             <span className="grid size-8 place-items-center border font-mono text-[10px]">
-              RK
+              {initials}
             </span>
+            <form action={logout}>
+              <button
+                type="submit"
+                aria-label="Sign out"
+                className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
+              >
+                <RiLogoutBoxRLine />
+              </button>
+            </form>
             <Sheet>
               <SheetTrigger
                 className={buttonVariants({

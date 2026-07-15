@@ -9,11 +9,11 @@ from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from uuid import UUID, uuid4
 
+from postgrest.exceptions import APIError
 from supabase import Client, create_client
 
 from kusama.datasets import DatasetProfile
 
-PROJECT_ID = "00000000-0000-0000-0000-000000000001"
 BUCKET = "datasets"
 
 
@@ -37,18 +37,54 @@ def _slugify(value: str) -> str:
     return slug or "dataset"
 
 
+def get_or_create_project(user_id: str) -> str:
+    client = get_client()
+    response = (
+        client.table("projects")
+        .select("id")
+        .eq("owner_id", user_id)
+        .limit(1)
+        .execute()
+    )
+    if response.data:
+        return response.data[0]["id"]
+
+    try:
+        created = (
+            client.table("projects")
+            .insert({"name": "Personal workspace", "owner_id": user_id})
+            .execute()
+        )
+        return created.data[0]["id"]
+    except APIError as error:
+        if error.code != "23505":
+            raise
+        response = (
+            client.table("projects")
+            .select("id")
+            .eq("owner_id", user_id)
+            .limit(1)
+            .execute()
+        )
+        if response.data:
+            return response.data[0]["id"]
+        raise
+
+
 def persist_dataset(
     name: str,
     source_filename: str,
     source: Path,
     normalized: Path,
     profile: DatasetProfile,
+    user_id: str,
 ) -> str:
     client = get_client()
+    project_id = get_or_create_project(user_id)
     dataset_id = uuid4()
     version_id = uuid4()
     extension = source.suffix.lower()
-    prefix = f"local/{dataset_id}/{version_id}"
+    prefix = f"{user_id}/{dataset_id}/{version_id}"
     source_path = f"{prefix}/original{extension}"
     normalized_path = f"{prefix}/normalized.parquet"
     uploaded: list[str] = []
@@ -57,7 +93,13 @@ def persist_dataset(
         client.storage.from_(BUCKET).upload(
             source_path,
             source,
-            {"content-type": "text/csv" if extension == ".csv" else "application/vnd.apache.parquet"},
+            {
+                "content-type": (
+                    "text/csv"
+                    if extension == ".csv"
+                    else "application/vnd.apache.parquet"
+                )
+            },
         )
         uploaded.append(source_path)
         client.storage.from_(BUCKET).upload(
@@ -70,7 +112,7 @@ def persist_dataset(
         client.table("datasets").insert(
             {
                 "id": str(dataset_id),
-                "project_id": PROJECT_ID,
+                "project_id": project_id,
                 "name": name,
                 "slug": f"{_slugify(name)}-{str(dataset_id)[:8]}",
             }
@@ -118,23 +160,30 @@ def persist_dataset(
         raise
 
 
-def get_dataset(version_id: str) -> dict:
+def get_dataset(version_id: str, user_id: str) -> dict:
     UUID(version_id)
     response = (
         get_client()
         .table("dataset_versions")
-        .select("*,datasets!inner(name,slug),dataset_columns(*)")
+        .select(
+            "*,datasets!inner(name,slug,projects!inner(owner_id)),dataset_columns(*)"
+        )
         .eq("id", version_id)
         .maybe_single()
         .execute()
     )
     if response.data is None:
-        raise DatasetNotFoundError(version_id)
-    return response.data
+        raise DatasetNotFoundError("Dataset version not found")
+
+    dataset = response.data
+    if dataset["datasets"]["projects"]["owner_id"] != user_id:
+        raise DatasetNotFoundError("Dataset version not found")
+    dataset["datasets"].pop("projects")
+    return dataset
 
 
-def download_normalized(version_id: str) -> NamedTemporaryFile:
-    dataset = get_dataset(version_id)
+def download_normalized(version_id: str, user_id: str) -> NamedTemporaryFile:
+    dataset = get_dataset(version_id, user_id)
     temporary = NamedTemporaryFile(suffix=".parquet")
     try:
         signed_url = get_client().storage.from_(BUCKET).create_signed_url(

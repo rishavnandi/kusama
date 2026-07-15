@@ -17,6 +17,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { apiUrl, DatasetVersion, formatBytes } from "@/lib/datasets"
+import { authenticatedFetch } from "@/lib/api-client"
 
 type QueryResult = { columns: string[]; rows: unknown[][] }
 
@@ -41,11 +42,14 @@ export function DatasetVersionExplorer({
     setQuerying(true)
     setQueryError("")
     try {
-      const response = await fetch(`${apiUrl}/datasets/${dataset.id}/query`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ sql }),
-      })
+      const response = await authenticatedFetch(
+        `${apiUrl}/datasets/${dataset.id}/query`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ sql }),
+        }
+      )
       const body = await response.json()
       if (!response.ok) throw new Error(body.detail ?? "Query failed")
       setQueryResult(body)
