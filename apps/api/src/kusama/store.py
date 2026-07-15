@@ -221,7 +221,7 @@ def get_dataset(version_id: str, user_id: str) -> dict:
         .maybe_single()
         .execute()
     )
-    if response.data is None:
+    if response is None or response.data is None:
         raise DatasetNotFoundError("Dataset version not found")
 
     dataset = response.data
@@ -260,7 +260,7 @@ def get_or_create_agent_thread(version_id: str, user_id: str) -> dict:
         .maybe_single()
         .execute()
     )
-    if response.data:
+    if response is not None and response.data:
         return response.data
 
     try:
@@ -295,7 +295,7 @@ def get_agent_chat(version_id: str, user_id: str) -> dict:
         .maybe_single()
         .execute()
     )
-    if not response.data:
+    if response is None or not response.data:
         return {"thread_id": None, "messages": []}
     thread_id = response.data["id"]
     messages = (

@@ -231,6 +231,38 @@ def test_get_dataset_maps_empty_result_to_not_found(monkeypatch):
         )
 
 
+def test_get_agent_chat_returns_empty_history_when_thread_is_missing(monkeypatch):
+    class MissingThreadQuery:
+        def select(self, _columns):
+            return self
+
+        def eq(self, _column, _value):
+            return self
+
+        def maybe_single(self):
+            return self
+
+        def execute(self):
+            return None
+
+    class MissingThreadClient:
+        def table(self, name):
+            assert name == "agent_threads"
+            return MissingThreadQuery()
+
+    monkeypatch.setattr(
+        store,
+        "get_dataset",
+        lambda _version_id, _user_id: {"status": "ready"},
+    )
+    monkeypatch.setattr(store, "get_client", lambda: MissingThreadClient())
+
+    assert store.get_agent_chat("version-id", "user-id") == {
+        "thread_id": None,
+        "messages": [],
+    }
+
+
 def test_create_pending_attempts_database_cleanup_when_storage_cleanup_fails(
     monkeypatch, tmp_path: Path
 ):
