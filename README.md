@@ -46,7 +46,7 @@ account, and continue to the private dataset workspace. Local Supabase is
 configured with email confirmation disabled.
 Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
-`KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5-mini` model.
+`KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
 
 ## Checks
 

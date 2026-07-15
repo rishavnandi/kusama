@@ -24,9 +24,40 @@ type ChatMessage = {
 
 type StreamEvent =
   | { type: "thread"; thread_id: string }
+  | {
+      type: "tool-start"
+      tool_call_id: string
+      tool: string
+    }
+  | {
+      type: "tool-end"
+      tool_call_id: string
+      tool: string
+      status: "success" | "failed" | "denied" | "interrupted"
+    }
   | { type: "delta"; content: string }
   | { type: "done"; message: ChatMessage }
   | { type: "error"; message: string }
+
+type ToolActivity = {
+  id: string
+  tool: string
+  status: "running" | "success" | "failed" | "denied" | "interrupted"
+}
+
+function toolLabel(tool: string) {
+  const labels: Record<string, string> = {
+    inspect_dataset: "Inspecting the dataset",
+    run_dataset_sql: "Analyzing with SQL",
+    compare_dataset_versions: "Comparing dataset versions",
+    web_search: "Searching the web",
+    search: "Searching the web",
+  }
+  return (
+    labels[tool] ??
+    tool.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase())
+  )
+}
 
 export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
@@ -34,6 +65,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState("")
+  const [activities, setActivities] = useState<ToolActivity[]>([])
 
   useEffect(() => {
     let cancelled = false
@@ -80,6 +112,19 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
           message.id === assistantId ? event.message : message
         )
       )
+    } else if (event.type === "tool-start") {
+      setActivities((current) => [
+        ...current,
+        { id: event.tool_call_id, tool: event.tool, status: "running" },
+      ])
+    } else if (event.type === "tool-end") {
+      setActivities((current) =>
+        current.map((activity) =>
+          activity.id === event.tool_call_id
+            ? { ...activity, status: event.status }
+            : activity
+        )
+      )
     } else if (event.type === "error") {
       throw new Error(event.message)
     }
@@ -99,6 +144,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     ])
     setInput("")
     setError("")
+    setActivities([])
     setRunning(true)
 
     try {
@@ -133,6 +179,13 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     } catch (reason) {
       setMessages((current) =>
         current.filter((message) => message.id !== assistantId)
+      )
+      setActivities((current) =>
+        current.map((activity) =>
+          activity.status === "running"
+            ? { ...activity, status: "failed" }
+            : activity
+        )
       )
       setError(
         reason instanceof Error ? reason.message : "The agent could not respond"
@@ -172,6 +225,64 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
         <div className="border-b px-4 py-3 font-mono text-[10px] text-muted-foreground">
           ANALYSIS THREAD · SCHEMA + READ-ONLY SQL
         </div>
+        {activities.length > 0 && (
+          <div
+            className="border-b bg-muted/15 px-4 py-3"
+            aria-live="polite"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="font-mono text-[9px] tracking-[0.18em] text-primary">
+                {running ? "WORKING" : "ACTIVITY"}
+              </span>
+              {running && (
+                <span className="font-mono text-[9px] text-muted-foreground">
+                  {activities.filter((activity) => activity.status === "running")
+                    .length > 0
+                    ? "LIVE"
+                    : "FINISHING"}
+                </span>
+              )}
+            </div>
+            <div className="space-y-1.5">
+              {activities.map((activity) => (
+                <div
+                  key={activity.id}
+                  className="flex items-center gap-2 text-xs"
+                >
+                  <span
+                    className={`grid size-4 place-items-center rounded-full border font-mono text-[9px] ${
+                      activity.status === "running"
+                        ? "animate-pulse border-primary text-primary"
+                        : activity.status === "success"
+                          ? "border-success/50 text-success"
+                          : "border-destructive/50 text-destructive"
+                    }`}
+                  >
+                    {activity.status === "running"
+                      ? "·"
+                      : activity.status === "success"
+                        ? "✓"
+                        : "!"}
+                  </span>
+                  <span
+                    className={
+                      activity.status === "running"
+                        ? "text-foreground"
+                        : "text-muted-foreground"
+                    }
+                  >
+                    {toolLabel(activity.tool)}
+                  </span>
+                  {activity.status === "running" && (
+                    <span className="ml-auto font-mono text-[9px] text-muted-foreground">
+                      running
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4 sm:p-6">
           {loading ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">

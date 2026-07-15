@@ -7,7 +7,9 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from pydantic_ai import Agent, ModelMessagesTypeAdapter, RunContext, UsageLimits
+from pydantic_ai.messages import PartDeltaEvent, TextPartDelta, ToolCallEvent, ToolResultEvent
 from pydantic_core import to_jsonable_python
+from pydantic_ai.run import AgentRunResultEvent
 
 from kusama.datasets import DatasetQueryError, query_dataset
 from kusama.store import (
@@ -27,7 +29,7 @@ class DatasetAgentDeps:
 
 
 dataset_agent = Agent(
-    os.environ.get("KUSAMA_AGENT_MODEL", "openai:gpt-5-mini"),
+    os.environ.get("KUSAMA_AGENT_MODEL", "openai:gpt-5.4-nano"),
     deps_type=DatasetAgentDeps,
     defer_model_check=True,
     instructions=(
@@ -102,25 +104,50 @@ async def stream_dataset_chat(
         deps = DatasetAgentDeps(version_id=version_id, user_id=user_id)
 
         yield {"type": "thread", "thread_id": thread_id}
-        async with dataset_agent.run_stream(
+        run_result = None
+        async with dataset_agent.run_stream_events(
             prompt,
             deps=deps,
             message_history=history,
             usage_limits=UsageLimits(request_limit=8, tool_calls_limit=8),
-        ) as result:
-            async for delta in result.stream_text(delta=True):
-                yield {"type": "delta", "content": delta}
+        ) as events:
+            async for event in events:
+                if isinstance(event, ToolCallEvent):
+                    yield {
+                        "type": "tool-start",
+                        "tool_call_id": event.tool_call_id,
+                        "tool": event.part.tool_name,
+                    }
+                elif isinstance(event, ToolResultEvent):
+                    yield {
+                        "type": "tool-end",
+                        "tool_call_id": event.tool_call_id,
+                        "tool": event.part.tool_name,
+                        "status": event.part.outcome,
+                    }
+                elif isinstance(event, PartDeltaEvent) and isinstance(
+                    event.delta, TextPartDelta
+                ):
+                    if event.delta.content_delta:
+                        yield {
+                            "type": "delta",
+                            "content": event.delta.content_delta,
+                        }
+                elif isinstance(event, AgentRunResultEvent):
+                    run_result = event.result
 
-            output = await result.get_output()
-            message = await asyncio.to_thread(
-                append_agent_message,
-                thread_id,
-                "assistant",
-                output,
-            )
-            await asyncio.to_thread(
-                update_agent_history,
-                thread_id,
-                to_jsonable_python(result.all_messages()),
-            )
-            yield {"type": "done", "message": message}
+        if run_result is None:
+            raise RuntimeError("Agent completed without a result")
+
+        message = await asyncio.to_thread(
+            append_agent_message,
+            thread_id,
+            "assistant",
+            run_result.output,
+        )
+        await asyncio.to_thread(
+            update_agent_history,
+            thread_id,
+            to_jsonable_python(run_result.all_messages()),
+        )
+        yield {"type": "done", "message": message}
