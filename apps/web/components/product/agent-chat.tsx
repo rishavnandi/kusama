@@ -6,7 +6,6 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
   RiArrowLeftLine,
-  RiDeleteBinLine,
   RiAddLine,
   RiLoader4Line,
   RiSendPlane2Line,
@@ -266,17 +265,6 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
               <RiAddLine data-icon="inline-start" />
             )}
             New chat
-          </Button>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            onClick={() => void startNewChat()}
-            disabled={running || loading || deleting || messages.length === 0}
-            aria-label="Delete current chat"
-            title="Delete current chat"
-          >
-            <RiDeleteBinLine />
           </Button>
           <Link
             href={`/datasets/${dataset.id}`}
