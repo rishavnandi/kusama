@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.request import urlopen
 from uuid import UUID, uuid4
 
 from postgrest.exceptions import APIError
@@ -13,6 +15,10 @@ from supabase import Client, create_client
 from kusama.datasets import DatasetProfile
 
 BUCKET = "datasets"
+
+
+class DatasetNotFoundError(Exception):
+    pass
 
 
 @lru_cache(maxsize=1)
@@ -87,7 +93,13 @@ def persist_dataset(
         client.storage.from_(BUCKET).upload(
             source_path,
             source,
-            {"content-type": "text/csv" if extension == ".csv" else "application/vnd.apache.parquet"},
+            {
+                "content-type": (
+                    "text/csv"
+                    if extension == ".csv"
+                    else "application/vnd.apache.parquet"
+                )
+            },
         )
         uploaded.append(source_path)
         client.storage.from_(BUCKET).upload(
@@ -140,9 +152,11 @@ def persist_dataset(
             ).execute()
         return str(version_id)
     except Exception:
-        if uploaded:
-            client.storage.from_(BUCKET).remove(uploaded)
-        client.table("datasets").delete().eq("id", str(dataset_id)).execute()
+        try:
+            if uploaded:
+                client.storage.from_(BUCKET).remove(uploaded)
+        finally:
+            client.table("datasets").delete().eq("id", str(dataset_id)).execute()
         raise
 
 
@@ -155,12 +169,15 @@ def get_dataset(version_id: str, user_id: str) -> dict:
             "*,datasets!inner(name,slug,projects!inner(owner_id)),dataset_columns(*)"
         )
         .eq("id", version_id)
-        .single()
+        .maybe_single()
         .execute()
     )
+    if response.data is None:
+        raise DatasetNotFoundError("Dataset version not found")
+
     dataset = response.data
     if dataset["datasets"]["projects"]["owner_id"] != user_id:
-        raise LookupError("Dataset version not found")
+        raise DatasetNotFoundError("Dataset version not found")
     dataset["datasets"].pop("projects")
     return dataset
 
@@ -168,8 +185,16 @@ def get_dataset(version_id: str, user_id: str) -> dict:
 def download_normalized(version_id: str, user_id: str) -> NamedTemporaryFile:
     dataset = get_dataset(version_id, user_id)
     temporary = NamedTemporaryFile(suffix=".parquet")
-    temporary.write(
-        get_client().storage.from_(BUCKET).download(dataset["normalized_path"])
-    )
-    temporary.flush()
-    return temporary
+    try:
+        signed_url = get_client().storage.from_(BUCKET).create_signed_url(
+            dataset["normalized_path"], 60
+        )["signedURL"]
+        if not signed_url:
+            raise RuntimeError("Supabase did not return a download URL")
+        with urlopen(signed_url, timeout=60) as response:
+            shutil.copyfileobj(response, temporary, length=1024 * 1024)
+        temporary.flush()
+        return temporary
+    except Exception:
+        temporary.close()
+        raise

@@ -33,7 +33,7 @@ class QueryResult(BaseModel):
     rows: list[list[Any]]
 
 
-class DatasetQueryError(ValueError):
+class DatasetQueryError(Exception):
     pass
 
 
