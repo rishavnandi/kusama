@@ -1,7 +1,10 @@
 import { expect, test } from "@playwright/test"
 
 test("imports, inspects, and queries a real dataset", async ({ page }) => {
-  test.skip(!process.env.KUSAMA_LIVE_E2E, "Requires local API and Supabase")
+  test.skip(
+    !process.env.KUSAMA_LIVE_E2E,
+    "Requires local API, Supabase, and Inngest"
+  )
 
   await page.goto("/signup")
   await page.getByLabel("EMAIL").fill(`qa-${Date.now()}@kusama.local`)
@@ -23,7 +26,9 @@ test("imports, inspects, and queries a real dataset", async ({ page }) => {
   await expect(
     page.getByRole("heading", { name: "QA customers" })
   ).toBeVisible()
-  await expect(page.getByRole("cell", { name: "c_1" })).toBeVisible()
+  await expect(page.getByRole("cell", { name: "c_1" })).toBeVisible({
+    timeout: 30_000,
+  })
 
   await page.reload()
   await expect(

@@ -21,7 +21,15 @@ eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 SUPABASE_URL="$API_URL" \
 SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
 SUPABASE_ANON_KEY="$ANON_KEY" \
+INNGEST_DEV=1 \
+OPENAI_API_KEY="$OPENAI_API_KEY" \
 uv run --package kusama-api uvicorn kusama.api:app --reload
+```
+
+Start the Inngest Dev Server in another terminal:
+
+```bash
+bun --cwd apps/web run inngest
 ```
 
 Start the web app in another terminal:
@@ -36,7 +44,9 @@ bun --cwd apps/web dev
 Open [http://localhost:3000/signup](http://localhost:3000/signup), create an
 account, and continue to the private dataset workspace. Local Supabase is
 configured with email confirmation disabled.
-Uploads are capped at 50 MiB in this synchronous first slice.
+Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
+background; the dataset page updates when processing finishes. Set
+`KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5-mini` model.
 
 ## Checks
 

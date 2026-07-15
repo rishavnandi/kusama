@@ -8,7 +8,6 @@ import pytest
 from postgrest.exceptions import APIError
 
 from kusama import store
-from kusama.datasets import DatasetProfile
 from kusama.store import DatasetNotFoundError
 
 
@@ -232,37 +231,25 @@ def test_get_dataset_maps_empty_result_to_not_found(monkeypatch):
         )
 
 
-def test_persist_dataset_attempts_database_cleanup_when_storage_cleanup_fails(
+def test_create_pending_attempts_database_cleanup_when_storage_cleanup_fails(
     monkeypatch, tmp_path: Path
 ):
     events: list[tuple] = []
     monkeypatch.setattr(store, "get_client", lambda: PersistenceClient(events))
     monkeypatch.setattr(store, "get_or_create_project", lambda _user_id: "project-id")
     source = tmp_path / "source.csv"
-    normalized = tmp_path / "normalized.parquet"
     source.write_bytes(b"id,value\n1,test\n")
-    normalized.write_bytes(b"parquet")
 
     with pytest.raises(RuntimeError, match="storage cleanup failed"):
-        store.persist_dataset(
+        store.create_pending_dataset(
             "Dataset",
             "source.csv",
             source,
-            normalized,
-            DatasetProfile(
-                row_count=1,
-                column_count=0,
-                size_bytes=7,
-                completeness=100,
-                duplicate_percentage=0,
-                columns=[],
-                preview=[],
-            ),
             "10000000-0000-0000-0000-000000000001",
         )
 
     remove_event = next(event for event in events if event[0] == "remove")
-    assert remove_event[1] == [events[0][1], events[1][1]]
+    assert remove_event[1] == [events[0][1]]
     assert ("delete", "datasets") in events
 
 
@@ -274,7 +261,10 @@ def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
     monkeypatch.setattr(
         store,
         "get_dataset",
-        lambda _version_id, _user_id: {"normalized_path": "normalized.parquet"},
+        lambda _version_id, _user_id: {
+            "normalized_path": "normalized.parquet",
+            "status": "ready",
+        },
     )
     monkeypatch.setattr(
         store, "urlopen", lambda *_args, **_kwargs: FakeResponse(payload)
@@ -288,3 +278,72 @@ def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
         temporary.close()
 
     assert ("sign", "normalized.parquet", 60) in events
+
+
+def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):
+    events = []
+
+    class Bucket:
+        def upload(self, path, source, options):
+            events.append(("upload", path, source.exists(), options["upsert"]))
+
+    class Table:
+        def __init__(self, name):
+            self.name = name
+
+        def delete(self):
+            events.append(("delete", self.name))
+            return self
+
+        def insert(self, values):
+            events.append(("insert", self.name, values))
+            return self
+
+        def update(self, values):
+            events.append(("update", self.name, values))
+            return self
+
+        def eq(self, *_args):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[])
+
+    class Client:
+        class Storage:
+            def from_(self, _bucket):
+                return Bucket()
+
+        storage = Storage()
+
+        def table(self, name):
+            return Table(name)
+
+    monkeypatch.setattr(
+        store,
+        "get_dataset",
+        lambda _version_id, _user_id: {
+            "status": "processing",
+            "source_format": "csv",
+            "source_path": "source.csv",
+            "normalized_path": "normalized.parquet",
+        },
+    )
+    monkeypatch.setattr(
+        store,
+        "_download_storage_object",
+        lambda _path, destination: destination.write_text("id\n1\n"),
+    )
+    monkeypatch.setattr(store, "get_client", lambda: Client())
+
+    result = store.process_dataset_version("version-id", "user-id")
+
+    assert result == "version-id"
+    assert ("upload", "normalized.parquet", True, "true") in events
+    ready = next(
+        event[2]
+        for event in events
+        if event[0] == "update" and event[1] == "dataset_versions"
+    )
+    assert ready["status"] == "ready"
+    assert ready["row_count"] == 1

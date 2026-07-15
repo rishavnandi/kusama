@@ -9,6 +9,7 @@
     "start": "next start",
     "lint": "eslint",
     "format": "prettier --write \"**/*.{ts,tsx}\"",
+    "inngest": "inngest dev -u http://localhost:8000/api/inngest",
     "typecheck": "tsc --noEmit",
     "test:e2e": "playwright test"
   },
@@ -35,10 +36,14 @@
     "@types/react-dom": "^19",
     "eslint": "^9",
     "eslint-config-next": "16.2.6",
+    "inngest-cli": "^1.37.0",
     "prettier": "^3.8.3",
     "prettier-plugin-tailwindcss": "^0.8.0",
     "supabase": "^2.109.1",
     "tailwindcss": "^4",
     "typescript": "^5"
-  }
+  },
+  "trustedDependencies": [
+    "inngest-cli"
+  ]
 }

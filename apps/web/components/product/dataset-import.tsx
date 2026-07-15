@@ -111,7 +111,7 @@ export function DatasetImport() {
 
         <div className="flex items-center justify-between border-t p-4">
           <span className="font-mono text-[9px] text-muted-foreground">
-            {submitting ? "UPLOADING · NORMALIZING · PROFILING" : "READY"}
+            {submitting ? "UPLOADING · QUEUING INGESTION" : "READY"}
           </span>
           <Button type="submit" disabled={!file || submitting}>
             {submitting ? (

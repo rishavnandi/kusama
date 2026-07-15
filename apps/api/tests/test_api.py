@@ -15,36 +15,41 @@ def client():
     api.app.dependency_overrides.clear()
 
 
-def test_uploads_and_profiles_csv(monkeypatch, client):
+def test_uploads_and_queues_csv(monkeypatch, client):
     captured = {}
 
-    def persist(name, filename, source, normalized, profile, user_id):
+    def create_pending(name, filename, source, user_id):
         captured.update(
             name=name,
             filename=filename,
-            normalized_exists=normalized.exists(),
-            rows=profile.row_count,
+            source_exists=source.exists(),
             user_id=user_id,
         )
         return "1f4cd7c5-34b8-4b27-98b5-71133ec69f1f"
 
-    monkeypatch.setattr(api, "persist_dataset", persist)
+    async def enqueue(version_id, user_id):
+        captured.update(enqueued_version_id=version_id, enqueued_user_id=user_id)
+
+    monkeypatch.setattr(api, "create_pending_dataset", create_pending)
+    monkeypatch.setattr(api, "enqueue_dataset", enqueue)
     response = client.post(
         "/datasets",
         data={"name": "Customer churn"},
         files={"file": ("customers.csv", b"id,churned\n1,true\n2,false\n")},
     )
 
-    assert response.status_code == 201
+    assert response.status_code == 202
     assert response.json() == {
-        "version_id": "1f4cd7c5-34b8-4b27-98b5-71133ec69f1f"
+        "version_id": "1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
+        "status": "processing",
     }
     assert captured == {
         "name": "Customer churn",
         "filename": "customers.csv",
-        "normalized_exists": True,
-        "rows": 2,
+        "source_exists": True,
         "user_id": USER_ID,
+        "enqueued_version_id": "1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
+        "enqueued_user_id": USER_ID,
     }
 
 
@@ -114,3 +119,33 @@ def test_run_query_surfaces_backend_failures(monkeypatch, client):
     )
 
     assert response.status_code == 500
+
+
+def test_agent_chat_streams_ndjson(monkeypatch, client):
+    monkeypatch.setattr(
+        api,
+        "get_dataset",
+        lambda _version_id, _user_id: {"status": "ready"},
+    )
+
+    async def stream(_version_id, _user_id, _prompt):
+        yield {"type": "thread", "thread_id": "thread-1"}
+        yield {"type": "delta", "content": "Hello"}
+        yield {
+            "type": "done",
+            "message": {"id": 1, "role": "assistant", "content": "Hello"},
+        }
+
+    monkeypatch.setattr(api, "stream_dataset_chat", stream)
+    response = client.post(
+        "/datasets/version-1/chat",
+        json={"message": "Summarize this dataset"},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/x-ndjson")
+    assert response.text.splitlines() == [
+        '{"type": "thread", "thread_id": "thread-1"}',
+        '{"type": "delta", "content": "Hello"}',
+        '{"type": "done", "message": {"id": 1, "role": "assistant", "content": "Hello"}}',
+    ]
