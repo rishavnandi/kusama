@@ -10,7 +10,7 @@ from typing import Annotated
 import inngest.fast_api
 from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from starlette.concurrency import run_in_threadpool
 
@@ -20,6 +20,7 @@ from kusama.datasets import DatasetQueryError, QueryResult, query_dataset
 from kusama.store import (
     DatasetNotFoundError,
     create_pending_dataset,
+    delete_agent_thread,
     download_normalized,
     get_agent_chat,
     get_dataset,
@@ -212,6 +213,20 @@ def create_agent_message(
             ) + "\n"
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.delete("/datasets/{version_id}/chat", status_code=status.HTTP_204_NO_CONTENT)
+def delete_agent_chat(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        delete_agent_thread(version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid dataset version ID") from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 inngest.fast_api.serve(app, inngest_client, functions)

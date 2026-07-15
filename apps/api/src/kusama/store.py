@@ -310,6 +310,13 @@ def get_agent_chat(version_id: str, user_id: str) -> dict:
     return {"thread_id": thread_id, "messages": messages}
 
 
+def delete_agent_thread(version_id: str, user_id: str) -> None:
+    get_dataset(version_id, user_id)
+    get_client().table("agent_threads").delete().eq(
+        "dataset_version_id", version_id
+    ).eq("owner_id", user_id).execute()
+
+
 def append_agent_message(thread_id: str, role: str, content: str) -> dict:
     response = (
         get_client()

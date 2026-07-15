@@ -149,3 +149,16 @@ def test_agent_chat_streams_ndjson(monkeypatch, client):
         '{"type": "delta", "content": "Hello"}',
         '{"type": "done", "message": {"id": 1, "role": "assistant", "content": "Hello"}}',
     ]
+
+
+def test_delete_agent_chat(monkeypatch, client):
+    captured = {}
+
+    def delete_thread(version_id, user_id):
+        captured.update(version_id=version_id, user_id=user_id)
+
+    monkeypatch.setattr(api, "delete_agent_thread", delete_thread)
+    response = client.delete("/datasets/version-1/chat")
+
+    assert response.status_code == 204
+    assert captured == {"version_id": "version-1", "user_id": USER_ID}

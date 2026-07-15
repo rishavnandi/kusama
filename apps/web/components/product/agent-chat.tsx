@@ -6,6 +6,8 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
   RiArrowLeftLine,
+  RiDeleteBinLine,
+  RiAddLine,
   RiLoader4Line,
   RiSendPlane2Line,
   RiSparkling2Line,
@@ -68,6 +70,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
   const [running, setRunning] = useState(false)
   const [error, setError] = useState("")
   const [activities, setActivities] = useState<ToolActivity[]>([])
+  const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
     let cancelled = false
@@ -98,6 +101,39 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
       cancelled = true
     }
   }, [dataset.id])
+
+  async function startNewChat() {
+    if (running || deleting) return
+    if (
+      messages.length > 0 &&
+      !window.confirm(
+        "Start a new chat? This will permanently remove the current chat history."
+      )
+    ) {
+      return
+    }
+
+    setDeleting(true)
+    setError("")
+    try {
+      const response = await authenticatedFetch(
+        `${apiUrl}/datasets/${dataset.id}/chat`,
+        { method: "DELETE" }
+      )
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.detail ?? "Could not start a new chat")
+      }
+      setMessages([])
+      setActivities([])
+    } catch (reason) {
+      setError(
+        reason instanceof Error ? reason.message : "Could not start a new chat"
+      )
+    } finally {
+      setDeleting(false)
+    }
+  }
 
   function applyStreamEvent(event: StreamEvent, assistantId: string) {
     if (event.type === "delta") {
@@ -214,6 +250,34 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
           <Badge variant="outline" className="text-success">
             READY
           </Badge>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => void startNewChat()}
+            disabled={running || loading || deleting}
+          >
+            {deleting ? (
+              <RiLoader4Line
+                className="animate-spin"
+                data-icon="inline-start"
+              />
+            ) : (
+              <RiAddLine data-icon="inline-start" />
+            )}
+            New chat
+          </Button>
+          <Button
+            type="button"
+            size="icon-sm"
+            variant="ghost"
+            onClick={() => void startNewChat()}
+            disabled={running || loading || deleting || messages.length === 0}
+            aria-label="Delete current chat"
+            title="Delete current chat"
+          >
+            <RiDeleteBinLine />
+          </Button>
           <Link
             href={`/datasets/${dataset.id}`}
             className={buttonVariants({ size: "sm", variant: "outline" })}
