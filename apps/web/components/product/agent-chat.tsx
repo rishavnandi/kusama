@@ -6,6 +6,8 @@ import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import {
   RiArrowLeftLine,
+  RiArrowDownSLine,
+  RiArrowRightSLine,
   RiAddLine,
   RiLoader4Line,
   RiSendPlane2Line,
@@ -103,9 +105,11 @@ function AgentWorkSummary({ message }: { message: ChatMessage }) {
           aria-expanded={expanded}
         >
           <span>{label}</span>
-          <span className="text-sm" aria-hidden="true">
-            {expanded ? "⌃" : "⌄"}
-          </span>
+          {expanded ? (
+            <RiArrowDownSLine aria-hidden="true" />
+          ) : (
+            <RiArrowRightSLine aria-hidden="true" />
+          )}
         </button>
       ) : (
         <p className="font-mono text-[11px]">{label}</p>
