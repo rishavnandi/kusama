@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import shutil
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
@@ -26,12 +27,23 @@ class DatasetNotFoundError(Exception):
     pass
 
 
+class WorkspacePermissionError(Exception):
+    pass
+
+
 class AgentThreadBusyError(Exception):
     pass
 
 
 class AgentThreadLeaseLostError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class ProjectContext:
+    workspace_id: str
+    project_id: str
+    role: str
 
 
 @lru_cache(maxsize=1)
@@ -51,34 +63,18 @@ def _slugify(value: str) -> str:
 
 
 @with_transient_retries
-def get_or_create_project(user_id: str) -> str:
-    client = get_client()
+def ensure_personal_project(user_id: str) -> ProjectContext:
     response = (
-        client.table("projects").select("id").eq("owner_id", user_id).limit(1).execute()
+        get_client().rpc("ensure_personal_project", {"p_user_id": user_id}).execute()
     )
-    if response.data:
-        return response.data[0]["id"]
-
-    try:
-        created = (
-            client.table("projects")
-            .insert({"name": "Personal workspace", "owner_id": user_id})
-            .execute()
-        )
-        return created.data[0]["id"]
-    except APIError as error:
-        if error.code != "23505":
-            raise
-        response = (
-            client.table("projects")
-            .select("id")
-            .eq("owner_id", user_id)
-            .limit(1)
-            .execute()
-        )
-        if response.data:
-            return response.data[0]["id"]
-        raise
+    data = response.data[0] if isinstance(response.data, list) else response.data
+    if not data:
+        raise RuntimeError("Supabase did not return a personal project")
+    return ProjectContext(
+        workspace_id=data["workspace_id"],
+        project_id=data["project_id"],
+        role=data["role"],
+    )
 
 
 def create_pending_dataset(
@@ -88,11 +84,13 @@ def create_pending_dataset(
     user_id: str,
 ) -> str:
     client = get_client()
-    project_id = get_or_create_project(user_id)
+    project = ensure_personal_project(user_id)
+    if project.role not in {"owner", "editor"}:
+        raise WorkspacePermissionError("Workspace write access is required")
     dataset_id = uuid4()
     version_id = uuid4()
     extension = source.suffix.lower()
-    prefix = f"{user_id}/{dataset_id}/{version_id}"
+    prefix = f"{project.workspace_id}/{dataset_id}/{version_id}"
     source_path = f"{prefix}/original{extension}"
     normalized_path = f"{prefix}/normalized.parquet"
     uploaded = False
@@ -113,7 +111,7 @@ def create_pending_dataset(
         client.table("datasets").insert(
             {
                 "id": str(dataset_id),
-                "project_id": project_id,
+                "project_id": project.project_id,
                 "name": name,
                 "slug": f"{_slugify(name)}-{str(dataset_id)[:8]}",
             }
@@ -172,7 +170,7 @@ def mark_dataset_failed(version_id: str, message: str) -> None:
 
 
 def process_dataset_version(version_id: str, user_id: str) -> str:
-    dataset = get_dataset(version_id, user_id)
+    dataset = get_dataset(version_id, user_id, write=True)
     if dataset["status"] == "ready":
         return version_id
 
@@ -240,14 +238,15 @@ def process_dataset_version(version_id: str, user_id: str) -> str:
     return version_id
 
 
-def get_dataset(version_id: str, user_id: str) -> dict:
+def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
     UUID(version_id)
     response = retry_transient(
         lambda: (
             get_client()
             .table("dataset_versions")
             .select(
-                "*,datasets!inner(name,slug,projects!inner(owner_id)),dataset_columns(*)"
+                "*,datasets!inner(name,slug,projects!inner(workspace_id)),"
+                "dataset_columns(*)"
             )
             .eq("id", version_id)
             .maybe_single()
@@ -258,8 +257,23 @@ def get_dataset(version_id: str, user_id: str) -> dict:
         raise DatasetNotFoundError("Dataset version not found")
 
     dataset = response.data
-    if dataset["datasets"]["projects"]["owner_id"] != user_id:
+    workspace_id = dataset["datasets"]["projects"]["workspace_id"]
+    membership = retry_transient(
+        lambda: (
+            get_client()
+            .table("workspace_members")
+            .select("role")
+            .eq("workspace_id", workspace_id)
+            .eq("user_id", user_id)
+            .maybe_single()
+            .execute()
+        )
+    )
+    role = membership.data.get("role") if membership and membership.data else None
+    if role is None:
         raise DatasetNotFoundError("Dataset version not found")
+    if write and role not in {"owner", "editor"}:
+        raise WorkspacePermissionError("Workspace write access is required")
     dataset["datasets"].pop("projects")
     return dataset
 
@@ -283,7 +297,7 @@ def list_dataset_versions(version_id: str, user_id: str) -> list[dict]:
 
 @with_transient_retries
 def get_or_create_agent_thread(version_id: str, user_id: str) -> dict:
-    dataset = get_dataset(version_id, user_id)
+    dataset = get_dataset(version_id, user_id, write=True)
     if dataset["status"] != "ready":
         raise ValueError("Dataset ingestion must finish before starting an analysis")
 
@@ -350,7 +364,7 @@ def get_agent_chat(version_id: str, user_id: str) -> dict:
 
 
 def delete_agent_thread(version_id: str, user_id: str) -> None:
-    get_dataset(version_id, user_id)
+    get_dataset(version_id, user_id, write=True)
     retry_transient(
         lambda: (
             get_client()

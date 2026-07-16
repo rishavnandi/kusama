@@ -5,20 +5,21 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from postgrest.exceptions import APIError
-
 from kusama import store
-from kusama.store import DatasetNotFoundError
+from kusama.store import DatasetNotFoundError, ProjectContext, WorkspacePermissionError
 
 
 class DatasetVersionQuery:
-    def __init__(self, data):
+    def __init__(self, data, filters=None):
         self.data = data
+        self.filters = filters
 
     def select(self, _columns):
         return self
 
-    def eq(self, _column, _value):
+    def eq(self, column, value):
+        if self.filters is not None:
+            self.filters.append((column, value))
         return self
 
     def maybe_single(self):
@@ -29,42 +30,53 @@ class DatasetVersionQuery:
 
 
 class DatasetClient:
-    def __init__(self, data):
+    def __init__(self, data, role="viewer"):
         self.data = data
+        self.role = role
+        self.membership_filters = []
 
     def table(self, name):
-        assert name == "dataset_versions"
-        return DatasetVersionQuery(self.data)
+        if name == "dataset_versions":
+            return DatasetVersionQuery(self.data)
+        if name == "workspace_members":
+            return DatasetVersionQuery(
+                {"role": self.role} if self.role is not None else None,
+                self.membership_filters,
+            )
+        raise AssertionError(f"Unexpected table: {name}")
 
 
-def dataset_for(owner_id):
+def dataset_for(workspace_id="30000000-0000-0000-0000-000000000001"):
     return {
         "id": "20000000-0000-0000-0000-000000000001",
         "datasets": {
             "name": "Customers",
             "slug": "customers",
-            "projects": {"owner_id": owner_id},
+            "projects": {"workspace_id": workspace_id},
         },
         "dataset_columns": [],
     }
 
 
-def test_get_dataset_allows_only_its_owner(monkeypatch):
-    owner_id = "10000000-0000-0000-0000-000000000001"
-    monkeypatch.setattr(
-        store, "get_client", lambda: DatasetClient(dataset_for(owner_id))
-    )
+def test_get_dataset_allows_workspace_members(monkeypatch):
+    user_id = "10000000-0000-0000-0000-000000000001"
+    client = DatasetClient(dataset_for(), role="viewer")
+    monkeypatch.setattr(store, "get_client", lambda: client)
 
-    result = store.get_dataset("20000000-0000-0000-0000-000000000001", owner_id)
+    result = store.get_dataset("20000000-0000-0000-0000-000000000001", user_id)
 
     assert result["datasets"] == {"name": "Customers", "slug": "customers"}
+    assert client.membership_filters == [
+        ("workspace_id", "30000000-0000-0000-0000-000000000001"),
+        ("user_id", user_id),
+    ]
 
 
-def test_get_dataset_hides_another_users_data(monkeypatch):
+def test_get_dataset_hides_data_from_non_members(monkeypatch):
     monkeypatch.setattr(
         store,
         "get_client",
-        lambda: DatasetClient(dataset_for("10000000-0000-0000-0000-000000000001")),
+        lambda: DatasetClient(dataset_for(), role=None),
     )
 
     with pytest.raises(DatasetNotFoundError, match="not found"):
@@ -74,64 +86,48 @@ def test_get_dataset_hides_another_users_data(monkeypatch):
         )
 
 
-class ProjectTable:
-    def __init__(self, insert_error):
-        self.insert_error = insert_error
-        self.operations = []
-        self.select_count = 0
+def test_get_dataset_returns_permission_error_when_viewer_attempts_write(monkeypatch):
+    monkeypatch.setattr(
+        store, "get_client", lambda: DatasetClient(dataset_for(), role="viewer")
+    )
 
-    def select(self, _columns):
-        self.operations.append("select")
-        self.select_count += 1
-        return self
-
-    def eq(self, _column, _value):
-        return self
-
-    def limit(self, _size):
-        return self
-
-    def insert(self, _values):
-        self.operations.append("insert")
-        return self
-
-    def execute(self):
-        if self.operations[-1] == "select":
-            data = [] if self.select_count == 1 else [{"id": "project-id"}]
-            return SimpleNamespace(data=data)
-        raise self.insert_error
+    with pytest.raises(WorkspacePermissionError, match="write access"):
+        store.get_dataset(
+            "20000000-0000-0000-0000-000000000001",
+            "10000000-0000-0000-0000-000000000001",
+            write=True,
+        )
 
 
-class ProjectClient:
-    def __init__(self, insert_error):
-        self.projects = ProjectTable(insert_error)
+def test_ensure_personal_project_uses_service_only_provisioning_rpc(monkeypatch):
+    calls = []
 
-    def table(self, name):
-        assert name == "projects"
-        return self.projects
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(
+                data={
+                    "workspace_id": "workspace-id",
+                    "project_id": "project-id",
+                    "role": "owner",
+                }
+            )
 
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc()
 
-def test_get_or_create_project_reraises_non_conflict_errors(monkeypatch):
-    error = APIError({"code": "42501", "message": "permission denied"})
-    client = ProjectClient(error)
-    monkeypatch.setattr(store, "get_client", lambda: client)
+    monkeypatch.setattr(store, "get_client", Client)
 
-    with pytest.raises(APIError) as raised:
-        store.get_or_create_project("10000000-0000-0000-0000-000000000001")
+    result = store.ensure_personal_project("10000000-0000-0000-0000-000000000001")
 
-    assert raised.value is error
-    assert client.projects.operations == ["select", "insert"]
-
-
-def test_get_or_create_project_reselects_after_conflict(monkeypatch):
-    error = APIError({"code": "23505", "message": "duplicate key"})
-    client = ProjectClient(error)
-    monkeypatch.setattr(store, "get_client", lambda: client)
-
-    result = store.get_or_create_project("10000000-0000-0000-0000-000000000001")
-
-    assert result == "project-id"
-    assert client.projects.operations == ["select", "insert", "select"]
+    assert result == ProjectContext("workspace-id", "project-id", "owner")
+    assert calls == [
+        (
+            "ensure_personal_project",
+            {"p_user_id": "10000000-0000-0000-0000-000000000001"},
+        )
+    ]
 
 
 class FakeStorageBucket:
@@ -337,7 +333,11 @@ def test_create_pending_attempts_database_cleanup_when_storage_cleanup_fails(
 ):
     events: list[tuple] = []
     monkeypatch.setattr(store, "get_client", lambda: PersistenceClient(events))
-    monkeypatch.setattr(store, "get_or_create_project", lambda _user_id: "project-id")
+    monkeypatch.setattr(
+        store,
+        "ensure_personal_project",
+        lambda _user_id: ProjectContext("workspace-id", "project-id", "owner"),
+    )
     source = tmp_path / "source.csv"
     source.write_bytes(b"id,value\n1,test\n")
 
@@ -351,7 +351,25 @@ def test_create_pending_attempts_database_cleanup_when_storage_cleanup_fails(
 
     remove_event = next(event for event in events if event[0] == "remove")
     assert remove_event[1] == [events[0][1]]
+    assert events[0][1].startswith("workspace-id/")
     assert ("delete", "datasets") in events
+
+
+def test_create_pending_rejects_viewers_before_upload(monkeypatch, tmp_path: Path):
+    events: list[tuple] = []
+    monkeypatch.setattr(store, "get_client", lambda: PersistenceClient(events))
+    monkeypatch.setattr(
+        store,
+        "ensure_personal_project",
+        lambda _user_id: ProjectContext("workspace-id", "project-id", "viewer"),
+    )
+    source = tmp_path / "source.csv"
+    source.write_bytes(b"id\n1\n")
+
+    with pytest.raises(WorkspacePermissionError, match="write access"):
+        store.create_pending_dataset("Dataset", "source.csv", source, "user-id")
+
+    assert events == []
 
 
 def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
@@ -407,6 +425,7 @@ def test_download_normalized_rejects_non_ready_dataset_without_download(
 
 def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):
     events = []
+    access = []
 
     class Bucket:
         def upload(self, path, source, options):
@@ -447,12 +466,15 @@ def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):
     monkeypatch.setattr(
         store,
         "get_dataset",
-        lambda _version_id, _user_id: {
-            "status": "processing",
-            "source_format": "csv",
-            "source_path": "source.csv",
-            "normalized_path": "normalized.parquet",
-        },
+        lambda _version_id, _user_id, **options: (
+            access.append(options)
+            or {
+                "status": "processing",
+                "source_format": "csv",
+                "source_path": "source.csv",
+                "normalized_path": "normalized.parquet",
+            }
+        ),
     )
     monkeypatch.setattr(
         store,
@@ -464,6 +486,7 @@ def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):
     result = store.process_dataset_version("version-id", "user-id")
 
     assert result == "version-id"
+    assert access == [{"write": True}]
     assert ("upload", "normalized.parquet", True, "true") in events
     ready = next(
         event[2]
