@@ -30,7 +30,7 @@ export async function login(
   const supabase = await createClient()
   const { error } = await supabase.auth.signInWithPassword(values)
   if (error) return { error: "Email or password is incorrect." }
-  redirect("/datasets/new")
+  redirect("/overview")
 }
 
 export async function signup(
@@ -46,7 +46,7 @@ export async function signup(
   if (!data.session) {
     return { error: "Email confirmations must be disabled for this auth flow." }
   }
-  redirect("/datasets/new")
+  redirect("/overview")
 }
 
 export async function logout() {

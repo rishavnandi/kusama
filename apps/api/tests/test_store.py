@@ -6,7 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 from kusama import store
-from kusama.store import DatasetNotFoundError, ProjectContext, WorkspacePermissionError
+from kusama.store import (
+    DatasetNotFoundError,
+    ProjectContext,
+    WorkspacePermissionError,
+    WorkspaceNotFoundError,
+)
 
 
 class DatasetVersionQuery:
@@ -46,13 +51,15 @@ class DatasetClient:
         raise AssertionError(f"Unexpected table: {name}")
 
 
-def dataset_for(workspace_id="30000000-0000-0000-0000-000000000001"):
+def dataset_for(
+    workspace_id="30000000-0000-0000-0000-000000000001", archived_at=None
+):
     return {
         "id": "20000000-0000-0000-0000-000000000001",
         "datasets": {
             "name": "Customers",
             "slug": "customers",
-            "projects": {"workspace_id": workspace_id},
+            "projects": {"workspace_id": workspace_id, "archived_at": archived_at},
         },
         "dataset_columns": [],
     }
@@ -86,6 +93,20 @@ def test_get_dataset_hides_data_from_non_members(monkeypatch):
         )
 
 
+def test_get_dataset_hides_archived_project_resources(monkeypatch):
+    monkeypatch.setattr(
+        store,
+        "get_client",
+        lambda: DatasetClient(dataset_for(archived_at="2026-07-16T00:00:00Z")),
+    )
+
+    with pytest.raises(DatasetNotFoundError, match="not found"):
+        store.get_dataset(
+            "20000000-0000-0000-0000-000000000001",
+            "10000000-0000-0000-0000-000000000001",
+        )
+
+
 def test_get_dataset_returns_permission_error_when_viewer_attempts_write(monkeypatch):
     monkeypatch.setattr(
         store, "get_client", lambda: DatasetClient(dataset_for(), role="viewer")
@@ -105,11 +126,13 @@ def test_ensure_personal_project_uses_service_only_provisioning_rpc(monkeypatch)
     class Rpc:
         def execute(self):
             return SimpleNamespace(
-                data={
-                    "workspace_id": "workspace-id",
-                    "project_id": "project-id",
-                    "role": "owner",
-                }
+                data=[
+                    {
+                        "workspace_id": "workspace-id",
+                        "project_id": "project-id",
+                        "role": "owner",
+                    }
+                ]
             )
 
     class Client:
@@ -127,6 +150,128 @@ def test_ensure_personal_project_uses_service_only_provisioning_rpc(monkeypatch)
             "ensure_personal_project",
             {"p_user_id": "10000000-0000-0000-0000-000000000001"},
         )
+    ]
+
+
+def test_project_context_uses_lightweight_service_rpc(monkeypatch):
+    calls = []
+
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(
+                data=[
+                    {
+                        "workspace_id": "workspace-id",
+                        "project_id": "project-id",
+                        "role": "owner",
+                    }
+                ]
+            )
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    assert store.get_active_project("user-id") == ProjectContext(
+        "workspace-id", "project-id", "owner"
+    )
+    assert calls == [
+        ("ensure_user_project_context", {"p_user_id": "user-id"}),
+    ]
+
+
+def test_get_project_catalog_uses_authorized_service_rpc(monkeypatch):
+    calls = []
+    catalog = {
+        "active": {
+            "workspace_id": "workspace-id",
+            "workspace_name": "Workspace",
+            "project_id": "project-id",
+            "project_name": "Project",
+            "role": "owner",
+        },
+        "workspaces": [],
+        "datasets": [],
+        "analyses": [],
+        "activity": [],
+    }
+
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(data=catalog)
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    assert store.get_project_catalog("user-id") == catalog
+    assert calls == [
+        ("get_project_catalog", {"p_user_id": "user-id"}),
+    ]
+
+
+def test_project_mutations_call_scoped_database_functions(monkeypatch):
+    calls = []
+
+    class Rpc:
+        def __init__(self, data=None):
+            self.data = data
+
+        def execute(self):
+            return SimpleNamespace(data=self.data)
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc("new-project-id" if name.startswith("create_") else None)
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    assert store.create_workspace("user-id", "Workspace", "Project") == "new-project-id"
+    assert store.create_project("user-id", "workspace-id", "Second") == "new-project-id"
+    store.activate_project("user-id", "project-id")
+    store.rename_project("user-id", "project-id", "Renamed")
+    store.archive_project("user-id", "project-id")
+
+    assert calls == [
+        (
+            "create_workspace_with_project",
+            {
+                "p_user_id": "user-id",
+                "p_workspace_name": "Workspace",
+                "p_project_name": "Project",
+            },
+        ),
+        (
+            "create_project",
+            {
+                "p_user_id": "user-id",
+                "p_workspace_id": "workspace-id",
+                "p_name": "Second",
+            },
+        ),
+        (
+            "activate_project",
+            {"p_user_id": "user-id", "p_project_id": "project-id"},
+        ),
+        (
+            "rename_project",
+            {
+                "p_user_id": "user-id",
+                "p_project_id": "project-id",
+                "p_name": "Renamed",
+            },
+        ),
+        (
+            "archive_project",
+            {"p_user_id": "user-id", "p_project_id": "project-id"},
+        ),
     ]
 
 
@@ -335,7 +480,7 @@ def test_create_pending_attempts_database_cleanup_when_storage_cleanup_fails(
     monkeypatch.setattr(store, "get_client", lambda: PersistenceClient(events))
     monkeypatch.setattr(
         store,
-        "ensure_personal_project",
+        "get_active_project",
         lambda _user_id: ProjectContext("workspace-id", "project-id", "owner"),
     )
     source = tmp_path / "source.csv"
@@ -360,7 +505,7 @@ def test_create_pending_rejects_viewers_before_upload(monkeypatch, tmp_path: Pat
     monkeypatch.setattr(store, "get_client", lambda: PersistenceClient(events))
     monkeypatch.setattr(
         store,
-        "ensure_personal_project",
+        "get_active_project",
         lambda _user_id: ProjectContext("workspace-id", "project-id", "viewer"),
     )
     source = tmp_path / "source.csv"

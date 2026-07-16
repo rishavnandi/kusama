@@ -7,6 +7,6 @@ import { createClient } from "@/lib/supabase/server"
 export default async function LoginPage() {
   const supabase = await createClient()
   const { data } = await supabase.auth.getUser()
-  if (data.user) redirect("/datasets/new")
+  if (data.user) redirect("/overview")
   return <AuthScreen action={login} mode="login" />
 }

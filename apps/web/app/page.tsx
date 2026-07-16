@@ -67,10 +67,7 @@ export default function Page() {
               Principles
             </a>
           </nav>
-          <Link
-            href="/datasets/customer-churn"
-            className={buttonVariants({ size: "sm" })}
-          >
+          <Link href="/overview" className={buttonVariants({ size: "sm" })}>
             Open studio <RiArrowRightLine data-icon="inline-end" />
           </Link>
         </div>
@@ -87,14 +84,11 @@ export default function Page() {
             reproducible analysis, training models, and shipping predictions.
           </p>
           <div className="mt-8 flex flex-wrap items-center gap-3">
-            <Link
-              href="/datasets/customer-churn"
-              className={buttonVariants({ size: "lg" })}
-            >
+            <Link href="/overview" className={buttonVariants({ size: "lg" })}>
               Explore the interface <RiArrowRightLine data-icon="inline-end" />
             </Link>
             <Link
-              href="/analysis/churn-drivers"
+              href="/overview#analyses"
               className={buttonVariants({ size: "lg", variant: "outline" })}
             >
               View agent workspace

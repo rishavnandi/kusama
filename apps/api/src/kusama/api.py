@@ -19,13 +19,21 @@ from kusama.auth import authenticated_user_id
 from kusama.datasets import DatasetQueryError, QueryResult, query_dataset
 from kusama.store import (
     DatasetNotFoundError,
+    ProjectNotFoundError,
     WorkspacePermissionError,
+    WorkspaceNotFoundError,
+    activate_project,
+    archive_project,
+    create_project,
     create_pending_dataset,
+    create_workspace,
     delete_agent_thread,
     download_normalized,
     get_agent_chat,
     get_dataset,
+    get_project_catalog,
     mark_dataset_failed,
+    rename_project,
 )
 from kusama.workflows import enqueue_dataset, functions, inngest_client
 
@@ -40,7 +48,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=[os.environ.get("WEB_URL", "http://localhost:3000")],
     allow_credentials=True,
-    allow_methods=["GET", "POST", "DELETE"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["*"],
 )
 
@@ -66,9 +74,114 @@ class AgentPrompt(BaseModel):
         return value
 
 
+class WorkspaceCreate(BaseModel):
+    workspace_name: str = Field(min_length=1, max_length=100)
+    project_name: str = Field(min_length=1, max_length=100)
+
+
+class ProjectCreate(BaseModel):
+    workspace_id: str
+    name: str = Field(min_length=1, max_length=100)
+
+
+class ProjectRename(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class ProjectCreated(BaseModel):
+    project_id: str
+
+
+def _project_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, WorkspaceNotFoundError):
+        return HTTPException(404, "Workspace not found")
+    if isinstance(error, ProjectNotFoundError):
+        return HTTPException(404, "Project not found")
+    if isinstance(error, WorkspacePermissionError):
+        return HTTPException(403, "Workspace write access is required")
+    if isinstance(error, ValueError):
+        return HTTPException(400, "Invalid project request")
+    raise error
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/project-context")
+def read_project_context(
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    return get_project_catalog(user_id)
+
+
+@app.post("/workspaces", response_model=ProjectCreated)
+def create_user_workspace(
+    request: WorkspaceCreate,
+    user_id: str = Depends(authenticated_user_id),
+) -> ProjectCreated:
+    try:
+        project_id = create_workspace(
+            user_id, request.workspace_name.strip(), request.project_name.strip()
+        )
+    except (ProjectNotFoundError, WorkspacePermissionError, ValueError) as error:
+        raise _project_http_error(error) from error
+    return ProjectCreated(project_id=project_id)
+
+
+@app.post("/projects", response_model=ProjectCreated)
+def create_user_project(
+    request: ProjectCreate,
+    user_id: str = Depends(authenticated_user_id),
+) -> ProjectCreated:
+    try:
+        project_id = create_project(user_id, request.workspace_id, request.name.strip())
+    except (
+        ProjectNotFoundError,
+        WorkspaceNotFoundError,
+        WorkspacePermissionError,
+        ValueError,
+    ) as error:
+        raise _project_http_error(error) from error
+    return ProjectCreated(project_id=project_id)
+
+
+@app.post("/projects/{project_id}/activate", status_code=status.HTTP_204_NO_CONTENT)
+def activate_user_project(
+    project_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        activate_project(user_id, project_id)
+    except (ProjectNotFoundError, WorkspacePermissionError, ValueError) as error:
+        raise _project_http_error(error) from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.patch("/projects/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def rename_user_project(
+    project_id: str,
+    request: ProjectRename,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        rename_project(user_id, project_id, request.name.strip())
+    except (ProjectNotFoundError, WorkspacePermissionError, ValueError) as error:
+        raise _project_http_error(error) from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.post("/projects/{project_id}/archive", status_code=status.HTTP_204_NO_CONTENT)
+def archive_user_project(
+    project_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        archive_project(user_id, project_id)
+    except (ProjectNotFoundError, WorkspacePermissionError, ValueError) as error:
+        raise _project_http_error(error) from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post(
