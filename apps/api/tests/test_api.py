@@ -83,6 +83,110 @@ def test_dataset_routes_require_authentication():
     assert response.headers["www-authenticate"] == "Bearer"
 
 
+def test_reads_project_context(monkeypatch, client):
+    catalog = {
+        "active": {"project_id": "project-id"},
+        "workspaces": [],
+        "datasets": [],
+        "analyses": [],
+        "activity": [],
+    }
+    monkeypatch.setattr(api, "get_project_catalog", lambda user_id: catalog)
+
+    response = client.get("/project-context")
+
+    assert response.status_code == 200
+    assert response.json() == catalog
+
+
+def test_creates_and_activates_projects(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "create_workspace",
+        lambda user_id, workspace_name, project_name: calls.append(
+            ("workspace", user_id, workspace_name, project_name)
+        )
+        or "project-1",
+    )
+    monkeypatch.setattr(
+        api,
+        "create_project",
+        lambda user_id, workspace_id, name: calls.append(
+            ("project", user_id, workspace_id, name)
+        )
+        or "project-2",
+    )
+    monkeypatch.setattr(
+        api,
+        "activate_project",
+        lambda user_id, project_id: calls.append(("activate", user_id, project_id)),
+    )
+
+    workspace = client.post(
+        "/workspaces",
+        json={"workspace_name": "Research", "project_name": "Forecasting"},
+    )
+    project = client.post(
+        "/projects", json={"workspace_id": "workspace-1", "name": "Retention"}
+    )
+    activated = client.post("/projects/project-2/activate")
+
+    assert workspace.json() == {"project_id": "project-1"}
+    assert project.json() == {"project_id": "project-2"}
+    assert activated.status_code == 204
+    assert calls == [
+        ("workspace", USER_ID, "Research", "Forecasting"),
+        ("project", USER_ID, "workspace-1", "Retention"),
+        ("activate", USER_ID, "project-2"),
+    ]
+
+
+def test_renames_and_archives_projects(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "rename_project",
+        lambda user_id, project_id, name: calls.append(
+            ("rename", user_id, project_id, name)
+        ),
+    )
+    monkeypatch.setattr(
+        api,
+        "archive_project",
+        lambda user_id, project_id: calls.append(("archive", user_id, project_id)),
+    )
+
+    renamed = client.patch("/projects/project-1", json={"name": "Renamed"})
+    archived = client.post("/projects/project-1/archive")
+
+    assert renamed.status_code == 204
+    assert archived.status_code == 204
+    assert calls == [
+        ("rename", USER_ID, "project-1", "Renamed"),
+        ("archive", USER_ID, "project-1"),
+    ]
+
+
+def test_project_mutations_preserve_not_found_and_permission_distinctions(
+    monkeypatch, client
+):
+    def missing(*_args):
+        raise api.ProjectNotFoundError("missing")
+
+    def denied(*_args):
+        raise WorkspacePermissionError("denied")
+
+    monkeypatch.setattr(api, "activate_project", missing)
+    monkeypatch.setattr(api, "rename_project", denied)
+
+    not_found = client.post("/projects/missing/activate")
+    forbidden = client.patch("/projects/project-1", json={"name": "Nope"})
+
+    assert not_found.status_code == 404
+    assert forbidden.status_code == 403
+
+
 def test_read_dataset_only_maps_missing_versions_to_not_found(monkeypatch, client):
     def missing(_version_id, _user_id):
         raise DatasetNotFoundError("missing")

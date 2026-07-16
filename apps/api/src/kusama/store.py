@@ -31,6 +31,10 @@ class WorkspacePermissionError(Exception):
     pass
 
 
+class ProjectNotFoundError(Exception):
+    pass
+
+
 class AgentThreadBusyError(Exception):
     pass
 
@@ -77,6 +81,90 @@ def ensure_personal_project(user_id: str) -> ProjectContext:
     )
 
 
+@with_transient_retries
+def get_project_catalog(user_id: str) -> dict:
+    response = (
+        get_client().rpc("get_project_catalog", {"p_user_id": user_id}).execute()
+    )
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return a project catalog")
+    return response.data
+
+
+def get_active_project(user_id: str) -> ProjectContext:
+    active = get_project_catalog(user_id)["active"]
+    return ProjectContext(
+        workspace_id=active["workspace_id"],
+        project_id=active["project_id"],
+        role=active["role"],
+    )
+
+
+def _project_rpc(name: str, values: dict) -> object:
+    try:
+        response = get_client().rpc(name, values).execute()
+    except APIError as error:
+        if error.code == "P0002":
+            raise ProjectNotFoundError("Project not found") from error
+        if error.code == "42501":
+            raise WorkspacePermissionError(
+                "Workspace write access is required"
+            ) from error
+        if error.code in {"22023", "22P02", "23514"}:
+            raise ValueError("Invalid project request") from error
+        raise
+    return response.data if response is not None else None
+
+
+def create_workspace(user_id: str, workspace_name: str, project_name: str) -> str:
+    project_id = _project_rpc(
+        "create_workspace_with_project",
+        {
+            "p_user_id": user_id,
+            "p_workspace_name": workspace_name,
+            "p_project_name": project_name,
+        },
+    )
+    if not project_id:
+        raise RuntimeError("Supabase did not return the created project")
+    return str(project_id)
+
+
+def create_project(user_id: str, workspace_id: str, name: str) -> str:
+    project_id = _project_rpc(
+        "create_project",
+        {
+            "p_user_id": user_id,
+            "p_workspace_id": workspace_id,
+            "p_name": name,
+        },
+    )
+    if not project_id:
+        raise RuntimeError("Supabase did not return the created project")
+    return str(project_id)
+
+
+def activate_project(user_id: str, project_id: str) -> None:
+    _project_rpc(
+        "activate_project",
+        {"p_user_id": user_id, "p_project_id": project_id},
+    )
+
+
+def rename_project(user_id: str, project_id: str, name: str) -> None:
+    _project_rpc(
+        "rename_project",
+        {"p_user_id": user_id, "p_project_id": project_id, "p_name": name},
+    )
+
+
+def archive_project(user_id: str, project_id: str) -> None:
+    _project_rpc(
+        "archive_project",
+        {"p_user_id": user_id, "p_project_id": project_id},
+    )
+
+
 def create_pending_dataset(
     name: str,
     source_filename: str,
@@ -84,7 +172,7 @@ def create_pending_dataset(
     user_id: str,
 ) -> str:
     client = get_client()
-    project = ensure_personal_project(user_id)
+    project = get_active_project(user_id)
     if project.role not in {"owner", "editor"}:
         raise WorkspacePermissionError("Workspace write access is required")
     dataset_id = uuid4()
@@ -245,7 +333,7 @@ def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
             get_client()
             .table("dataset_versions")
             .select(
-                "*,datasets!inner(name,slug,projects!inner(workspace_id)),"
+                "*,datasets!inner(name,slug,projects!inner(workspace_id,archived_at)),"
                 "dataset_columns(*)"
             )
             .eq("id", version_id)
@@ -257,7 +345,10 @@ def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
         raise DatasetNotFoundError("Dataset version not found")
 
     dataset = response.data
-    workspace_id = dataset["datasets"]["projects"]["workspace_id"]
+    project = dataset["datasets"]["projects"]
+    if project["archived_at"] is not None:
+        raise DatasetNotFoundError("Dataset version not found")
+    workspace_id = project["workspace_id"]
     membership = retry_transient(
         lambda: (
             get_client()

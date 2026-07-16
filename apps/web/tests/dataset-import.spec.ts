@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test"
 
-test("imports, inspects, queries, and chats with a real dataset", async ({ page }) => {
+test("imports, inspects, queries, and chats with a real dataset", async ({
+  page,
+}) => {
   test.skip(
     !process.env.KUSAMA_LIVE_E2E,
     "Requires local API, Supabase, and Inngest"
@@ -10,6 +12,8 @@ test("imports, inspects, queries, and chats with a real dataset", async ({ page 
   await page.getByLabel("EMAIL").fill(`qa-${Date.now()}@kusama.local`)
   await page.getByLabel("PASSWORD").fill("kusama-test-password")
   await page.getByRole("button", { name: "Create account" }).click()
+  await expect(page).toHaveURL(/\/overview$/)
+  await page.getByRole("link", { name: "Import dataset" }).first().click()
   await expect(page).toHaveURL(/\/datasets\/new$/)
   await page.getByPlaceholder("Defaults to the file name").fill("QA customers")
   await page.locator('input[type="file"]').setInputFiles({
@@ -61,8 +65,13 @@ test("imports, inspects, queries, and chats with a real dataset", async ({ page 
   const prompt = "Summarize this dataset in one short sentence."
   await page.getByLabel("Ask about this dataset").fill(prompt)
   await page.getByRole("button", { name: "Send message" }).click()
-  const answer = page.locator("article").filter({ hasText: "KUSAMA AGENT" }).last()
-  await expect(answer.locator(".agent-markdown")).toBeVisible({ timeout: 60_000 })
+  const answer = page
+    .locator("article")
+    .filter({ hasText: "KUSAMA AGENT" })
+    .last()
+  await expect(answer.locator(".agent-markdown")).toBeVisible({
+    timeout: 60_000,
+  })
   const answerText = await answer.locator(".agent-markdown").innerText()
   expect(answerText.trim().length).toBeGreaterThan(0)
 
@@ -76,7 +85,7 @@ test("imports, inspects, queries, and chats with a real dataset", async ({ page 
   await page.getByLabel("EMAIL").fill(`qa-other-${Date.now()}@kusama.local`)
   await page.getByLabel("PASSWORD").fill("kusama-test-password")
   await page.getByRole("button", { name: "Create account" }).click()
-  await expect(page).toHaveURL(/\/datasets\/new$/)
+  await expect(page).toHaveURL(/\/overview$/)
 
   const response = await page.goto(datasetUrl)
   expect(response?.status()).toBe(404)
