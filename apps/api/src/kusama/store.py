@@ -1,23 +1,36 @@
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.request import urlopen
 from uuid import UUID, uuid4
 
 from postgrest.exceptions import APIError
 from supabase import Client, create_client
+from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixed
 
-from kusama.datasets import DatasetProfile
+from kusama.datasets import profile_dataset
+from kusama.resilience import retry_transient, with_transient_retries
 
 BUCKET = "datasets"
+logger = logging.getLogger(__name__)
 
 
 class DatasetNotFoundError(Exception):
+    pass
+
+
+class AgentThreadBusyError(Exception):
+    pass
+
+
+class AgentThreadLeaseLostError(Exception):
     pass
 
 
@@ -37,14 +50,11 @@ def _slugify(value: str) -> str:
     return slug or "dataset"
 
 
+@with_transient_retries
 def get_or_create_project(user_id: str) -> str:
     client = get_client()
     response = (
-        client.table("projects")
-        .select("id")
-        .eq("owner_id", user_id)
-        .limit(1)
-        .execute()
+        client.table("projects").select("id").eq("owner_id", user_id).limit(1).execute()
     )
     if response.data:
         return response.data[0]["id"]
@@ -71,12 +81,10 @@ def get_or_create_project(user_id: str) -> str:
         raise
 
 
-def persist_dataset(
+def create_pending_dataset(
     name: str,
     source_filename: str,
     source: Path,
-    normalized: Path,
-    profile: DatasetProfile,
     user_id: str,
 ) -> str:
     client = get_client()
@@ -87,7 +95,7 @@ def persist_dataset(
     prefix = f"{user_id}/{dataset_id}/{version_id}"
     source_path = f"{prefix}/original{extension}"
     normalized_path = f"{prefix}/normalized.parquet"
-    uploaded: list[str] = []
+    uploaded = False
 
     try:
         client.storage.from_(BUCKET).upload(
@@ -101,14 +109,7 @@ def persist_dataset(
                 )
             },
         )
-        uploaded.append(source_path)
-        client.storage.from_(BUCKET).upload(
-            normalized_path,
-            normalized,
-            {"content-type": "application/vnd.apache.parquet"},
-        )
-        uploaded.append(normalized_path)
-
+        uploaded = True
         client.table("datasets").insert(
             {
                 "id": str(dataset_id),
@@ -122,24 +123,90 @@ def persist_dataset(
                 "id": str(version_id),
                 "dataset_id": str(dataset_id),
                 "version_number": 1,
-                "status": "ready",
+                "status": "processing",
                 "source_filename": source_filename,
                 "source_format": extension.removeprefix("."),
                 "source_path": source_path,
                 "normalized_path": normalized_path,
-                "row_count": profile.row_count,
-                "column_count": profile.column_count,
-                "size_bytes": profile.size_bytes,
-                "completeness": profile.completeness,
-                "duplicate_percentage": profile.duplicate_percentage,
-                "preview": profile.preview,
+                "row_count": 0,
+                "column_count": 0,
+                "size_bytes": source.stat().st_size,
+                "completeness": 0,
+                "duplicate_percentage": 0,
+                "preview": [],
             }
         ).execute()
+        return str(version_id)
+    except Exception:
+        logger.exception("Failed to create dataset version %s", version_id)
+        if uploaded:
+            try:
+                retry_transient(
+                    lambda: client.storage.from_(BUCKET).remove([source_path])
+                )
+            except Exception:
+                logger.exception("Failed to clean up uploaded source %s", source_path)
+        try:
+            retry_transient(
+                lambda: (
+                    client.table("datasets")
+                    .delete()
+                    .eq("id", str(dataset_id))
+                    .execute()
+                )
+            )
+        except Exception:
+            logger.exception("Failed to clean up dataset %s", dataset_id)
+        raise
+
+
+@with_transient_retries
+def mark_dataset_failed(version_id: str, message: str) -> None:
+    get_client().table("dataset_versions").update(
+        {
+            "status": "failed",
+            "error_message": message,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+    ).eq("id", version_id).execute()
+
+
+def process_dataset_version(version_id: str, user_id: str) -> str:
+    dataset = get_dataset(version_id, user_id)
+    if dataset["status"] == "ready":
+        return version_id
+
+    extension = f".{dataset['source_format']}"
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / f"source{extension}"
+        normalized = Path(directory) / "normalized.parquet"
+        _download_storage_object(dataset["source_path"], source)
+        profile = profile_dataset(source, normalized)
+
+        client = get_client()
+        retry_transient(
+            lambda: client.storage.from_(BUCKET).upload(
+                dataset["normalized_path"],
+                normalized,
+                {
+                    "content-type": "application/vnd.apache.parquet",
+                    "upsert": "true",
+                },
+            )
+        )
+        retry_transient(
+            lambda: (
+                client.table("dataset_columns")
+                .delete()
+                .eq("dataset_version_id", version_id)
+                .execute()
+            )
+        )
         if profile.columns:
             client.table("dataset_columns").insert(
                 [
                     {
-                        "dataset_version_id": str(version_id),
+                        "dataset_version_id": version_id,
                         "position": position,
                         "name": column.name,
                         "data_type": column.type,
@@ -150,29 +217,44 @@ def persist_dataset(
                     for position, column in enumerate(profile.columns)
                 ]
             ).execute()
-        return str(version_id)
-    except Exception:
-        try:
-            if uploaded:
-                client.storage.from_(BUCKET).remove(uploaded)
-        finally:
-            client.table("datasets").delete().eq("id", str(dataset_id)).execute()
-        raise
+        retry_transient(
+            lambda: (
+                client.table("dataset_versions")
+                .update(
+                    {
+                        "status": "ready",
+                        "error_message": None,
+                        "updated_at": datetime.now(timezone.utc).isoformat(),
+                        "row_count": profile.row_count,
+                        "column_count": profile.column_count,
+                        "size_bytes": profile.size_bytes,
+                        "completeness": profile.completeness,
+                        "duplicate_percentage": profile.duplicate_percentage,
+                        "preview": profile.preview,
+                    }
+                )
+                .eq("id", version_id)
+                .execute()
+            )
+        )
+    return version_id
 
 
 def get_dataset(version_id: str, user_id: str) -> dict:
     UUID(version_id)
-    response = (
-        get_client()
-        .table("dataset_versions")
-        .select(
-            "*,datasets!inner(name,slug,projects!inner(owner_id)),dataset_columns(*)"
+    response = retry_transient(
+        lambda: (
+            get_client()
+            .table("dataset_versions")
+            .select(
+                "*,datasets!inner(name,slug,projects!inner(owner_id)),dataset_columns(*)"
+            )
+            .eq("id", version_id)
+            .maybe_single()
+            .execute()
         )
-        .eq("id", version_id)
-        .maybe_single()
-        .execute()
     )
-    if response.data is None:
+    if response is None or response.data is None:
         raise DatasetNotFoundError("Dataset version not found")
 
     dataset = response.data
@@ -182,17 +264,186 @@ def get_dataset(version_id: str, user_id: str) -> dict:
     return dataset
 
 
+def list_dataset_versions(version_id: str, user_id: str) -> list[dict]:
+    dataset = get_dataset(version_id, user_id)
+    response = retry_transient(
+        lambda: (
+            get_client()
+            .table("dataset_versions")
+            .select(
+                "id,version_number,status,row_count,column_count,completeness,"
+                "duplicate_percentage,created_at"
+            )
+            .eq("dataset_id", dataset["dataset_id"])
+            .execute()
+        )
+    )
+    return sorted(response.data, key=lambda version: version["version_number"])
+
+
+@with_transient_retries
+def get_or_create_agent_thread(version_id: str, user_id: str) -> dict:
+    dataset = get_dataset(version_id, user_id)
+    if dataset["status"] != "ready":
+        raise ValueError("Dataset ingestion must finish before starting an analysis")
+
+    client = get_client()
+    response = (
+        client.table("agent_threads")
+        .select("id,model_messages")
+        .eq("dataset_version_id", version_id)
+        .eq("owner_id", user_id)
+        .maybe_single()
+        .execute()
+    )
+    if response is not None and response.data:
+        return response.data
+
+    try:
+        created = (
+            client.table("agent_threads")
+            .insert({"dataset_version_id": version_id, "owner_id": user_id})
+            .execute()
+        )
+        return created.data[0]
+    except APIError as error:
+        if error.code != "23505":
+            raise
+        response = (
+            client.table("agent_threads")
+            .select("id,model_messages")
+            .eq("dataset_version_id", version_id)
+            .eq("owner_id", user_id)
+            .single()
+            .execute()
+        )
+        return response.data
+
+
+def get_agent_chat(version_id: str, user_id: str) -> dict:
+    get_dataset(version_id, user_id)
+    response = retry_transient(
+        lambda: (
+            get_client()
+            .table("agent_threads")
+            .select("id")
+            .eq("dataset_version_id", version_id)
+            .eq("owner_id", user_id)
+            .maybe_single()
+            .execute()
+        )
+    )
+    if response is None or not response.data:
+        return {"thread_id": None, "messages": []}
+    thread_id = response.data["id"]
+    messages = retry_transient(
+        lambda: (
+            get_client()
+            .table("agent_messages")
+            .select("id,role,content,created_at")
+            .eq("thread_id", thread_id)
+            .execute()
+        )
+    ).data
+    messages.sort(key=lambda message: (message["created_at"], message["id"]))
+    return {"thread_id": thread_id, "messages": messages}
+
+
+def delete_agent_thread(version_id: str, user_id: str) -> None:
+    get_dataset(version_id, user_id)
+    retry_transient(
+        lambda: (
+            get_client()
+            .table("agent_threads")
+            .delete()
+            .eq("dataset_version_id", version_id)
+            .eq("owner_id", user_id)
+            .execute()
+        )
+    )
+
+
+def append_agent_message(thread_id: str, role: str, content: str) -> dict:
+    response = (
+        get_client()
+        .table("agent_messages")
+        .insert({"thread_id": thread_id, "role": role, "content": content})
+        .execute()
+    )
+    return response.data[0]
+
+
+@retry(
+    retry=retry_if_exception_type(AgentThreadBusyError),
+    stop=stop_after_delay(30),
+    wait=wait_fixed(0.1),
+    reraise=True,
+)
+def claim_agent_thread(thread_id: str, lock_token: str) -> list[dict]:
+    response = retry_transient(
+        lambda: (
+            get_client()
+            .rpc(
+                "claim_agent_thread",
+                {
+                    "p_thread_id": thread_id,
+                    "p_lock_token": lock_token,
+                    "p_lease_seconds": 300,
+                },
+            )
+            .execute()
+        )
+    )
+    if response is None or response.data is None:
+        raise AgentThreadBusyError("Agent thread is busy")
+    return response.data["model_messages"]
+
+
+@with_transient_retries
+def release_agent_thread(thread_id: str, lock_token: str) -> None:
+    get_client().rpc(
+        "release_agent_thread",
+        {"p_thread_id": thread_id, "p_lock_token": lock_token},
+    ).execute()
+
+
+@with_transient_retries
+def update_agent_history(
+    thread_id: str,
+    lock_token: str,
+    messages: list[dict],
+) -> None:
+    response = (
+        get_client()
+        .table("agent_threads")
+        .update({"model_messages": messages})
+        .eq("id", thread_id)
+        .eq("lock_token", lock_token)
+        .select("id")
+        .execute()
+    )
+    if not response.data:
+        raise AgentThreadLeaseLostError("Agent thread lease expired")
+
+
+@with_transient_retries
+def _download_storage_object(path: str, destination: Path) -> None:
+    signed_url = (
+        get_client().storage.from_(BUCKET).create_signed_url(path, 60)["signedURL"]
+    )
+    if not signed_url:
+        raise RuntimeError("Supabase did not return a download URL")
+    with urlopen(signed_url, timeout=60) as response, destination.open("wb") as output:
+        shutil.copyfileobj(response, output, length=1024 * 1024)
+
+
 def download_normalized(version_id: str, user_id: str) -> NamedTemporaryFile:
     dataset = get_dataset(version_id, user_id)
+    if dataset["status"] != "ready":
+        raise ValueError("Dataset ingestion is not complete")
     temporary = NamedTemporaryFile(suffix=".parquet")
     try:
-        signed_url = get_client().storage.from_(BUCKET).create_signed_url(
-            dataset["normalized_path"], 60
-        )["signedURL"]
-        if not signed_url:
-            raise RuntimeError("Supabase did not return a download URL")
-        with urlopen(signed_url, timeout=60) as response:
-            shutil.copyfileobj(response, temporary, length=1024 * 1024)
+        _download_storage_object(dataset["normalized_path"], Path(temporary.name))
         temporary.flush()
         return temporary
     except Exception:

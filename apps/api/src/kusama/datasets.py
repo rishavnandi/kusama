@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from datetime import date, datetime, time
+import json
+import os
+import threading
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from math import isfinite
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import duckdb
 from pydantic import BaseModel
@@ -44,10 +48,14 @@ def _sql_string(value: Path) -> str:
 def _json_value(value: Any) -> Any:
     if isinstance(value, float) and not isfinite(value):
         return str(value)
-    if isinstance(value, (date, datetime, time, Decimal)):
+    if isinstance(value, (date, datetime, time, timedelta, Decimal, UUID)):
         return str(value)
     if isinstance(value, bytes):
         return value.hex()
+    if isinstance(value, dict):
+        return {str(key): _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
     return value
 
 
@@ -101,9 +109,7 @@ def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
             "SELECT count(*) FROM (SELECT DISTINCT * FROM dataset)"
         ).fetchone()[0]
         total_cells = row_count * len(columns)
-        null_cells = sum(
-            column.null_percentage / 100 * row_count for column in columns
-        )
+        null_cells = sum(column.null_percentage / 100 * row_count for column in columns)
 
         connection.execute(
             f"COPY dataset TO {_sql_string(normalized)} "
@@ -120,9 +126,7 @@ def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
                 2,
             ),
             duplicate_percentage=round(
-                ((row_count - distinct_count) / row_count * 100)
-                if row_count
-                else 0,
+                ((row_count - distinct_count) / row_count * 100) if row_count else 0,
                 2,
             ),
             columns=columns,
@@ -132,14 +136,45 @@ def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
         connection.close()
 
 
-def query_dataset(normalized: Path, sql: str) -> QueryResult:
+QUERY_TIMEOUT_SECONDS = float(os.environ.get("KUSAMA_QUERY_TIMEOUT_SECONDS", "30"))
+QUERY_MEMORY_LIMIT_MB = int(os.environ.get("KUSAMA_QUERY_MEMORY_LIMIT_MB", "256"))
+QUERY_TEMP_LIMIT_MB = int(os.environ.get("KUSAMA_QUERY_TEMP_LIMIT_MB", "512"))
+QUERY_MAX_RESULT_BYTES = int(
+    os.environ.get("KUSAMA_QUERY_MAX_RESULT_BYTES", str(1024 * 1024))
+)
+
+
+def query_dataset(
+    normalized: Path,
+    sql: str,
+    timeout_seconds: float | None = QUERY_TIMEOUT_SECONDS,
+    memory_limit_mb: int = QUERY_MEMORY_LIMIT_MB,
+    temp_limit_mb: int = QUERY_TEMP_LIMIT_MB,
+    max_result_bytes: int = QUERY_MAX_RESULT_BYTES,
+) -> QueryResult:
     connection = duckdb.connect()
+    timed_out = threading.Event()
+    timer = None
+    if timeout_seconds is not None:
+
+        def interrupt_query() -> None:
+            timed_out.set()
+            connection.interrupt()
+
+        timer = threading.Timer(timeout_seconds, interrupt_query)
+        timer.daemon = True
+        timer.start()
     try:
+        if min(memory_limit_mb, temp_limit_mb, max_result_bytes) <= 0:
+            raise DatasetQueryError("Query limits must be positive")
+
         statements = connection.extract_statements(sql)
         if len(statements) != 1 or statements[0].type != duckdb.StatementType.SELECT:
             raise DatasetQueryError("Only one read-only SELECT statement is allowed")
 
         source = _sql_string(normalized)
+        connection.execute(f"SET memory_limit = '{memory_limit_mb}MB'")
+        connection.execute(f"SET max_temp_directory_size = '{temp_limit_mb}MB'")
         # ponytail: materialize capped uploads so user SQL can run with file/network access off.
         connection.execute(
             f"CREATE TABLE dataset AS SELECT * FROM read_parquet({source})"
@@ -147,11 +182,32 @@ def query_dataset(normalized: Path, sql: str) -> QueryResult:
         connection.execute("SET enable_external_access = false")
         cursor = connection.execute(sql)
         columns = [description[0] for description in cursor.description]
-        rows = [list(map(_json_value, row)) for row in cursor.fetchmany(1001)]
-        if len(rows) > 1000:
-            raise DatasetQueryError("Queries are limited to 1,000 result rows")
+        rows = []
+        result_bytes = len(json.dumps(columns).encode()) + 32
+        while True:
+            row = cursor.fetchone()
+            if row is None:
+                break
+            if len(rows) >= 1000:
+                raise DatasetQueryError("Queries are limited to 1,000 result rows")
+            normalized_row = list(map(_json_value, row))
+            result_bytes += 1 + len(
+                json.dumps(
+                    normalized_row,
+                    ensure_ascii=False,
+                    separators=(",", ":"),
+                ).encode()
+            )
+            if result_bytes > max_result_bytes:
+                raise DatasetQueryError("Query result payload is too large")
+            rows.append(normalized_row)
         return QueryResult(columns=columns, rows=rows)
     except duckdb.Error as error:
+        if timed_out.is_set():
+            raise DatasetQueryError("Query timed out") from error
         raise DatasetQueryError(str(error)) from error
     finally:
+        if timer is not None:
+            timer.cancel()
+            timer.join()
         connection.close()

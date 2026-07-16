@@ -1,8 +1,13 @@
 "use client"
 
 import Link from "next/link"
-import { useState } from "react"
-import { RiAddLine, RiPlayFill } from "@remixicon/react"
+import { useEffect, useState } from "react"
+import {
+  RiAddLine,
+  RiLoader4Line,
+  RiPlayFill,
+  RiRobot2Line,
+} from "@remixicon/react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -32,6 +37,129 @@ export function DatasetVersionExplorer({
 }: {
   dataset: DatasetVersion
 }) {
+  const [currentDataset, setCurrentDataset] = useState(dataset)
+  const [pollError, setPollError] = useState("")
+
+  useEffect(() => {
+    if (currentDataset.status !== "processing") return
+
+    let cancelled = false
+    let timer = 0
+
+    async function poll() {
+      let continuePolling = true
+      try {
+        const response = await authenticatedFetch(
+          `${apiUrl}/datasets/${currentDataset.id}`
+        )
+        if (response.ok && !cancelled) {
+          const next = (await response.json()) as DatasetVersion
+          next.dataset_columns.sort((a, b) => a.position - b.position)
+          setCurrentDataset(next)
+        } else if (!response.ok && response.status < 500 && !cancelled) {
+          continuePolling = false
+          let message = "Could not refresh this dataset."
+          try {
+            const body = (await response.json()) as { detail?: string }
+            message = body.detail ?? message
+          } catch {
+            // Use the generic message when the error response is not JSON.
+          }
+          setPollError(message)
+        }
+      } catch (reason) {
+        if (
+          reason instanceof Error &&
+          reason.message === "Your session has expired. Sign in again."
+        ) {
+          continuePolling = false
+          if (!cancelled) setPollError(reason.message)
+        }
+        // Keep polling through transient network failures.
+      } finally {
+        if (!cancelled && continuePolling) {
+          timer = window.setTimeout(poll, 1500)
+        }
+      }
+    }
+
+    timer = window.setTimeout(poll, 1500)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [currentDataset.id, currentDataset.status])
+
+  if (pollError) {
+    return <DatasetPollingError dataset={currentDataset} message={pollError} />
+  }
+
+  if (currentDataset.status !== "ready") {
+    return <DatasetProcessing dataset={currentDataset} />
+  }
+
+  return <ReadyDatasetVersionExplorer dataset={currentDataset} />
+}
+
+function DatasetPollingError({
+  dataset,
+  message,
+}: {
+  dataset: DatasetVersion
+  message: string
+}) {
+  return (
+    <div className="grid min-h-[calc(100svh-52px)] place-items-center p-4">
+      <section className="w-full max-w-2xl border bg-background">
+        <div className="border-b p-4">
+          <p className="font-mono text-[9px] text-destructive">
+            DATASET REFRESH FAILED
+          </p>
+          <h1 className="mt-1 text-xl font-medium">{dataset.datasets.name}</h1>
+        </div>
+        <p className="p-6 text-sm text-destructive">{message}</p>
+      </section>
+    </div>
+  )
+}
+
+function DatasetProcessing({ dataset }: { dataset: DatasetVersion }) {
+  const failed = dataset.status === "failed"
+
+  return (
+    <div className="grid min-h-[calc(100svh-52px)] place-items-center p-4">
+      <section className="w-full max-w-2xl border bg-background">
+        <div className="flex items-center gap-3 border-b p-4">
+          <span className="grid size-9 place-items-center border text-primary">
+            <RiLoader4Line className={failed ? "" : "animate-spin"} />
+          </span>
+          <div>
+            <p className="font-mono text-[9px] text-primary">
+              DATASET INGESTION
+            </p>
+            <h1 className="text-xl font-medium">{dataset.datasets.name}</h1>
+          </div>
+        </div>
+        <div className="space-y-4 p-6">
+          <Badge
+            variant="outline"
+            className={failed ? "text-destructive" : "text-primary"}
+          >
+            {dataset.status.toUpperCase()}
+          </Badge>
+          <p className="text-sm text-muted-foreground">
+            {failed
+              ? dataset.error_message || "Dataset processing failed."
+              : "Kusama is normalizing the source file, profiling its schema, and preparing the immutable Parquet version."}
+          </p>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
   const [sql, setSql] = useState("SELECT * FROM dataset LIMIT 20")
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null)
   const [queryError, setQueryError] = useState("")
@@ -81,9 +209,17 @@ export function DatasetVersionExplorer({
             COLUMNS · PARQUET · {formatBytes(dataset.size_bytes)}
           </p>
         </div>
-        <Link href="/datasets/new" className={buttonVariants({ size: "sm" })}>
-          <RiAddLine data-icon="inline-start" /> New dataset
-        </Link>
+        <div className="flex gap-2">
+          <Link
+            href={`/analysis/${dataset.id}`}
+            className={buttonVariants({ size: "sm" })}
+          >
+            <RiRobot2Line data-icon="inline-start" /> Ask agent
+          </Link>
+          <Link href="/datasets/new" className={buttonVariants({ size: "sm" })}>
+            <RiAddLine data-icon="inline-start" /> New dataset
+          </Link>
+        </div>
       </div>
 
       <Tabs defaultValue="preview" className="gap-3">

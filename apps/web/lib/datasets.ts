@@ -11,6 +11,7 @@ export type DatasetVersion = {
   id: string
   version_number: number
   status: "processing" | "ready" | "failed"
+  error_message: string | null
   source_filename: string
   source_format: "csv" | "parquet"
   row_count: number
