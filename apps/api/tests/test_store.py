@@ -86,12 +86,12 @@ def test_get_dataset_hides_data_from_non_members(monkeypatch):
         )
 
 
-def test_get_dataset_requires_editor_role_for_writes(monkeypatch):
+def test_get_dataset_returns_permission_error_when_viewer_attempts_write(monkeypatch):
     monkeypatch.setattr(
         store, "get_client", lambda: DatasetClient(dataset_for(), role="viewer")
     )
 
-    with pytest.raises(DatasetNotFoundError, match="not found"):
+    with pytest.raises(WorkspacePermissionError, match="write access"):
         store.get_dataset(
             "20000000-0000-0000-0000-000000000001",
             "10000000-0000-0000-0000-000000000001",

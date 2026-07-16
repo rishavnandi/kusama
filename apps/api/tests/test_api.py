@@ -165,6 +165,21 @@ def test_agent_chat_streams_ndjson(monkeypatch, client):
     ]
 
 
+def test_agent_chat_requires_workspace_write_access(monkeypatch, client):
+    def denied(*_args, **_kwargs):
+        raise WorkspacePermissionError("denied")
+
+    monkeypatch.setattr(api, "get_dataset", denied)
+
+    response = client.post(
+        "/datasets/version-1/chat",
+        json={"message": "Summarize this dataset"},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Workspace write access is required"}
+
+
 def test_delete_agent_chat(monkeypatch, client):
     captured = {}
 
@@ -176,3 +191,15 @@ def test_delete_agent_chat(monkeypatch, client):
 
     assert response.status_code == 204
     assert captured == {"version_id": "version-1", "user_id": USER_ID}
+
+
+def test_delete_agent_chat_requires_workspace_write_access(monkeypatch, client):
+    def denied(*_args):
+        raise WorkspacePermissionError("denied")
+
+    monkeypatch.setattr(api, "delete_agent_thread", denied)
+
+    response = client.delete("/datasets/version-1/chat")
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Workspace write access is required"}

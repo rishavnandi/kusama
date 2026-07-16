@@ -20,7 +20,33 @@ create table public.workspace_members (
 create index workspace_members_user_id_idx
   on public.workspace_members(user_id, workspace_id);
 
+comment on constraint workspace_members_user_id_fkey
+on public.workspace_members is
+  'Sole owners must transfer ownership before account deletion; cascades may not orphan a workspace.';
+
 alter table public.projects add column workspace_id uuid;
+
+-- The empty bootstrap project predates authentication and remains service-only.
+-- Any other ownerless project may contain user data and must be repaired explicitly.
+do $$
+begin
+  if exists (
+    select 1
+    from public.projects
+    where projects.owner_id is null
+      and (
+        projects.id <> '00000000-0000-0000-0000-000000000001'
+        or exists (
+          select 1 from public.datasets
+          where datasets.project_id = projects.id
+        )
+      )
+  ) then
+    raise exception 'Cannot migrate a non-empty or non-bootstrap ownerless project'
+      using errcode = '23514';
+  end if;
+end;
+$$;
 
 insert into public.workspaces (id, name)
 select users.id, 'Personal workspace'
@@ -303,6 +329,34 @@ begin
 end;
 $$;
 
+create or replace function private.protect_dataset_identity()
+returns trigger
+language plpgsql
+set search_path = ''
+as $$
+begin
+  if tg_table_name = 'datasets' then
+    if new.project_id <> old.project_id then
+      raise exception 'Dataset resources cannot change parents or storage paths'
+        using errcode = '23514';
+    end if;
+  elsif tg_table_name = 'dataset_versions' then
+    if new.dataset_id <> old.dataset_id
+      or new.source_path <> old.source_path
+      or new.normalized_path <> old.normalized_path then
+      raise exception 'Dataset resources cannot change parents or storage paths'
+        using errcode = '23514';
+    end if;
+  elsif tg_table_name = 'dataset_columns' then
+    if new.dataset_version_id <> old.dataset_version_id then
+      raise exception 'Dataset resources cannot change parents or storage paths'
+        using errcode = '23514';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
 create or replace function private.preserve_workspace_owner()
 returns trigger
 language plpgsql
@@ -349,6 +403,18 @@ for each row execute function private.preserve_workspace_owner();
 create trigger agent_threads_preserve_identity
 before update on public.agent_threads
 for each row execute function private.protect_agent_thread_identity();
+
+create trigger datasets_preserve_parent
+before update on public.datasets
+for each row execute function private.protect_dataset_identity();
+
+create trigger dataset_versions_preserve_parent_and_paths
+before update on public.dataset_versions
+for each row execute function private.protect_dataset_identity();
+
+create trigger dataset_columns_preserve_parent
+before update on public.dataset_columns
+for each row execute function private.protect_dataset_identity();
 
 create trigger projects_audit_changes
 after insert or update or delete on public.projects
@@ -610,6 +676,9 @@ using (
 grant select, update on table public.workspaces to authenticated;
 grant select, insert, update, delete on table public.workspace_members to authenticated;
 grant select, insert, update on table public.projects to authenticated;
+revoke delete on table public.projects from authenticated;
+comment on table public.projects is
+  'Authenticated hard deletes are disabled; project lifecycle changes use trusted service workflows.';
 grant select, insert, update, delete on table public.datasets to authenticated;
 grant select, insert, update, delete on table public.dataset_versions to authenticated;
 grant select, insert, update, delete on table public.dataset_columns to authenticated;

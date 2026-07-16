@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(32);
+select plan(37);
 
 select results_eq(
   $$select workspace_id from public.projects
@@ -16,6 +16,8 @@ insert into auth.users (id, email) values
   ('10000000-0000-0000-0000-000000000003', 'viewer@kusama.test'),
   ('10000000-0000-0000-0000-000000000004', 'outsider@kusama.test'),
   ('10000000-0000-0000-0000-000000000005', 'provision@kusama.test');
+
+set local role service_role;
 
 select results_eq(
   $$select count(distinct project_id)
@@ -41,6 +43,8 @@ select results_eq(
   'personal project provisioning creates owner membership'
 );
 
+reset role;
+
 insert into public.workspace_members (workspace_id, user_id, role)
 values (
   '10000000-0000-0000-0000-000000000005',
@@ -53,6 +57,8 @@ set role = 'viewer'
 where workspace_id = '10000000-0000-0000-0000-000000000005'
   and user_id = '10000000-0000-0000-0000-000000000005';
 
+set local role service_role;
+
 select results_eq(
   $$select role from public.ensure_personal_project(
     '10000000-0000-0000-0000-000000000005'
@@ -60,6 +66,8 @@ select results_eq(
   array['viewer'::text],
   'provisioning reports the current membership role without escalating it'
 );
+
+reset role;
 
 insert into public.workspaces (id, name) values
   ('20000000-0000-0000-0000-000000000001', 'Alpha workspace'),
@@ -69,6 +77,7 @@ insert into public.workspace_members (workspace_id, user_id, role) values
   ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000001', 'owner'),
   ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000002', 'editor'),
   ('20000000-0000-0000-0000-000000000001', '10000000-0000-0000-0000-000000000003', 'viewer'),
+  ('20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000002', 'editor'),
   ('20000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000004', 'owner');
 
 insert into public.projects (id, workspace_id, name) values
@@ -207,6 +216,17 @@ select results_eq(
   'viewer sees dataset objects in their workspace'
 );
 
+select throws_ok(
+  $$insert into storage.objects (bucket_id, name)
+    values (
+      'datasets',
+      '20000000-0000-0000-0000-000000000001/viewer/blocked.csv'
+    )$$,
+  '42501',
+  'new row violates row-level security policy for table "objects"',
+  'viewer cannot create dataset objects'
+);
+
 select results_eq(
   $$select count(*) from public.agent_messages$$,
   array[2::bigint],
@@ -250,6 +270,41 @@ select lives_ok(
   $$insert into public.datasets (project_id, name, slug)
     values ('30000000-0000-0000-0000-000000000001', 'Editor data', 'editor-data')$$,
   'editor can create datasets'
+);
+
+select throws_ok(
+  $$delete from public.projects
+    where id = '30000000-0000-0000-0000-000000000001'$$,
+  '42501',
+  'permission denied for table projects',
+  'authenticated project hard deletes are disabled'
+);
+
+select throws_ok(
+  $$update public.datasets
+    set project_id = '30000000-0000-0000-0000-000000000002'
+    where id = '40000000-0000-0000-0000-000000000001'$$,
+  '23514',
+  'Dataset resources cannot change parents or storage paths',
+  'datasets cannot move between projects'
+);
+
+select throws_ok(
+  $$update public.dataset_versions
+    set dataset_id = '40000000-0000-0000-0000-000000000002'
+    where id = '50000000-0000-0000-0000-000000000001'$$,
+  '23514',
+  'Dataset resources cannot change parents or storage paths',
+  'dataset versions cannot move between datasets'
+);
+
+select throws_ok(
+  $$update public.dataset_columns
+    set dataset_version_id = '50000000-0000-0000-0000-000000000002'
+    where dataset_version_id = '50000000-0000-0000-0000-000000000001'$$,
+  '23514',
+  'Dataset resources cannot change parents or storage paths',
+  'dataset columns cannot move between versions'
 );
 
 select throws_ok(
@@ -389,7 +444,8 @@ select results_eq(
 select results_eq(
   $$select count(*) from public.audit_events
     where workspace_id = '20000000-0000-0000-0000-000000000001'
-      and action = 'project.updated'$$,
+      and action = 'project.updated'
+      and actor_id = '10000000-0000-0000-0000-000000000002'$$,
   array[1::bigint],
   'project changes are audited'
 );

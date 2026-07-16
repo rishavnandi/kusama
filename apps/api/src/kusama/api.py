@@ -193,6 +193,8 @@ def create_agent_message(
         dataset = get_dataset(version_id, user_id, write=True)
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
     except ValueError as error:
         raise HTTPException(400, "Invalid dataset version ID") from error
     if dataset["status"] != "ready":
@@ -230,6 +232,8 @@ def delete_agent_chat(
         delete_agent_thread(version_id, user_id)
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
     except ValueError as error:
         raise HTTPException(400, "Invalid dataset version ID") from error
     return Response(status_code=status.HTTP_204_NO_CONTENT)

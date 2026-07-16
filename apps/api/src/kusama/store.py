@@ -270,8 +270,10 @@ def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
         )
     )
     role = membership.data.get("role") if membership and membership.data else None
-    if role is None or (write and role not in {"owner", "editor"}):
+    if role is None:
         raise DatasetNotFoundError("Dataset version not found")
+    if write and role not in {"owner", "editor"}:
+        raise WorkspacePermissionError("Workspace write access is required")
     dataset["datasets"].pop("projects")
     return dataset
 
