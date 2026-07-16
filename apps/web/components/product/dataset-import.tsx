@@ -1,18 +1,28 @@
 "use client"
 
-import { FormEvent, useState } from "react"
+import { FormEvent, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
+import { Upload } from "tus-js-client"
 import {
   RiArrowRightLine,
   RiDatabase2Line,
   RiFileUploadLine,
-  RiLoader4Line,
 } from "@remixicon/react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { apiUrl } from "@/lib/datasets"
 import { authenticatedFetch } from "@/lib/api-client"
+import { createClient } from "@/lib/supabase/client"
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
+
+type UploadIntent = {
+  version_id: string
+  bucket: string
+  upload_path: string
+  status: string
+}
 
 export function DatasetImport() {
   const router = useRouter()
@@ -20,6 +30,9 @@ export function DatasetImport() {
   const [name, setName] = useState("")
   const [error, setError] = useState("")
   const [submitting, setSubmitting] = useState(false)
+  const [progress, setProgress] = useState(0)
+  const uploadRef = useRef<Upload | null>(null)
+  const versionRef = useRef<string | null>(null)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -27,24 +40,91 @@ export function DatasetImport() {
     setSubmitting(true)
     setError("")
 
-    const data = new FormData()
-    data.append("file", file)
-    if (name.trim()) data.append("name", name.trim())
-
     try {
-      const response = await authenticatedFetch(`${apiUrl}/datasets`, {
-        method: "POST",
-        body: data,
-      })
+      const response = await authenticatedFetch(
+        `${apiUrl}/datasets/upload-intents`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            filename: file.name,
+            name: name.trim() || null,
+            size_bytes: file.size,
+            idempotency_key: crypto.randomUUID(),
+          }),
+        }
+      )
       const body = await response.json()
       if (!response.ok) throw new Error(body.detail ?? "Dataset import failed")
-      router.push(`/datasets/${body.version_id}`)
+      const intent = body as UploadIntent
+      versionRef.current = intent.version_id
+      const {
+        data: { session },
+      } = await createClient().auth.getSession()
+      if (!session) throw new Error("Your session has expired. Sign in again.")
+
+      await new Promise<void>((resolve, reject) => {
+        const upload = new Upload(file, {
+          endpoint: `${supabaseUrl}/storage/v1/upload/resumable`,
+          headers: { authorization: `Bearer ${session.access_token}` },
+          metadata: {
+            bucketName: intent.bucket,
+            objectName: intent.upload_path,
+            contentType: file.type || "application/octet-stream",
+            cacheControl: "3600",
+          },
+          chunkSize: 6 * 1024 * 1024,
+          retryDelays: [0, 3000, 5000, 10000, 20000],
+          uploadDataDuringCreation: true,
+          removeFingerprintOnSuccess: true,
+          onProgress: (uploaded, total) =>
+            setProgress(Math.round((uploaded / total) * 100)),
+          onError: reject,
+          onSuccess: () => resolve(),
+        })
+        uploadRef.current = upload
+        void upload
+          .findPreviousUploads()
+          .then((previous) => {
+            if (previous.length) upload.resumeFromPreviousUpload(previous[0])
+            upload.start()
+          })
+          .catch(reject)
+      })
+
+      const complete = await authenticatedFetch(
+        `${apiUrl}/datasets/${intent.version_id}/complete`,
+        { method: "POST" }
+      )
+      const completed = await complete.json()
+      if (!complete.ok)
+        throw new Error(completed.detail ?? "Dataset import failed")
+      router.push(`/datasets/${intent.version_id}`)
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Dataset import failed"
       )
       setSubmitting(false)
+    } finally {
+      uploadRef.current = null
     }
+  }
+
+  async function cancel() {
+    await uploadRef.current?.abort()
+    if (versionRef.current) {
+      await authenticatedFetch(
+        `${apiUrl}/datasets/${versionRef.current}/upload`,
+        {
+          method: "DELETE",
+        }
+      )
+    }
+    uploadRef.current = null
+    versionRef.current = null
+    setSubmitting(false)
+    setProgress(0)
+    setError("Upload cancelled")
   }
 
   return (
@@ -88,7 +168,7 @@ export function DatasetImport() {
               </span>
               <span className="mt-2 block font-mono text-[10px] text-muted-foreground">
                 {file
-                  ? `${(file.size / 1024).toFixed(1)} KB · READY TO PROFILE`
+                  ? `${(file.size / 1024).toFixed(1)} KB · ${submitting ? `${progress}% UPLOADED` : "READY TO UPLOAD"}`
                   : "MAXIMUM 50 MIB · ORIGINAL FILE REMAINS PRIVATE"}
               </span>
             </span>
@@ -111,19 +191,22 @@ export function DatasetImport() {
 
         <div className="flex items-center justify-between border-t p-4">
           <span className="font-mono text-[9px] text-muted-foreground">
-            {submitting ? "UPLOADING · QUEUING INGESTION" : "READY"}
+            {submitting ? `UPLOADING · ${progress}%` : "READY"}
           </span>
-          <Button type="submit" disabled={!file || submitting}>
-            {submitting ? (
-              <RiLoader4Line
-                className="animate-spin"
-                data-icon="inline-start"
-              />
-            ) : (
+          {submitting ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void cancel()}
+            >
+              Cancel upload
+            </Button>
+          ) : (
+            <Button type="submit" disabled={!file}>
               <RiArrowRightLine data-icon="inline-start" />
-            )}
-            {submitting ? "Importing…" : "Import dataset"}
-          </Button>
+              Import dataset
+            </Button>
+          )}
         </div>
       </form>
     </div>

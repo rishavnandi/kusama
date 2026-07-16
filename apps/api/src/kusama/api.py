@@ -27,11 +27,14 @@ from kusama.store import (
     create_project,
     create_pending_dataset,
     create_workspace,
+    cancel_dataset_upload,
+    create_dataset_upload_intent,
     delete_agent_thread,
     download_normalized,
     get_agent_chat,
     get_dataset,
     get_project_catalog,
+    finalize_dataset_upload,
     mark_dataset_failed,
     rename_project,
 )
@@ -55,6 +58,20 @@ app.add_middleware(
 
 class DatasetCreated(BaseModel):
     version_id: str
+    status: str
+
+
+class DatasetUploadIntentRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    name: str | None = Field(default=None, max_length=100)
+    size_bytes: int = Field(gt=0, le=MAX_UPLOAD_BYTES)
+    idempotency_key: str = Field(min_length=16, max_length=128)
+
+
+class DatasetUploadIntent(BaseModel):
+    version_id: str
+    bucket: str
+    upload_path: str
     status: str
 
 
@@ -233,6 +250,68 @@ async def create_dataset(
             await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
             raise HTTPException(503, DATASET_INGESTION_ERROR) from error
     return DatasetCreated(version_id=version_id, status="processing")
+
+
+@app.post("/datasets/upload-intents", response_model=DatasetUploadIntent, status_code=201)
+def create_dataset_upload_intent_route(
+    request: DatasetUploadIntentRequest,
+    user_id: str = Depends(authenticated_user_id),
+) -> DatasetUploadIntent:
+    filename = Path(request.filename).name
+    extension = Path(filename).suffix.lower()
+    if extension not in {".csv", ".parquet"}:
+        raise HTTPException(400, "Only CSV and Parquet files are supported")
+    try:
+        intent = create_dataset_upload_intent(
+            (request.name or Path(filename).stem).strip() or "Dataset",
+            filename,
+            request.size_bytes,
+            user_id,
+            request.idempotency_key,
+        )
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
+    except ValueError as error:
+        raise HTTPException(400, DATASET_REQUEST_ERROR) from error
+    return DatasetUploadIntent(
+        version_id=intent.version_id,
+        bucket="datasets",
+        upload_path=intent.upload_path,
+        status="processing",
+    )
+
+
+@app.post(
+    "/datasets/{version_id}/complete",
+    response_model=DatasetCreated,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def complete_dataset_upload(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> DatasetCreated:
+    try:
+        await run_in_threadpool(finalize_dataset_upload, version_id, user_id)
+        await enqueue_dataset(version_id, user_id)
+    except ValueError as error:
+        await _mark_failed_dataset(version_id, error, DATASET_REQUEST_ERROR)
+        raise HTTPException(400, DATASET_REQUEST_ERROR) from error
+    except Exception as error:
+        await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
+        raise HTTPException(503, DATASET_INGESTION_ERROR) from error
+    return DatasetCreated(version_id=version_id, status="processing")
+
+
+@app.delete("/datasets/{version_id}/upload", status_code=status.HTTP_204_NO_CONTENT)
+async def cancel_dataset_upload_route(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        await run_in_threadpool(cancel_dataset_upload, version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 async def _mark_failed_dataset(

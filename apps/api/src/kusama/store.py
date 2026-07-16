@@ -54,6 +54,14 @@ class ProjectContext:
     role: str
 
 
+@dataclass(frozen=True)
+class DatasetUploadIntent:
+    version_id: str
+    dataset_id: str
+    upload_path: str
+    source_format: str
+
+
 @lru_cache(maxsize=1)
 def get_client() -> Client:
     url = os.environ.get("SUPABASE_URL")
@@ -179,6 +187,90 @@ def archive_project(user_id: str, project_id: str) -> None:
     )
 
 
+def _create_pending_dataset_record(
+    name: str,
+    source_filename: str,
+    size_bytes: int,
+    user_id: str,
+    idempotency_key: str | None = None,
+) -> DatasetUploadIntent:
+    client = get_client()
+    if idempotency_key:
+        existing = (
+            client.table("dataset_versions")
+            .select("id,dataset_id,source_path,source_format")
+            .eq("upload_key", idempotency_key)
+            .maybe_single()
+            .execute()
+        )
+        if existing and existing.data:
+            dataset = get_dataset(existing.data["id"], user_id, write=True)
+            if dataset["status"] == "processing":
+                return DatasetUploadIntent(
+                    version_id=existing.data["id"],
+                    dataset_id=existing.data["dataset_id"],
+                    upload_path=existing.data["source_path"],
+                    source_format=existing.data["source_format"],
+                )
+    project = get_active_project(user_id)
+    if project.role not in {"owner", "editor"}:
+        raise WorkspacePermissionError("Workspace write access is required")
+    dataset_id = uuid4()
+    version_id = uuid4()
+    extension = Path(source_filename).suffix.lower()
+    prefix = f"{project.workspace_id}/{dataset_id}/{version_id}"
+    source_path = f"{prefix}/original{extension}"
+    normalized_path = f"{prefix}/normalized.parquet"
+    try:
+        client.table("datasets").insert(
+            {
+                "id": str(dataset_id),
+                "project_id": project.project_id,
+                "name": name,
+                "slug": f"{_slugify(name)}-{str(dataset_id)[:8]}",
+            }
+        ).execute()
+        client.table("dataset_versions").insert(
+            {
+                "id": str(version_id),
+                "dataset_id": str(dataset_id),
+                "version_number": 1,
+                "status": "processing",
+                "source_filename": source_filename,
+                "source_format": extension.removeprefix("."),
+                "source_path": source_path,
+                "normalized_path": normalized_path,
+                "row_count": 0,
+                "column_count": 0,
+                "size_bytes": size_bytes,
+                "completeness": 0,
+                "duplicate_percentage": 0,
+                "preview": [],
+                "upload_key": idempotency_key,
+            }
+        ).execute()
+        return DatasetUploadIntent(
+            version_id=str(version_id),
+            dataset_id=str(dataset_id),
+            upload_path=source_path,
+            source_format=extension.removeprefix("."),
+        )
+    except Exception:
+        logger.exception("Failed to create dataset version %s", version_id)
+        try:
+            retry_transient(
+                lambda: (
+                    client.table("datasets")
+                    .delete()
+                    .eq("id", str(dataset_id))
+                    .execute()
+                )
+            )
+        except Exception:
+            logger.exception("Failed to clean up dataset %s", dataset_id)
+        raise
+
+
 def create_pending_dataset(
     name: str,
     source_filename: str,
@@ -196,7 +288,6 @@ def create_pending_dataset(
     source_path = f"{prefix}/original{extension}"
     normalized_path = f"{prefix}/normalized.parquet"
     uploaded = False
-
     try:
         client.storage.from_(BUCKET).upload(
             source_path,
@@ -245,7 +336,9 @@ def create_pending_dataset(
                     lambda: client.storage.from_(BUCKET).remove([source_path])
                 )
             except Exception:
-                logger.exception("Failed to clean up uploaded source %s", source_path)
+                logger.exception(
+                    "Failed to clean up uploaded source %s", source_path
+                )
         try:
             retry_transient(
                 lambda: (
@@ -258,6 +351,41 @@ def create_pending_dataset(
         except Exception:
             logger.exception("Failed to clean up dataset %s", dataset_id)
         raise
+
+
+def create_dataset_upload_intent(
+    name: str,
+    source_filename: str,
+    size_bytes: int,
+    user_id: str,
+    idempotency_key: str,
+) -> DatasetUploadIntent:
+    return _create_pending_dataset_record(
+        name, source_filename, size_bytes, user_id, idempotency_key
+    )
+
+
+@with_transient_retries
+def finalize_dataset_upload(version_id: str, user_id: str) -> None:
+    dataset = get_dataset(version_id, user_id, write=True)
+    if dataset["status"] != "processing":
+        raise ValueError("Dataset upload is no longer pending")
+    signed_url = get_client().storage.from_(BUCKET).create_signed_url(
+        dataset["source_path"], 60
+    )
+    if not signed_url or not signed_url.get("signedURL"):
+        raise ValueError("Dataset upload is incomplete")
+
+
+@with_transient_retries
+def cancel_dataset_upload(version_id: str, user_id: str) -> None:
+    dataset = get_dataset(version_id, user_id, write=True)
+    if dataset["status"] != "processing":
+        return
+    try:
+        get_client().storage.from_(BUCKET).remove([dataset["source_path"]])
+    finally:
+        mark_dataset_failed(version_id, "Dataset upload was cancelled.")
 
 
 @with_transient_retries

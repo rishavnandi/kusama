@@ -1,5 +1,6 @@
 import pytest
 from fastapi.testclient import TestClient
+from types import SimpleNamespace
 
 from kusama import api
 from kusama.auth import authenticated_user_id
@@ -63,6 +64,46 @@ def test_rejects_unsupported_and_empty_files(client):
 
     assert unsupported.status_code == 400
     assert empty.status_code == 400
+
+
+def test_direct_upload_intent_and_completion(monkeypatch, client):
+    captured = {}
+    monkeypatch.setattr(
+        api,
+        "create_dataset_upload_intent",
+        lambda name, filename, size, user_id, key: captured.update(
+            name=name, filename=filename, size=size, user_id=user_id, key=key
+        )
+        or SimpleNamespace(
+            version_id="1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
+            upload_path="workspace/dataset/version/original.csv",
+            source_format="csv",
+        ),
+    )
+    monkeypatch.setattr(api, "finalize_dataset_upload", lambda *_args: None)
+    async def enqueue(version_id, user_id):
+        captured.update(enqueued_version_id=version_id, enqueued_user_id=user_id)
+
+    monkeypatch.setattr(api, "enqueue_dataset", enqueue)
+
+    intent = client.post(
+        "/datasets/upload-intents",
+        json={
+            "filename": "customers.csv",
+            "name": "Customer churn",
+            "size_bytes": 24,
+            "idempotency_key": "upload-key-123456789",
+        },
+    )
+    complete = client.post(
+        "/datasets/1f4cd7c5-34b8-4b27-98b5-71133ec69f1f/complete"
+    )
+
+    assert intent.status_code == 201
+    assert intent.json()["upload_path"].endswith("original.csv")
+    assert complete.status_code == 202
+    assert captured["key"] == "upload-key-123456789"
+    assert captured["enqueued_version_id"] == intent.json()["version_id"]
 
 
 def test_upload_requires_workspace_write_access(monkeypatch, client):
