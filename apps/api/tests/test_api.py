@@ -1,6 +1,7 @@
+from types import SimpleNamespace
+
 import pytest
 from fastapi.testclient import TestClient
-from types import SimpleNamespace
 
 from kusama import api
 from kusama.auth import authenticated_user_id
@@ -20,50 +21,45 @@ def client():
     api.app.dependency_overrides.clear()
 
 
-def test_uploads_and_queues_csv(monkeypatch, client):
-    captured = {}
+def test_legacy_multipart_upload_is_not_available(client):
+    response = client.post("/datasets")
 
-    def create_pending(name, filename, source, user_id):
-        captured.update(
-            name=name,
-            filename=filename,
-            source_exists=source.exists(),
-            user_id=user_id,
-        )
-        return "1f4cd7c5-34b8-4b27-98b5-71133ec69f1f"
-
-    async def enqueue(version_id, user_id):
-        captured.update(enqueued_version_id=version_id, enqueued_user_id=user_id)
-
-    monkeypatch.setattr(api, "create_pending_dataset", create_pending)
-    monkeypatch.setattr(api, "enqueue_dataset", enqueue)
-    response = client.post(
-        "/datasets",
-        data={"name": "Customer churn"},
-        files={"file": ("customers.csv", b"id,churned\n1,true\n2,false\n")},
-    )
-
-    assert response.status_code == 202
-    assert response.json() == {
-        "version_id": "1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
-        "status": "processing",
-    }
-    assert captured == {
-        "name": "Customer churn",
-        "filename": "customers.csv",
-        "source_exists": True,
-        "user_id": USER_ID,
-        "enqueued_version_id": "1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
-        "enqueued_user_id": USER_ID,
-    }
+    assert response.status_code == 404
 
 
-def test_rejects_unsupported_and_empty_files(client):
-    unsupported = client.post("/datasets", files={"file": ("customers.json", b"{}")})
-    empty = client.post("/datasets", files={"file": ("customers.csv", b"")})
+@pytest.mark.parametrize(
+    ("payload", "status_code"),
+    [
+        (
+            {
+                "filename": "customers.json",
+                "size_bytes": 2,
+                "idempotency_key": "upload-key-123456789",
+            },
+            400,
+        ),
+        (
+            {
+                "filename": "customers.csv",
+                "size_bytes": 0,
+                "idempotency_key": "upload-key-123456789",
+            },
+            422,
+        ),
+        (
+            {
+                "filename": "customers.csv",
+                "size_bytes": api.MAX_UPLOAD_BYTES + 1,
+                "idempotency_key": "upload-key-123456789",
+            },
+            422,
+        ),
+    ],
+)
+def test_upload_intent_rejects_invalid_files(client, payload, status_code):
+    response = client.post("/datasets/upload-intents", json=payload)
 
-    assert unsupported.status_code == 400
-    assert empty.status_code == 400
+    assert response.status_code == status_code
 
 
 def test_direct_upload_intent_and_completion(monkeypatch, client):
@@ -71,14 +67,16 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
     monkeypatch.setattr(
         api,
         "create_dataset_upload_intent",
-        lambda name, filename, size, user_id, key: captured.update(
-            name=name, filename=filename, size=size, user_id=user_id, key=key
-        )
-        or SimpleNamespace(
-            version_id="1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
-            upload_path="workspace/dataset/version/original.csv",
-            source_format="csv",
-            status="processing",
+        lambda name, filename, size, user_id, key: (
+            captured.update(
+                name=name, filename=filename, size=size, user_id=user_id, key=key
+            )
+            or SimpleNamespace(
+                version_id="1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
+                upload_path="workspace/dataset/version/original.csv",
+                source_format="csv",
+                status="processing",
+            )
         ),
     )
 
@@ -102,9 +100,7 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
             "idempotency_key": "upload-key-123456789",
         },
     )
-    complete = client.post(
-        "/datasets/1f4cd7c5-34b8-4b27-98b5-71133ec69f1f/complete"
-    )
+    complete = client.post("/datasets/1f4cd7c5-34b8-4b27-98b5-71133ec69f1f/complete")
 
     assert intent.status_code == 201
     assert intent.json()["upload_path"].endswith("original.csv")
@@ -130,21 +126,32 @@ def test_complete_upload_does_not_mark_unauthorized_version_failed(monkeypatch, 
         lambda *_args: pytest.fail("unauthorized completion marked a dataset failed"),
     )
 
-    response = client.post(
-        "/datasets/20000000-0000-0000-0000-000000000001/complete"
-    )
+    response = client.post("/datasets/20000000-0000-0000-0000-000000000001/complete")
 
     assert response.status_code == 404
+
+
+def test_cancel_upload_reports_when_completion_already_won(monkeypatch, client):
+    monkeypatch.setattr(api, "cancel_dataset_upload", lambda *_args: False)
+
+    response = client.delete("/datasets/20000000-0000-0000-0000-000000000001/upload")
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Dataset upload is already being processed"}
 
 
 def test_upload_requires_workspace_write_access(monkeypatch, client):
     def denied(*_args):
         raise WorkspacePermissionError("denied")
 
-    monkeypatch.setattr(api, "create_pending_dataset", denied)
+    monkeypatch.setattr(api, "create_dataset_upload_intent", denied)
     response = client.post(
-        "/datasets",
-        files={"file": ("customers.csv", b"id\n1\n")},
+        "/datasets/upload-intents",
+        json={
+            "filename": "customers.csv",
+            "size_bytes": 4,
+            "idempotency_key": "upload-key-123456789",
+        },
     )
 
     assert response.status_code == 403
@@ -153,7 +160,14 @@ def test_upload_requires_workspace_write_access(monkeypatch, client):
 
 def test_dataset_routes_require_authentication():
     client = TestClient(api.app)
-    response = client.post("/datasets", files={"file": ("customers.csv", b"id\n1\n")})
+    response = client.post(
+        "/datasets/upload-intents",
+        json={
+            "filename": "customers.csv",
+            "size_bytes": 4,
+            "idempotency_key": "upload-key-123456789",
+        },
+    )
 
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"
@@ -180,18 +194,17 @@ def test_creates_and_activates_projects(monkeypatch, client):
     monkeypatch.setattr(
         api,
         "create_workspace",
-        lambda user_id, workspace_name, project_name: calls.append(
-            ("workspace", user_id, workspace_name, project_name)
-        )
-        or "project-1",
+        lambda user_id, workspace_name, project_name: (
+            calls.append(("workspace", user_id, workspace_name, project_name))
+            or "project-1"
+        ),
     )
     monkeypatch.setattr(
         api,
         "create_project",
-        lambda user_id, workspace_id, name: calls.append(
-            ("project", user_id, workspace_id, name)
-        )
-        or "project-2",
+        lambda user_id, workspace_id, name: (
+            calls.append(("project", user_id, workspace_id, name)) or "project-2"
+        ),
     )
     monkeypatch.setattr(
         api,

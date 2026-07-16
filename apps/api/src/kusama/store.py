@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
-import re
+from hashlib import sha256
 import shutil
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from urllib.request import urlopen
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from postgrest.exceptions import APIError
 from supabase import Client, create_client
@@ -74,11 +74,6 @@ def get_client() -> Client:
     return create_client(url, key)
 
 
-def _slugify(value: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-    return slug or "dataset"
-
-
 @with_transient_retries
 def ensure_personal_project(user_id: str) -> ProjectContext:
     response = (
@@ -96,9 +91,7 @@ def ensure_personal_project(user_id: str) -> ProjectContext:
 
 @with_transient_retries
 def get_project_catalog(user_id: str) -> dict:
-    response = (
-        get_client().rpc("get_project_catalog", {"p_user_id": user_id}).execute()
-    )
+    response = get_client().rpc("get_project_catalog", {"p_user_id": user_id}).execute()
     if response is None or not response.data:
         raise RuntimeError("Supabase did not return a project catalog")
     return response.data
@@ -188,204 +181,7 @@ def archive_project(user_id: str, project_id: str) -> None:
     )
 
 
-def _create_pending_dataset_record(
-    name: str,
-    source_filename: str,
-    size_bytes: int,
-    user_id: str,
-    idempotency_key: str | None = None,
-) -> DatasetUploadIntent:
-    client = get_client()
-    if idempotency_key:
-        existing = (
-            client.table("dataset_versions")
-            .select("id,dataset_id,source_path,source_format")
-            .eq("upload_key", idempotency_key)
-            .maybe_single()
-            .execute()
-        )
-        if existing and existing.data:
-            dataset = get_dataset(existing.data["id"], user_id, write=True)
-            return DatasetUploadIntent(
-                version_id=existing.data["id"],
-                dataset_id=existing.data["dataset_id"],
-                upload_path=existing.data["source_path"],
-                source_format=existing.data["source_format"],
-                status=dataset["status"],
-            )
-    project = get_active_project(user_id)
-    if project.role not in {"owner", "editor"}:
-        raise WorkspacePermissionError("Workspace write access is required")
-    dataset_id = uuid4()
-    version_id = uuid4()
-    extension = Path(source_filename).suffix.lower()
-    prefix = f"{project.workspace_id}/{dataset_id}/{version_id}"
-    source_path = f"{prefix}/original{extension}"
-    normalized_path = f"{prefix}/normalized.parquet"
-    try:
-        client.table("datasets").insert(
-            {
-                "id": str(dataset_id),
-                "project_id": project.project_id,
-                "name": name,
-                "slug": f"{_slugify(name)}-{str(dataset_id)[:8]}",
-            }
-        ).execute()
-        client.table("dataset_versions").insert(
-            {
-                "id": str(version_id),
-                "dataset_id": str(dataset_id),
-                "version_number": 1,
-                "status": "processing",
-                "source_filename": source_filename,
-                "source_format": extension.removeprefix("."),
-                "source_path": source_path,
-                "normalized_path": normalized_path,
-                "row_count": 0,
-                "column_count": 0,
-                "size_bytes": size_bytes,
-                "completeness": 0,
-                "duplicate_percentage": 0,
-                "preview": [],
-                "upload_key": idempotency_key,
-            }
-        ).execute()
-        return DatasetUploadIntent(
-            version_id=str(version_id),
-            dataset_id=str(dataset_id),
-            upload_path=source_path,
-            source_format=extension.removeprefix("."),
-            status="processing",
-        )
-    except APIError as error:
-        if error.code == "23505" and idempotency_key:
-            existing = (
-                client.table("dataset_versions")
-                .select("id,dataset_id,source_path,source_format")
-                .eq("upload_key", idempotency_key)
-                .maybe_single()
-                .execute()
-            )
-            if existing and existing.data:
-                dataset = get_dataset(existing.data["id"], user_id, write=True)
-                return DatasetUploadIntent(
-                    version_id=existing.data["id"],
-                    dataset_id=existing.data["dataset_id"],
-                    upload_path=existing.data["source_path"],
-                    source_format=existing.data["source_format"],
-                    status=dataset["status"],
-                )
-        logger.exception("Failed to create dataset version %s", version_id)
-        try:
-            retry_transient(
-                lambda: (
-                    client.table("datasets")
-                    .delete()
-                    .eq("id", str(dataset_id))
-                    .execute()
-                )
-            )
-        except Exception:
-            logger.exception("Failed to clean up dataset %s", dataset_id)
-        raise
-    except Exception:
-        logger.exception("Failed to create dataset version %s", version_id)
-        try:
-            retry_transient(
-                lambda: (
-                    client.table("datasets")
-                    .delete()
-                    .eq("id", str(dataset_id))
-                    .execute()
-                )
-            )
-        except Exception:
-            logger.exception("Failed to clean up dataset %s", dataset_id)
-        raise
-
-
-def create_pending_dataset(
-    name: str,
-    source_filename: str,
-    source: Path,
-    user_id: str,
-) -> str:
-    client = get_client()
-    project = get_active_project(user_id)
-    if project.role not in {"owner", "editor"}:
-        raise WorkspacePermissionError("Workspace write access is required")
-    dataset_id = uuid4()
-    version_id = uuid4()
-    extension = source.suffix.lower()
-    prefix = f"{project.workspace_id}/{dataset_id}/{version_id}"
-    source_path = f"{prefix}/original{extension}"
-    normalized_path = f"{prefix}/normalized.parquet"
-    uploaded = False
-    try:
-        client.storage.from_(BUCKET).upload(
-            source_path,
-            source,
-            {
-                "content-type": (
-                    "text/csv"
-                    if extension == ".csv"
-                    else "application/vnd.apache.parquet"
-                )
-            },
-        )
-        uploaded = True
-        client.table("datasets").insert(
-            {
-                "id": str(dataset_id),
-                "project_id": project.project_id,
-                "name": name,
-                "slug": f"{_slugify(name)}-{str(dataset_id)[:8]}",
-            }
-        ).execute()
-        client.table("dataset_versions").insert(
-            {
-                "id": str(version_id),
-                "dataset_id": str(dataset_id),
-                "version_number": 1,
-                "status": "processing",
-                "source_filename": source_filename,
-                "source_format": extension.removeprefix("."),
-                "source_path": source_path,
-                "normalized_path": normalized_path,
-                "row_count": 0,
-                "column_count": 0,
-                "size_bytes": source.stat().st_size,
-                "completeness": 0,
-                "duplicate_percentage": 0,
-                "preview": [],
-            }
-        ).execute()
-        return str(version_id)
-    except Exception:
-        logger.exception("Failed to create dataset version %s", version_id)
-        if uploaded:
-            try:
-                retry_transient(
-                    lambda: client.storage.from_(BUCKET).remove([source_path])
-                )
-            except Exception:
-                logger.exception(
-                    "Failed to clean up uploaded source %s", source_path
-                )
-        try:
-            retry_transient(
-                lambda: (
-                    client.table("datasets")
-                    .delete()
-                    .eq("id", str(dataset_id))
-                    .execute()
-                )
-            )
-        except Exception:
-            logger.exception("Failed to clean up dataset %s", dataset_id)
-        raise
-
-
+@with_transient_retries
 def create_dataset_upload_intent(
     name: str,
     source_filename: str,
@@ -393,15 +189,65 @@ def create_dataset_upload_intent(
     user_id: str,
     idempotency_key: str,
 ) -> DatasetUploadIntent:
-    return _create_pending_dataset_record(
-        name, source_filename, size_bytes, user_id, idempotency_key
+    project = get_active_project(user_id)
+    if project.role not in {"owner", "editor"}:
+        raise WorkspacePermissionError("Workspace write access is required")
+    extension = Path(source_filename).suffix.lower()
+    scoped_key = sha256(
+        f"{user_id}:{project.project_id}:{idempotency_key}".encode()
+    ).hexdigest()
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "create_dataset_upload_intent",
+                {
+                    "p_user_id": user_id,
+                    "p_workspace_id": project.workspace_id,
+                    "p_project_id": project.project_id,
+                    "p_name": name,
+                    "p_source_filename": source_filename,
+                    "p_source_format": extension.removeprefix("."),
+                    "p_size_bytes": size_bytes,
+                    "p_upload_key": scoped_key,
+                },
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError(
+                "Workspace write access is required"
+            ) from error
+        if error.code in {"22023", "23503", "23514"}:
+            raise ValueError("Invalid dataset upload request") from error
+        raise
+    data = (
+        response.data[0]
+        if response and isinstance(response.data, list)
+        else response.data
+    )
+    if not data:
+        raise RuntimeError("Supabase did not return a dataset upload intent")
+    return DatasetUploadIntent(
+        version_id=str(data["version_id"]),
+        dataset_id=str(data["dataset_id"]),
+        upload_path=data["upload_path"],
+        source_format=data["source_format"],
+        status=data["status"],
     )
 
 
 @with_transient_retries
 def finalize_dataset_upload(version_id: str, user_id: str) -> bool:
     dataset = get_dataset(version_id, user_id, write=True)
-    if dataset["status"] != "processing":
+    if (
+        dataset["status"] == "processing"
+        and dataset["upload_status"] == "uploaded"
+        and dataset.get("ingestion_claimed_at")
+    ):
+        return False
+    if dataset["status"] != "processing" or dataset["upload_status"] != "pending":
         raise ValueError("Dataset upload is no longer pending")
     storage = get_client().storage.from_(BUCKET)
     object_info = storage.info(dataset["source_path"])
@@ -426,23 +272,73 @@ def finalize_dataset_upload(version_id: str, user_id: str) -> bool:
     response = (
         get_client()
         .table("dataset_versions")
-        .update({"ingestion_claimed_at": datetime.now(timezone.utc).isoformat()})
+        .update(
+            {
+                "upload_status": "uploaded",
+                "ingestion_claimed_at": datetime.now(timezone.utc).isoformat(),
+            }
+        )
         .eq("id", version_id)
         .eq("status", "processing")
+        .eq("upload_status", "pending")
         .is_("ingestion_claimed_at", "null")
         .select("id")
         .execute()
     )
-    return bool(response and response.data)
+    if response and response.data:
+        return True
+    current = get_dataset(version_id, user_id, write=True)
+    if current.get("upload_status") == "uploaded" and current.get(
+        "ingestion_claimed_at"
+    ):
+        return False
+    raise ValueError("Dataset upload is no longer pending")
 
 
 @with_transient_retries
-def cancel_dataset_upload(version_id: str, user_id: str) -> None:
+def cancel_dataset_upload(version_id: str, user_id: str) -> bool:
     dataset = get_dataset(version_id, user_id, write=True)
-    if dataset["status"] != "processing" or dataset.get("ingestion_claimed_at"):
-        return
-    get_client().storage.from_(BUCKET).remove([dataset["source_path"]])
-    mark_dataset_failed(version_id, "Dataset upload was cancelled.")
+    response = (
+        get_client()
+        .table("dataset_versions")
+        .update({"upload_status": "cancelling"})
+        .eq("id", version_id)
+        .eq("status", "processing")
+        .eq("upload_status", "pending")
+        .is_("ingestion_claimed_at", "null")
+        .select("id")
+        .execute()
+    )
+    if not response or not response.data:
+        current = get_dataset(version_id, user_id, write=True)
+        return current.get("upload_status") in {"cancelling", "cancelled"}
+    try:
+        get_client().storage.from_(BUCKET).remove([dataset["source_path"]])
+    except Exception:
+        (
+            get_client()
+            .table("dataset_versions")
+            .update({"upload_status": "pending"})
+            .eq("id", version_id)
+            .eq("upload_status", "cancelling")
+            .execute()
+        )
+        raise
+    (
+        get_client()
+        .table("dataset_versions")
+        .update(
+            {
+                "status": "failed",
+                "upload_status": "cancelled",
+                "error_message": "Dataset upload was cancelled.",
+            }
+        )
+        .eq("id", version_id)
+        .eq("upload_status", "cancelling")
+        .execute()
+    )
+    return True
 
 
 @with_transient_retries

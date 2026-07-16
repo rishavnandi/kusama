@@ -11,11 +11,13 @@ import {
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { apiUrl } from "@/lib/datasets"
 import { authenticatedFetch } from "@/lib/api-client"
+import { useProjectCatalog } from "@/components/product/project-catalog-context"
+import { apiUrl } from "@/lib/datasets"
 import { createClient } from "@/lib/supabase/client"
 
 const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
+const supabaseStorageUrl = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL
 
 type UploadIntent = {
   version_id: string
@@ -24,39 +26,80 @@ type UploadIntent = {
   status: string
 }
 
-const uploadStoragePrefix = "kusama-upload-key:"
+const uploadStoragePrefix = "kusama-upload:v1"
 
 function uploadFingerprint(file: File) {
   return `${file.name}:${file.size}:${file.lastModified}:${file.type}`
 }
 
-function uploadStorageKey(file: File) {
-  return `${uploadStoragePrefix}${uploadFingerprint(file)}`
+function uploadStorageKey(file: File, userId: string, projectId: string) {
+  return `${uploadStoragePrefix}:${userId}:${projectId}:${uploadFingerprint(file)}`
+}
+
+function uploadContentType(file: File) {
+  return file.name.toLowerCase().endsWith(".csv")
+    ? "text/csv"
+    : "application/vnd.apache.parquet"
+}
+
+function resumableUploadEndpoint() {
+  const url = new URL(supabaseStorageUrl || supabaseUrl)
+  if (
+    !supabaseStorageUrl &&
+    url.hostname.endsWith(".supabase.co") &&
+    !url.hostname.endsWith(".storage.supabase.co")
+  ) {
+    url.hostname = url.hostname.replace(".supabase.co", ".storage.supabase.co")
+  }
+  return `${url.origin}/storage/v1/upload/resumable`
 }
 
 export function DatasetImport() {
   const router = useRouter()
+  const catalog = useProjectCatalog()
   const [file, setFile] = useState<File | null>(null)
   const [name, setName] = useState("")
   const [error, setError] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [progress, setProgress] = useState(0)
   const uploadRef = useRef<Upload | null>(null)
+  const rejectUploadRef = useRef<((reason?: unknown) => void) | null>(null)
   const versionRef = useRef<string | null>(null)
   const cancelledRef = useRef(false)
+  const attemptRef = useRef(0)
+
+  async function cancelVersion(versionId: string) {
+    const response = await authenticatedFetch(
+      `${apiUrl}/datasets/${versionId}/upload`,
+      { method: "DELETE" }
+    )
+    if (!response.ok) throw new Error("Dataset upload could not be cancelled")
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!file) return
+    const attempt = ++attemptRef.current
     setSubmitting(true)
     setError("")
     cancelledRef.current = false
-    const storageKey = uploadStorageKey(file)
-    const idempotencyKey =
-      localStorage.getItem(storageKey) ?? crypto.randomUUID()
-    localStorage.setItem(storageKey, idempotencyKey)
 
     try {
+      const {
+        data: { session },
+      } = await createClient().auth.getSession()
+      if (!session) throw new Error("Your session has expired. Sign in again.")
+      if (cancelledRef.current || attempt !== attemptRef.current) {
+        setSubmitting(false)
+        return
+      }
+      const projectId = catalog?.active.project_id
+      if (!projectId) throw new Error("Select a project before importing data.")
+      const storageKey = uploadStorageKey(file, session.user.id, projectId)
+      const idempotencyKey =
+        localStorage.getItem(storageKey) ?? crypto.randomUUID()
+      localStorage.setItem(storageKey, idempotencyKey)
+
       const response = await authenticatedFetch(
         `${apiUrl}/datasets/upload-intents`,
         {
@@ -74,29 +117,36 @@ export function DatasetImport() {
       if (!response.ok) throw new Error(body.detail ?? "Dataset import failed")
       const intent = body as UploadIntent
       versionRef.current = intent.version_id
-      if (cancelledRef.current) return
+      if (cancelledRef.current || attempt !== attemptRef.current) {
+        try {
+          await cancelVersion(intent.version_id)
+          setError("Upload cancelled")
+        } catch {
+          setError("Dataset upload could not be cancelled")
+        }
+        if (attemptRef.current === attempt + 1) setSubmitting(false)
+        return
+      }
       if (intent.status !== "processing") {
         if (intent.status === "ready") {
           localStorage.removeItem(storageKey)
           router.push(`/datasets/${intent.version_id}`)
           return
         }
+        localStorage.removeItem(storageKey)
         throw new Error("This upload is no longer pending")
       }
-      const {
-        data: { session },
-      } = await createClient().auth.getSession()
-      if (!session) throw new Error("Your session has expired. Sign in again.")
-      if (cancelledRef.current) return
+      if (cancelledRef.current || attempt !== attemptRef.current) return
 
       await new Promise<void>((resolve, reject) => {
+        rejectUploadRef.current = reject
         const upload = new Upload(file, {
-          endpoint: `${supabaseUrl}/storage/v1/upload/resumable`,
+          endpoint: resumableUploadEndpoint(),
           headers: { authorization: `Bearer ${session.access_token}` },
           metadata: {
             bucketName: intent.bucket,
             objectName: intent.upload_path,
-            contentType: file.type || "application/octet-stream",
+            contentType: uploadContentType(file),
             cacheControl: "3600",
           },
           chunkSize: 6 * 1024 * 1024,
@@ -112,9 +162,10 @@ export function DatasetImport() {
         void upload
           .findPreviousUploads()
           .then((previous) => {
-            if (cancelledRef.current) return
+            if (cancelledRef.current || attempt !== attemptRef.current) return
             if (previous.length) upload.resumeFromPreviousUpload(previous[0])
-            if (!cancelledRef.current) upload.start()
+            if (!cancelledRef.current && attempt === attemptRef.current)
+              upload.start()
           })
           .catch(reject)
       })
@@ -124,38 +175,53 @@ export function DatasetImport() {
         { method: "POST" }
       )
       const completed = await complete.json()
-      if (!complete.ok)
+      if (!complete.ok) {
+        await cancelVersion(intent.version_id)
         throw new Error(completed.detail ?? "Dataset import failed")
+      }
+      if (cancelledRef.current || attempt !== attemptRef.current) return
       localStorage.removeItem(storageKey)
       router.push(`/datasets/${intent.version_id}`)
     } catch (reason) {
-      if (cancelledRef.current) return
+      if (cancelledRef.current || attempt !== attemptRef.current) {
+        if (attemptRef.current === attempt + 1) setSubmitting(false)
+        return
+      }
       setError(
         reason instanceof Error ? reason.message : "Dataset import failed"
       )
       setSubmitting(false)
     } finally {
       uploadRef.current = null
+      rejectUploadRef.current = null
     }
   }
 
   async function cancel() {
     cancelledRef.current = true
-    await uploadRef.current?.abort(true)
-    if (versionRef.current) {
-      await authenticatedFetch(
-        `${apiUrl}/datasets/${versionRef.current}/upload`,
-        {
-          method: "DELETE",
-        }
+    attemptRef.current += 1
+    const hasVersion = versionRef.current !== null
+    try {
+      await uploadRef.current?.abort(true)
+    } catch {
+      // Server-side cancellation below remains authoritative.
+    }
+    rejectUploadRef.current?.(new Error("Upload cancelled"))
+    rejectUploadRef.current = null
+    try {
+      if (versionRef.current) await cancelVersion(versionRef.current)
+      setError(hasVersion ? "Upload cancelled" : "Cancelling upload…")
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Dataset upload could not be cancelled"
       )
     }
     uploadRef.current = null
     versionRef.current = null
-    localStorage.removeItem(uploadStorageKey(file!))
-    setSubmitting(false)
+    if (hasVersion) setSubmitting(false)
     setProgress(0)
-    setError("Upload cancelled")
   }
 
   return (

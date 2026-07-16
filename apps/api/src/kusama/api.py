@@ -4,11 +4,9 @@ import json
 import logging
 import os
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Annotated
 
 import inngest.fast_api
-from fastapi import Depends, FastAPI, File, Form, HTTPException, UploadFile, status
+from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
@@ -25,7 +23,6 @@ from kusama.store import (
     activate_project,
     archive_project,
     create_project,
-    create_pending_dataset,
     create_workspace,
     cancel_dataset_upload,
     create_dataset_upload_intent,
@@ -41,7 +38,6 @@ from kusama.store import (
 from kusama.workflows import enqueue_dataset, functions, inngest_client
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
-CHUNK_SIZE = 1024 * 1024
 DATASET_REQUEST_ERROR = "Dataset could not be created."
 DATASET_INGESTION_ERROR = "Dataset ingestion could not be queued."
 logger = logging.getLogger("uvicorn.error")
@@ -202,57 +198,8 @@ def archive_user_project(
 
 
 @app.post(
-    "/datasets",
-    response_model=DatasetCreated,
-    status_code=status.HTTP_202_ACCEPTED,
+    "/datasets/upload-intents", response_model=DatasetUploadIntent, status_code=201
 )
-async def create_dataset(
-    file: Annotated[UploadFile, File()],
-    name: Annotated[str | None, Form()] = None,
-    user_id: str = Depends(authenticated_user_id),
-) -> DatasetCreated:
-    filename = Path(file.filename or "").name
-    extension = Path(filename).suffix.lower()
-    if extension not in {".csv", ".parquet"}:
-        raise HTTPException(400, "Only CSV and Parquet files are supported")
-
-    with TemporaryDirectory() as directory:
-        source = Path(directory) / f"source{extension}"
-        size = 0
-        version_id: str | None = None
-        with source.open("wb") as output:
-            while chunk := await file.read(CHUNK_SIZE):
-                size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(413, "Files are limited to 50 MiB")
-                output.write(chunk)
-        if size == 0:
-            raise HTTPException(400, "The uploaded file is empty")
-
-        try:
-            version_id = await run_in_threadpool(
-                create_pending_dataset,
-                (name or Path(filename).stem).strip() or "Dataset",
-                filename,
-                source,
-                user_id,
-            )
-            await enqueue_dataset(version_id, user_id)
-        except ValueError as error:
-            await _mark_failed_dataset(version_id, error, DATASET_REQUEST_ERROR)
-            raise HTTPException(400, DATASET_REQUEST_ERROR) from error
-        except WorkspacePermissionError as error:
-            raise HTTPException(403, "Workspace write access is required") from error
-        except RuntimeError as error:
-            await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
-            raise HTTPException(503, DATASET_INGESTION_ERROR) from error
-        except Exception as error:
-            await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
-            raise HTTPException(503, DATASET_INGESTION_ERROR) from error
-    return DatasetCreated(version_id=version_id, status="processing")
-
-
-@app.post("/datasets/upload-intents", response_model=DatasetUploadIntent, status_code=201)
 def create_dataset_upload_intent_route(
     request: DatasetUploadIntentRequest,
     user_id: str = Depends(authenticated_user_id),
@@ -315,7 +262,9 @@ async def cancel_dataset_upload_route(
     user_id: str = Depends(authenticated_user_id),
 ) -> Response:
     try:
-        await run_in_threadpool(cancel_dataset_upload, version_id, user_id)
+        cancelled = await run_in_threadpool(cancel_dataset_upload, version_id, user_id)
+        if not cancelled:
+            raise HTTPException(409, "Dataset upload is already being processed")
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
     except WorkspacePermissionError as error:
