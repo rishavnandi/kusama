@@ -65,6 +65,10 @@ async def test_stream_dataset_chat_persists_messages_and_history(monkeypatch):
         "update_agent_history",
         lambda _thread_id, messages: stored_history.extend(messages),
     )
+    async def in_scope(_prompt):
+        return True
+
+    monkeypatch.setattr(agent, "request_is_in_scope", in_scope)
 
     with agent.dataset_agent.override(
         model=TestModel(
@@ -90,3 +94,62 @@ async def test_stream_dataset_chat_persists_messages_and_history(monkeypatch):
         },
     ]
     assert stored_history
+
+
+@pytest.mark.anyio
+async def test_stream_dataset_chat_refuses_unrelated_programming_requests(monkeypatch):
+    stored_messages = []
+
+    monkeypatch.setattr(
+        agent,
+        "get_or_create_agent_thread",
+        lambda _version_id, _user_id: {"id": "thread-1", "model_messages": []},
+    )
+
+    def append(_thread_id, role, content):
+        message = {"id": len(stored_messages) + 1, "role": role, "content": content}
+        stored_messages.append(message)
+        return message
+
+    async def out_of_scope(_prompt):
+        return False
+
+    monkeypatch.setattr(agent, "append_agent_message", append)
+    monkeypatch.setattr(agent, "request_is_in_scope", out_of_scope)
+
+    events = [
+        event
+        async for event in agent.stream_dataset_chat(
+            "version-1",
+            "user-1",
+            "Give me a Bash script to check whether a string is a palindrome",
+        )
+    ]
+
+    assert stored_messages == [
+        {
+            "id": 1,
+            "role": "user",
+            "content": "Give me a Bash script to check whether a string is a palindrome",
+        },
+        {"id": 2, "role": "assistant", "content": agent.SCOPE_REFUSAL},
+    ]
+    assert events == [
+        {"type": "thread", "thread_id": "thread-1"},
+        {
+            "type": "tool-start",
+            "tool_call_id": "scope-check",
+            "tool": "check_dataset_scope",
+        },
+        {
+            "type": "tool-end",
+            "tool_call_id": "scope-check",
+            "tool": "check_dataset_scope",
+            "status": "success",
+        },
+        {"type": "delta", "content": agent.SCOPE_REFUSAL},
+        {
+            "type": "done",
+            "message": {"id": 2, "role": "assistant", "content": agent.SCOPE_REFUSAL},
+        },
+    ]

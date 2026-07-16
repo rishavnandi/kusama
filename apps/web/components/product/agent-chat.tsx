@@ -56,6 +56,7 @@ type ToolActivity = {
 
 function toolLabel(tool: string) {
   const labels: Record<string, string> = {
+    check_dataset_scope: "Checking request scope",
     inspect_dataset: "Inspecting the dataset",
     run_dataset_sql: "Analyzing with SQL",
     compare_dataset_versions: "Comparing dataset versions",
