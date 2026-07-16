@@ -23,6 +23,10 @@ type ChatMessage = {
   role: "user" | "assistant"
   content: string
   created_at?: string
+  activities?: ToolActivity[]
+  startedAt?: number
+  durationMs?: number
+  working?: boolean
 }
 
 type StreamEvent =
@@ -62,13 +66,84 @@ function toolLabel(tool: string) {
   )
 }
 
+function formatDuration(durationMs: number) {
+  return `${Math.max(1, Math.round(durationMs / 1000))}s`
+}
+
+function AgentWorkSummary({ message }: { message: ChatMessage }) {
+  const [expanded, setExpanded] = useState(false)
+  const [elapsed, setElapsed] = useState(0)
+  const activities = message.activities ?? []
+
+  useEffect(() => {
+    if (!message.working || !message.startedAt) return
+
+    const timer = window.setInterval(() => {
+      setElapsed(Date.now() - message.startedAt!)
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [message.startedAt, message.working])
+
+  if (!message.working && !message.durationMs && activities.length === 0) {
+    return null
+  }
+
+  const duration = message.durationMs ?? elapsed
+  const label = message.working
+    ? `Thinking for ${formatDuration(duration)}`
+    : `Worked for ${formatDuration(duration)}`
+
+  return (
+    <div className="mb-3 max-w-xl text-xs text-muted-foreground">
+      {activities.length > 0 ? (
+        <button
+          type="button"
+          className="flex items-center gap-2 font-mono text-[11px] hover:text-foreground"
+          onClick={() => setExpanded((current) => !current)}
+          aria-expanded={expanded}
+        >
+          <span>{label}</span>
+          <span className="text-sm" aria-hidden="true">
+            {expanded ? "⌃" : "⌄"}
+          </span>
+        </button>
+      ) : (
+        <p className="font-mono text-[11px]">{label}</p>
+      )}
+      {expanded && (
+        <div className="mt-2 space-y-1.5 border-l border-border pl-3">
+          {activities.map((activity) => (
+            <div key={activity.id} className="flex items-center gap-2">
+              <span
+                className={`grid size-4 place-items-center rounded-full border font-mono text-[9px] ${
+                  activity.status === "running"
+                    ? "animate-pulse border-primary text-primary"
+                    : activity.status === "success"
+                      ? "border-success/50 text-success"
+                      : "border-destructive/50 text-destructive"
+                }`}
+              >
+                {activity.status === "running"
+                  ? "·"
+                  : activity.status === "success"
+                    ? "✓"
+                    : "!"}
+              </span>
+              <span>{toolLabel(activity.tool)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState("")
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState("")
-  const [activities, setActivities] = useState<ToolActivity[]>([])
   const [deleting, setDeleting] = useState(false)
 
   useEffect(() => {
@@ -124,7 +199,6 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
         throw new Error(body?.detail ?? "Could not start a new chat")
       }
       setMessages([])
-      setActivities([])
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Could not start a new chat"
@@ -146,20 +220,46 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     } else if (event.type === "done") {
       setMessages((current) =>
         current.map((message) =>
-          message.id === assistantId ? event.message : message
+          message.id === assistantId
+            ? {
+                ...event.message,
+                activities: message.activities,
+                startedAt: message.startedAt,
+                durationMs: message.startedAt
+                  ? Date.now() - message.startedAt
+                  : undefined,
+                working: false,
+              }
+            : message
         )
       )
     } else if (event.type === "tool-start") {
-      setActivities((current) => [
-        ...current,
-        { id: event.tool_call_id, tool: event.tool, status: "running" },
-      ])
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === assistantId
+            ? {
+                ...message,
+                activities: [
+                  ...(message.activities ?? []),
+                  { id: event.tool_call_id, tool: event.tool, status: "running" },
+                ],
+              }
+            : message
+        )
+      )
     } else if (event.type === "tool-end") {
-      setActivities((current) =>
-        current.map((activity) =>
-          activity.id === event.tool_call_id
-            ? { ...activity, status: event.status }
-            : activity
+      setMessages((current) =>
+        current.map((message) =>
+          message.id === assistantId
+            ? {
+                ...message,
+                activities: (message.activities ?? []).map((activity) =>
+                  activity.id === event.tool_call_id
+                    ? { ...activity, status: event.status }
+                    : activity
+                ),
+              }
+            : message
         )
       )
     } else if (event.type === "error") {
@@ -177,11 +277,17 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     setMessages((current) => [
       ...current,
       { id: `user-${stamp}`, role: "user", content: prompt },
-      { id: assistantId, role: "assistant", content: "" },
+      {
+        id: assistantId,
+        role: "assistant",
+        content: "",
+        activities: [],
+        startedAt: Date.now(),
+        working: true,
+      },
     ])
     setInput("")
     setError("")
-    setActivities([])
     setRunning(true)
 
     try {
@@ -216,13 +322,6 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     } catch (reason) {
       setMessages((current) =>
         current.filter((message) => message.id !== assistantId)
-      )
-      setActivities((current) =>
-        current.map((activity) =>
-          activity.status === "running"
-            ? { ...activity, status: "failed" }
-            : activity
-        )
       )
       setError(
         reason instanceof Error ? reason.message : "The agent could not respond"
@@ -279,64 +378,6 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
         <div className="border-b px-4 py-3 font-mono text-[10px] text-muted-foreground">
           ANALYSIS THREAD · SCHEMA + READ-ONLY SQL
         </div>
-        {activities.length > 0 && (
-          <div
-            className="border-b bg-muted/15 px-4 py-3"
-            aria-live="polite"
-          >
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-mono text-[9px] tracking-[0.18em] text-primary">
-                {running ? "WORKING" : "ACTIVITY"}
-              </span>
-              {running && (
-                <span className="font-mono text-[9px] text-muted-foreground">
-                  {activities.filter((activity) => activity.status === "running")
-                    .length > 0
-                    ? "LIVE"
-                    : "FINISHING"}
-                </span>
-              )}
-            </div>
-            <div className="space-y-1.5">
-              {activities.map((activity) => (
-                <div
-                  key={activity.id}
-                  className="flex items-center gap-2 text-xs"
-                >
-                  <span
-                    className={`grid size-4 place-items-center rounded-full border font-mono text-[9px] ${
-                      activity.status === "running"
-                        ? "animate-pulse border-primary text-primary"
-                        : activity.status === "success"
-                          ? "border-success/50 text-success"
-                          : "border-destructive/50 text-destructive"
-                    }`}
-                  >
-                    {activity.status === "running"
-                      ? "·"
-                      : activity.status === "success"
-                        ? "✓"
-                        : "!"}
-                  </span>
-                  <span
-                    className={
-                      activity.status === "running"
-                        ? "text-foreground"
-                        : "text-muted-foreground"
-                    }
-                  >
-                    {toolLabel(activity.tool)}
-                  </span>
-                  {activity.status === "running" && (
-                    <span className="ml-auto font-mono text-[9px] text-muted-foreground">
-                      running
-                    </span>
-                  )}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4 sm:p-6">
           {loading ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
@@ -367,6 +408,9 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
                 <p className="mb-2 font-mono text-[9px] text-muted-foreground">
                   {message.role === "user" ? "YOU" : "KUSAMA AGENT"}
                 </p>
+                {message.role === "assistant" && (
+                  <AgentWorkSummary message={message} />
+                )}
                 {message.content ? (
                   <div className="agent-markdown text-sm leading-6">
                     <ReactMarkdown
