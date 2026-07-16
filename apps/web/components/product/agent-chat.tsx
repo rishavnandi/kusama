@@ -106,9 +106,15 @@ function AgentWorkSummary({ message }: { message: ChatMessage }) {
         >
           <span>{label}</span>
           {expanded ? (
-            <RiArrowDownSLine aria-hidden="true" />
+            <RiArrowDownSLine
+              className="size-3 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
           ) : (
-            <RiArrowRightSLine aria-hidden="true" />
+            <RiArrowRightSLine
+              className="size-3 shrink-0 text-muted-foreground"
+              aria-hidden="true"
+            />
           )}
         </button>
       ) : (
