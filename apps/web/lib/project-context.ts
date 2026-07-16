@@ -55,6 +55,7 @@ export async function getProjectCatalog(
 ): Promise<ProjectCatalog> {
   const response = await fetch(`${apiUrl}/project-context`, {
     cache: "no-store",
+    signal: AbortSignal.timeout(5_000),
     headers: { authorization: `Bearer ${accessToken}` },
   })
   if (!response.ok) throw new Error("Project context is unavailable")

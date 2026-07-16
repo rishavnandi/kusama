@@ -21,6 +21,7 @@ from kusama.store import (
     DatasetNotFoundError,
     ProjectNotFoundError,
     WorkspacePermissionError,
+    WorkspaceNotFoundError,
     activate_project,
     archive_project,
     create_project,
@@ -92,6 +93,8 @@ class ProjectCreated(BaseModel):
 
 
 def _project_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, WorkspaceNotFoundError):
+        return HTTPException(404, "Workspace not found")
     if isinstance(error, ProjectNotFoundError):
         return HTTPException(404, "Project not found")
     if isinstance(error, WorkspacePermissionError):
@@ -134,7 +137,12 @@ def create_user_project(
 ) -> ProjectCreated:
     try:
         project_id = create_project(user_id, request.workspace_id, request.name.strip())
-    except (ProjectNotFoundError, WorkspacePermissionError, ValueError) as error:
+    except (
+        ProjectNotFoundError,
+        WorkspaceNotFoundError,
+        WorkspacePermissionError,
+        ValueError,
+    ) as error:
         raise _project_http_error(error) from error
     return ProjectCreated(project_id=project_id)
 

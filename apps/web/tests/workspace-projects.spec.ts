@@ -5,9 +5,12 @@ test("provisions first-run context and persists project switching", async ({
 }) => {
   test.skip(!process.env.KUSAMA_LIVE_E2E, "Requires local API and Supabase")
 
+  const email = `projects-${Date.now()}@kusama.local`
+  const password = "kusama-test-password"
+
   await page.goto("/signup")
-  await page.getByLabel("EMAIL").fill(`projects-${Date.now()}@kusama.local`)
-  await page.getByLabel("PASSWORD").fill("kusama-test-password")
+  await page.getByLabel("EMAIL").fill(email)
+  await page.getByLabel("PASSWORD").fill(password)
   await page.getByRole("button", { name: "Create account" }).click()
 
   await expect(page).toHaveURL(/\/overview$/)
@@ -31,6 +34,14 @@ test("provisions first-run context and persists project switching", async ({
   await page.getByLabel("Active project").selectOption({ label: "QA project" })
   await expect(page.getByRole("heading", { name: "QA project" })).toBeVisible()
   await page.reload()
+  await expect(page.getByRole("heading", { name: "QA project" })).toBeVisible()
+
+  await page.getByRole("button", { name: "Sign out" }).click()
+  await expect(page).toHaveURL(/\/login$/)
+  await page.getByLabel("EMAIL").fill(email)
+  await page.getByLabel("PASSWORD").fill(password)
+  await page.getByRole("button", { name: "Sign in" }).click()
+  await expect(page).toHaveURL(/\/overview$/)
   await expect(page.getByRole("heading", { name: "QA project" })).toBeVisible()
 
   await page.getByRole("button", { name: "Manage projects" }).click()

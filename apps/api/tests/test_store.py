@@ -6,7 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 from kusama import store
-from kusama.store import DatasetNotFoundError, ProjectContext, WorkspacePermissionError
+from kusama.store import (
+    DatasetNotFoundError,
+    ProjectContext,
+    WorkspacePermissionError,
+    WorkspaceNotFoundError,
+)
 
 
 class DatasetVersionQuery:
@@ -121,11 +126,13 @@ def test_ensure_personal_project_uses_service_only_provisioning_rpc(monkeypatch)
     class Rpc:
         def execute(self):
             return SimpleNamespace(
-                data={
-                    "workspace_id": "workspace-id",
-                    "project_id": "project-id",
-                    "role": "owner",
-                }
+                data=[
+                    {
+                        "workspace_id": "workspace-id",
+                        "project_id": "project-id",
+                        "role": "owner",
+                    }
+                ]
             )
 
     class Client:
@@ -143,6 +150,36 @@ def test_ensure_personal_project_uses_service_only_provisioning_rpc(monkeypatch)
             "ensure_personal_project",
             {"p_user_id": "10000000-0000-0000-0000-000000000001"},
         )
+    ]
+
+
+def test_project_context_uses_lightweight_service_rpc(monkeypatch):
+    calls = []
+
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(
+                data=[
+                    {
+                        "workspace_id": "workspace-id",
+                        "project_id": "project-id",
+                        "role": "owner",
+                    }
+                ]
+            )
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    assert store.get_active_project("user-id") == ProjectContext(
+        "workspace-id", "project-id", "owner"
+    )
+    assert calls == [
+        ("ensure_user_project_context", {"p_user_id": "user-id"}),
     ]
 
 
@@ -174,11 +211,7 @@ def test_get_project_catalog_uses_authorized_service_rpc(monkeypatch):
     monkeypatch.setattr(store, "get_client", Client)
 
     assert store.get_project_catalog("user-id") == catalog
-    assert store.get_active_project("user-id") == ProjectContext(
-        "workspace-id", "project-id", "owner"
-    )
     assert calls == [
-        ("get_project_catalog", {"p_user_id": "user-id"}),
         ("get_project_catalog", {"p_user_id": "user-id"}),
     ]
 

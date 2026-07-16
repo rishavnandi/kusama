@@ -3,7 +3,11 @@ from fastapi.testclient import TestClient
 
 from kusama import api
 from kusama.auth import authenticated_user_id
-from kusama.store import DatasetNotFoundError, WorkspacePermissionError
+from kusama.store import (
+    DatasetNotFoundError,
+    WorkspaceNotFoundError,
+    WorkspacePermissionError,
+)
 
 USER_ID = "10000000-0000-0000-0000-000000000001"
 
@@ -185,6 +189,23 @@ def test_project_mutations_preserve_not_found_and_permission_distinctions(
 
     assert not_found.status_code == 404
     assert forbidden.status_code == 403
+
+
+def test_create_project_preserves_workspace_not_found_message(monkeypatch, client):
+    monkeypatch.setattr(
+        api,
+        "create_project",
+        lambda *_args: (_ for _ in ()).throw(
+            WorkspaceNotFoundError("Workspace not found")
+        ),
+    )
+
+    response = client.post(
+        "/projects", json={"workspace_id": "missing", "name": "Project"}
+    )
+
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Workspace not found"}
 
 
 def test_read_dataset_only_maps_missing_versions_to_not_found(monkeypatch, client):

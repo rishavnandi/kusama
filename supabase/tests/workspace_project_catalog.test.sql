@@ -6,7 +6,8 @@ select plan(17);
 insert into auth.users (id, email) values
   ('11000000-0000-0000-0000-000000000001', 'catalog-owner@kusama.test'),
   ('11000000-0000-0000-0000-000000000002', 'catalog-viewer@kusama.test'),
-  ('11000000-0000-0000-0000-000000000003', 'catalog-outsider@kusama.test');
+  ('11000000-0000-0000-0000-000000000003', 'catalog-outsider@kusama.test'),
+  ('11000000-0000-0000-0000-000000000004', 'catalog-editor@kusama.test');
 
 set local role service_role;
 
@@ -68,6 +69,13 @@ select projects.workspace_id,
 from public.projects
 join created_workspace_project on created_workspace_project.project_id = projects.id;
 
+insert into public.workspace_members (workspace_id, user_id, role)
+select projects.workspace_id,
+  '11000000-0000-0000-0000-000000000004',
+  'editor'
+from public.projects
+join created_workspace_project on created_workspace_project.project_id = projects.id;
+
 select throws_ok(
   $$select public.create_project(
     '11000000-0000-0000-0000-000000000002',
@@ -90,6 +98,10 @@ select public.create_project(
 from public.projects
 join created_workspace_project on created_workspace_project.project_id = projects.id;
 
+insert into public.user_project_preferences (user_id, active_project_id)
+select '11000000-0000-0000-0000-000000000004', project_id
+from created_second_project;
+
 select results_eq(
   $$select active_project_id from public.user_project_preferences
     where user_id = '11000000-0000-0000-0000-000000000001'$$,
@@ -99,7 +111,7 @@ select results_eq(
 
 select lives_ok(
   $$select public.rename_project(
-    '11000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000004',
     project_id,
     'Customer retention'
   ) from created_second_project$$,
@@ -129,7 +141,7 @@ select throws_ok(
 
 select lives_ok(
   $$select public.archive_project(
-    '11000000-0000-0000-0000-000000000001',
+    '11000000-0000-0000-0000-000000000004',
     project_id
   ) from created_second_project$$,
   'editors can archive projects'
@@ -137,10 +149,14 @@ select lives_ok(
 
 select results_eq(
   $$select active_project_id from public.user_project_preferences
-    where user_id = '11000000-0000-0000-0000-000000000001'$$,
+    where user_id = '11000000-0000-0000-0000-000000000004'$$,
   $$select project_id from created_workspace_project$$,
   'archiving the active project selects an accessible fallback'
 );
+
+update public.user_project_preferences
+set active_project_id = (select project_id from created_workspace_project)
+where user_id = '11000000-0000-0000-0000-000000000001';
 
 insert into public.datasets (id, project_id, name, slug)
 select '11000000-0000-0000-0000-000000000010', project_id,

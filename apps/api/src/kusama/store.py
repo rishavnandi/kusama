@@ -35,6 +35,10 @@ class ProjectNotFoundError(Exception):
     pass
 
 
+class WorkspaceNotFoundError(Exception):
+    pass
+
+
 class AgentThreadBusyError(Exception):
     pass
 
@@ -91,12 +95,20 @@ def get_project_catalog(user_id: str) -> dict:
     return response.data
 
 
+@with_transient_retries
 def get_active_project(user_id: str) -> ProjectContext:
-    active = get_project_catalog(user_id)["active"]
+    response = (
+        get_client()
+        .rpc("ensure_user_project_context", {"p_user_id": user_id})
+        .execute()
+    )
+    data = response.data[0] if isinstance(response.data, list) else response.data
+    if not data:
+        raise RuntimeError("Supabase did not return an active project context")
     return ProjectContext(
-        workspace_id=active["workspace_id"],
-        project_id=active["project_id"],
-        role=active["role"],
+        workspace_id=data["workspace_id"],
+        project_id=data["project_id"],
+        role=data["role"],
     )
 
 
@@ -105,6 +117,8 @@ def _project_rpc(name: str, values: dict) -> object:
         response = get_client().rpc(name, values).execute()
     except APIError as error:
         if error.code == "P0002":
+            if name == "create_project":
+                raise WorkspaceNotFoundError("Workspace not found") from error
             raise ProjectNotFoundError("Project not found") from error
         if error.code == "42501":
             raise WorkspacePermissionError(

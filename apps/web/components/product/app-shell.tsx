@@ -11,8 +11,6 @@ import {
   RiLogoutBoxRLine,
   RiMenuLine,
   RiRobot2Line,
-  RiSearchLine,
-  RiSettings4Line,
 } from "@remixicon/react"
 
 import { logout } from "@/app/auth/actions"
@@ -115,6 +113,8 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
     )
   }
 
+  const datasets = catalog.datasets.filter((dataset) => dataset.version_id)
+
   return (
     <div className="font-mono text-[11px]">
       <p className="mb-3 truncate text-muted-foreground">
@@ -122,20 +122,18 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
       </p>
       <div className="flex flex-col gap-1">
         <p className="pl-3 text-muted-foreground">⌄ Datasets</p>
-        {catalog.datasets.length === 0 ? (
+        {datasets.length === 0 ? (
           <p className="py-1 pl-6 text-muted-foreground/70">No datasets yet</p>
         ) : (
-          catalog.datasets.map((dataset) =>
-            dataset.version_id ? (
-              <Link
-                key={dataset.id}
-                href={`/datasets/${dataset.version_id}`}
-                className="truncate border-l border-transparent py-1.5 pl-6 text-muted-foreground hover:border-primary hover:text-foreground"
-              >
-                {dataset.name}
-              </Link>
-            ) : null
-          )
+          datasets.map((dataset) => (
+            <Link
+              key={dataset.id}
+              href={`/datasets/${dataset.version_id}`}
+              className="truncate border-l border-transparent py-1.5 pl-6 text-muted-foreground hover:border-primary hover:text-foreground"
+            >
+              {dataset.name}
+            </Link>
+          ))
         )}
         <p className="mt-2 pl-3 text-muted-foreground">⌄ Analyses</p>
         {catalog.analyses.length === 0 ? (
@@ -195,9 +193,6 @@ export function AppShell({
                 PROJECT CONTEXT UNAVAILABLE
               </span>
             )}
-            <button className="ml-auto hidden h-8 w-56 items-center gap-2 border bg-surface-1 px-3 text-left font-mono text-[10px] text-muted-foreground lg:flex">
-              <RiSearchLine /> QUICK COMMAND <kbd className="ml-auto">⌘K</kbd>
-            </button>
             <div className="ml-auto flex items-center gap-2 lg:ml-0">
               <span className="hidden font-mono text-[10px] text-muted-foreground md:inline">
                 {email}
@@ -245,19 +240,6 @@ export function AppShell({
         <aside className="fixed top-[52px] bottom-0 left-0 z-30 hidden w-14 border-r bg-background lg:flex lg:flex-col lg:justify-between lg:py-3">
           <Navigation compact />
           <div className="flex flex-col items-center gap-1">
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <button
-                    aria-label="Settings"
-                    className="grid size-10 place-items-center text-muted-foreground hover:text-foreground"
-                  />
-                }
-              >
-                <RiSettings4Line />
-              </TooltipTrigger>
-              <TooltipContent side="right">Settings</TooltipContent>
-            </Tooltip>
             <span className="font-mono text-[9px] text-muted-foreground">
               v0.1
             </span>

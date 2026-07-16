@@ -49,12 +49,15 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
   )
   const canEdit = catalog.active.role !== "viewer"
 
-  async function run(action: () => Promise<void>) {
+  async function run(
+    action: () => Promise<void>,
+    { redirect = true }: { redirect?: boolean } = {}
+  ) {
     setPending(true)
     setError("")
     try {
       await action()
-      router.push("/overview")
+      if (redirect) router.push("/overview")
       router.refresh()
       return true
     } catch (reason) {
@@ -164,15 +167,17 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                   className="flex gap-2"
                   onSubmit={(event) => {
                     event.preventDefault()
-                    void run(() =>
-                      projectMutation(
-                        `/projects/${catalog.active.project_id}`,
-                        {
-                          method: "PATCH",
-                          headers: { "content-type": "application/json" },
-                          body: JSON.stringify({ name: renamedProject }),
-                        }
-                      )
+                    void run(
+                      () =>
+                        projectMutation(
+                          `/projects/${catalog.active.project_id}`,
+                          {
+                            method: "PATCH",
+                            headers: { "content-type": "application/json" },
+                            body: JSON.stringify({ name: renamedProject }),
+                          }
+                        ),
+                      { redirect: false }
                     )
                   }}
                 >
