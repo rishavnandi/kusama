@@ -241,12 +241,8 @@ def create_dataset_upload_intent(
 @with_transient_retries
 def finalize_dataset_upload(version_id: str, user_id: str) -> bool:
     dataset = get_dataset(version_id, user_id, write=True)
-    if (
-        dataset["status"] == "processing"
-        and dataset["upload_status"] == "uploaded"
-        and dataset.get("ingestion_claimed_at")
-    ):
-        return False
+    if dataset["upload_status"] == "uploaded" and dataset.get("ingestion_claimed_at"):
+        return not bool(dataset.get("ingestion_dispatched_at"))
     if dataset["status"] != "processing" or dataset["upload_status"] != "pending":
         raise ValueError("Dataset upload is no longer pending")
     storage = get_client().storage.from_(BUCKET)
@@ -291,40 +287,55 @@ def finalize_dataset_upload(version_id: str, user_id: str) -> bool:
     if current.get("upload_status") == "uploaded" and current.get(
         "ingestion_claimed_at"
     ):
-        return False
+        return not bool(current.get("ingestion_dispatched_at"))
     raise ValueError("Dataset upload is no longer pending")
+
+
+@with_transient_retries
+def mark_dataset_dispatched(version_id: str) -> None:
+    response = (
+        get_client()
+        .table("dataset_versions")
+        .update({"ingestion_dispatched_at": datetime.now(timezone.utc).isoformat()})
+        .eq("id", version_id)
+        .eq("upload_status", "uploaded")
+        .select("id")
+        .execute()
+    )
+    if not response or not response.data:
+        raise RuntimeError("Dataset ingestion dispatch could not be recorded")
 
 
 @with_transient_retries
 def cancel_dataset_upload(version_id: str, user_id: str) -> bool:
     dataset = get_dataset(version_id, user_id, write=True)
-    response = (
-        get_client()
-        .table("dataset_versions")
-        .update({"upload_status": "cancelling"})
-        .eq("id", version_id)
-        .eq("status", "processing")
-        .eq("upload_status", "pending")
-        .is_("ingestion_claimed_at", "null")
-        .select("id")
-        .execute()
-    )
-    if not response or not response.data:
-        current = get_dataset(version_id, user_id, write=True)
-        return current.get("upload_status") in {"cancelling", "cancelled"}
-    try:
-        get_client().storage.from_(BUCKET).remove([dataset["source_path"]])
-    except Exception:
-        (
+    upload_status = dataset.get("upload_status")
+    if upload_status == "cancelled":
+        return True
+    if upload_status == "pending":
+        response = (
             get_client()
             .table("dataset_versions")
-            .update({"upload_status": "pending"})
+            .update({"upload_status": "cancelling"})
             .eq("id", version_id)
-            .eq("upload_status", "cancelling")
+            .eq("status", "processing")
+            .eq("upload_status", "pending")
+            .is_("ingestion_claimed_at", "null")
+            .select("id")
             .execute()
         )
-        raise
-    (
+        if not response or not response.data:
+            dataset = get_dataset(version_id, user_id, write=True)
+            upload_status = dataset.get("upload_status")
+        else:
+            upload_status = "cancelling"
+    if upload_status not in {"pending", "cancelling"}:
+        return upload_status == "cancelled"
+    if upload_status == "pending":
+        return False
+
+    get_client().storage.from_(BUCKET).remove([dataset["source_path"]])
+    response = (
         get_client()
         .table("dataset_versions")
         .update(
@@ -336,9 +347,15 @@ def cancel_dataset_upload(version_id: str, user_id: str) -> bool:
         )
         .eq("id", version_id)
         .eq("upload_status", "cancelling")
+        .select("id")
         .execute()
     )
-    return True
+    if response and response.data:
+        return True
+    current = get_dataset(version_id, user_id, write=True)
+    if current.get("upload_status") == "cancelled":
+        return True
+    raise RuntimeError("Dataset upload cancellation could not be finalized")
 
 
 @with_transient_retries

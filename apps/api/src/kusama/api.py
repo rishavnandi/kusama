@@ -32,6 +32,7 @@ from kusama.store import (
     get_dataset,
     get_project_catalog,
     finalize_dataset_upload,
+    mark_dataset_dispatched,
     mark_dataset_failed,
     rename_project,
 )
@@ -240,9 +241,9 @@ async def complete_dataset_upload(
     user_id: str = Depends(authenticated_user_id),
 ) -> DatasetCreated:
     try:
-        claimed = await run_in_threadpool(finalize_dataset_upload, version_id, user_id)
-        if claimed:
-            await enqueue_dataset(version_id, user_id)
+        dispatch_required = await run_in_threadpool(
+            finalize_dataset_upload, version_id, user_id
+        )
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
     except WorkspacePermissionError as error:
@@ -253,6 +254,18 @@ async def complete_dataset_upload(
     except Exception as error:
         await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
         raise HTTPException(503, DATASET_INGESTION_ERROR) from error
+    if dispatch_required:
+        try:
+            await enqueue_dataset(version_id, user_id)
+            await run_in_threadpool(mark_dataset_dispatched, version_id)
+        except Exception as error:
+            logger.error(
+                "Dataset ingestion dispatch failed for version %s: %s",
+                version_id,
+                error,
+                exc_info=(type(error), error, error.__traceback__),
+            )
+            raise HTTPException(503, DATASET_INGESTION_ERROR) from error
     return DatasetCreated(version_id=version_id, status="processing")
 
 

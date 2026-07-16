@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(8);
+select plan(9);
 
 insert into auth.users (id, email) values
   ('12000000-0000-0000-0000-000000000001', 'upload-owner@kusama.test'),
@@ -76,6 +76,22 @@ select results_eq(
     where project_id = '32000000-0000-0000-0000-000000000001'$$,
   array[1::bigint],
   'idempotent intent creation does not orphan parent datasets'
+);
+
+select throws_ok(
+  $$select * from public.create_dataset_upload_intent(
+    '12000000-0000-0000-0000-000000000001',
+    '22000000-0000-0000-0000-000000000001',
+    '32000000-0000-0000-0000-000000000001',
+    'Customer churn',
+    'customers.csv',
+    'csv',
+    256,
+    'scoped-upload-key-0000000000000001'
+  )$$,
+  '22023',
+  'Idempotency key does not match the original upload request',
+  'idempotency keys cannot be reused with conflicting metadata'
 );
 
 update public.dataset_versions

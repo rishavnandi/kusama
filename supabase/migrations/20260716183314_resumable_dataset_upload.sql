@@ -2,7 +2,8 @@ alter table public.dataset_versions
   add column upload_key text,
   add column upload_status text not null default 'uploaded'
     check (upload_status in ('pending', 'cancelling', 'uploaded', 'cancelled')),
-  add column ingestion_claimed_at timestamptz;
+  add column ingestion_claimed_at timestamptz,
+  add column ingestion_dispatched_at timestamptz;
 
 create unique index concurrently dataset_versions_upload_key_idx
   on public.dataset_versions(upload_key)
@@ -39,6 +40,9 @@ declare
   existing_status text;
   existing_upload_status text;
   existing_claimed_at timestamptz;
+  existing_name text;
+  existing_source_filename text;
+  existing_size_bytes bigint;
   member_role text;
   safe_slug text;
 begin
@@ -73,7 +77,10 @@ begin
     dataset_versions.source_format,
     dataset_versions.status,
     dataset_versions.upload_status,
-    dataset_versions.ingestion_claimed_at
+    dataset_versions.ingestion_claimed_at,
+    datasets.name,
+    dataset_versions.source_filename,
+    dataset_versions.size_bytes
   into
     existing_version_id,
     existing_dataset_id,
@@ -81,13 +88,24 @@ begin
     existing_source_format,
     existing_status,
     existing_upload_status,
-    existing_claimed_at
+    existing_claimed_at,
+    existing_name,
+    existing_source_filename,
+    existing_size_bytes
   from public.dataset_versions
   join public.datasets on datasets.id = dataset_versions.dataset_id
   where dataset_versions.upload_key = p_upload_key
     and datasets.project_id = p_project_id;
 
   if existing_version_id is not null then
+    if existing_name is distinct from p_name
+      or existing_source_filename is distinct from p_source_filename
+      or existing_source_format is distinct from p_source_format
+      or existing_size_bytes is distinct from p_size_bytes then
+      raise exception 'Idempotency key does not match the original upload request'
+        using errcode = '22023';
+    end if;
+
     if existing_claimed_at is null
       and existing_status = 'failed'
       and existing_upload_status in ('pending', 'cancelled') then

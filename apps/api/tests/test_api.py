@@ -90,6 +90,11 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
         captured.update(enqueued_version_id=version_id, enqueued_user_id=user_id)
 
     monkeypatch.setattr(api, "enqueue_dataset", enqueue)
+    monkeypatch.setattr(
+        api,
+        "mark_dataset_dispatched",
+        lambda version_id: captured.update(dispatched_version_id=version_id),
+    )
 
     intent = client.post(
         "/datasets/upload-intents",
@@ -110,6 +115,26 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
     assert captured["finalized_user_id"] == USER_ID
     assert captured["enqueued_version_id"] == intent.json()["version_id"]
     assert captured["enqueued_user_id"] == USER_ID
+    assert captured["dispatched_version_id"] == intent.json()["version_id"]
+
+
+def test_failed_dispatch_remains_recoverable(monkeypatch, client):
+    monkeypatch.setattr(api, "finalize_dataset_upload", lambda *_args: True)
+    monkeypatch.setattr(
+        api,
+        "mark_dataset_failed",
+        lambda *_args: pytest.fail("dispatch failure marked the dataset failed"),
+    )
+
+    async def unavailable(*_args):
+        raise RuntimeError("Inngest unavailable")
+
+    monkeypatch.setattr(api, "enqueue_dataset", unavailable)
+
+    response = client.post("/datasets/1f4cd7c5-34b8-4b27-98b5-71133ec69f1f/complete")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": api.DATASET_INGESTION_ERROR}
 
 
 def test_complete_upload_does_not_mark_unauthorized_version_failed(monkeypatch, client):

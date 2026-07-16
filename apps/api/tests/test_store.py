@@ -504,6 +504,7 @@ def upload_dataset(**overrides):
         "status": "processing",
         "upload_status": "pending",
         "ingestion_claimed_at": None,
+        "ingestion_dispatched_at": None,
         "source_path": "workspace/dataset/version/original.csv",
         "source_format": "csv",
         "size_bytes": 128,
@@ -531,6 +532,7 @@ class UploadLifecycleQuery:
 
     def execute(self):
         self.client.updates.append((self.values, self.filters))
+        self.client.events.append(("update", self.values))
         data = self.client.results.pop(0) if self.client.results else []
         return SimpleNamespace(data=data)
 
@@ -598,7 +600,7 @@ def test_finalize_upload_atomically_claims_pending_version(monkeypatch):
     ]
 
 
-def test_finalize_upload_is_idempotent_after_another_request_claims(monkeypatch):
+def test_finalize_upload_retries_dispatch_after_another_request_claims(monkeypatch):
     datasets = iter(
         [
             upload_dataset(),
@@ -609,7 +611,7 @@ def test_finalize_upload_is_idempotent_after_another_request_claims(monkeypatch)
     monkeypatch.setattr(store, "get_client", lambda: client)
     monkeypatch.setattr(store, "get_dataset", lambda *_args, **_kwargs: next(datasets))
 
-    assert store.finalize_dataset_upload("version-id", "user-id") is False
+    assert store.finalize_dataset_upload("version-id", "user-id") is True
 
 
 def test_finalize_upload_is_idempotent_when_already_claimed(monkeypatch):
@@ -617,7 +619,9 @@ def test_finalize_upload_is_idempotent_when_already_claimed(monkeypatch):
         store,
         "get_dataset",
         lambda *_args, **_kwargs: upload_dataset(
-            upload_status="uploaded", ingestion_claimed_at="now"
+            upload_status="uploaded",
+            ingestion_claimed_at="now",
+            ingestion_dispatched_at="now",
         ),
     )
     monkeypatch.setattr(
@@ -629,8 +633,22 @@ def test_finalize_upload_is_idempotent_when_already_claimed(monkeypatch):
     assert store.finalize_dataset_upload("version-id", "user-id") is False
 
 
+def test_mark_dataset_dispatched_records_recoverable_delivery(monkeypatch):
+    client = UploadLifecycleClient([[{"id": "version-id"}]])
+    monkeypatch.setattr(store, "get_client", lambda: client)
+
+    store.mark_dataset_dispatched("version-id")
+
+    values, filters = client.updates[0]
+    assert "ingestion_dispatched_at" in values
+    assert filters == [
+        ("id", "version-id"),
+        ("upload_status", "uploaded"),
+    ]
+
+
 def test_cancel_upload_claims_before_removing_object(monkeypatch):
-    client = UploadLifecycleClient([[{"id": "version-id"}], []])
+    client = UploadLifecycleClient([[{"id": "version-id"}], [{"id": "version-id"}]])
     monkeypatch.setattr(store, "get_client", lambda: client)
     monkeypatch.setattr(
         store, "get_dataset", lambda *_args, **_kwargs: upload_dataset()
@@ -638,10 +656,18 @@ def test_cancel_upload_claims_before_removing_object(monkeypatch):
 
     assert store.cancel_dataset_upload("version-id", "user-id") is True
 
-    assert client.updates[0][0] == {"upload_status": "cancelling"}
-    assert client.events == [("remove", ["workspace/dataset/version/original.csv"])]
-    assert client.updates[1][0]["upload_status"] == "cancelled"
-    assert client.updates[1][0]["status"] == "failed"
+    assert client.events == [
+        ("update", {"upload_status": "cancelling"}),
+        ("remove", ["workspace/dataset/version/original.csv"]),
+        (
+            "update",
+            {
+                "status": "failed",
+                "upload_status": "cancelled",
+                "error_message": "Dataset upload was cancelled.",
+            },
+        ),
+    ]
 
 
 def test_cancel_upload_does_not_remove_object_after_completion_wins(monkeypatch):
@@ -653,7 +679,7 @@ def test_cancel_upload_does_not_remove_object_after_completion_wins(monkeypatch)
 
     assert store.cancel_dataset_upload("version-id", "user-id") is False
 
-    assert client.events == []
+    assert all(event[0] != "remove" for event in client.events)
     assert len(client.updates) == 1
 
 
@@ -667,8 +693,8 @@ def test_finalize_upload_fails_cleanly_after_cancellation_wins(monkeypatch):
         store.finalize_dataset_upload("version-id", "user-id")
 
 
-def test_cancel_upload_releases_claim_when_storage_removal_fails(monkeypatch):
-    client = UploadLifecycleClient([[{"id": "version-id"}], []], fail_remove=True)
+def test_cancel_upload_keeps_recoverable_claim_when_storage_removal_fails(monkeypatch):
+    client = UploadLifecycleClient([[{"id": "version-id"}]], fail_remove=True)
     monkeypatch.setattr(store, "get_client", lambda: client)
     monkeypatch.setattr(
         store, "get_dataset", lambda *_args, **_kwargs: upload_dataset()
@@ -677,7 +703,36 @@ def test_cancel_upload_releases_claim_when_storage_removal_fails(monkeypatch):
     with pytest.raises(RuntimeError, match="storage cleanup failed"):
         store.cancel_dataset_upload("version-id", "user-id")
 
-    assert client.updates[1][0] == {"upload_status": "pending"}
+    assert client.updates == [
+        (
+            {"upload_status": "cancelling"},
+            [
+                ("id", "version-id"),
+                ("status", "processing"),
+                ("upload_status", "pending"),
+                ("ingestion_claimed_at", "null"),
+            ],
+        )
+    ]
+
+
+def test_cancel_upload_resumes_cleanup_from_cancelling_state(monkeypatch):
+    client = UploadLifecycleClient([[{"id": "version-id"}]])
+    monkeypatch.setattr(store, "get_client", lambda: client)
+    monkeypatch.setattr(
+        store,
+        "get_dataset",
+        lambda *_args, **_kwargs: upload_dataset(upload_status="cancelling"),
+    )
+
+    assert store.cancel_dataset_upload("version-id", "user-id") is True
+
+    assert client.events[0] == (
+        "remove",
+        ["workspace/dataset/version/original.csv"],
+    )
+    assert client.events[1][0] == "update"
+    assert client.events[1][1]["upload_status"] == "cancelled"
 
 
 def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):

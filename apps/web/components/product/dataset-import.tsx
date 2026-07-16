@@ -32,8 +32,13 @@ function uploadFingerprint(file: File) {
   return `${file.name}:${file.size}:${file.lastModified}:${file.type}`
 }
 
-function uploadStorageKey(file: File, userId: string, projectId: string) {
-  return `${uploadStoragePrefix}:${userId}:${projectId}:${uploadFingerprint(file)}`
+function uploadStorageKey(
+  file: File,
+  userId: string,
+  projectId: string,
+  datasetName: string
+) {
+  return `${uploadStoragePrefix}:${userId}:${projectId}:${encodeURIComponent(datasetName)}:${uploadFingerprint(file)}`
 }
 
 function uploadContentType(file: File) {
@@ -95,7 +100,13 @@ export function DatasetImport() {
       }
       const projectId = catalog?.active.project_id
       if (!projectId) throw new Error("Select a project before importing data.")
-      const storageKey = uploadStorageKey(file, session.user.id, projectId)
+      const datasetName = name.trim() || file.name.replace(/\.[^.]+$/, "")
+      const storageKey = uploadStorageKey(
+        file,
+        session.user.id,
+        projectId,
+        datasetName
+      )
       const idempotencyKey =
         localStorage.getItem(storageKey) ?? crypto.randomUUID()
       localStorage.setItem(storageKey, idempotencyKey)
@@ -107,7 +118,7 @@ export function DatasetImport() {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             filename: file.name,
-            name: name.trim() || null,
+            name: datasetName,
             size_bytes: file.size,
             idempotency_key: idempotencyKey,
           }),
@@ -175,10 +186,8 @@ export function DatasetImport() {
         { method: "POST" }
       )
       const completed = await complete.json()
-      if (!complete.ok) {
-        await cancelVersion(intent.version_id)
+      if (!complete.ok)
         throw new Error(completed.detail ?? "Dataset import failed")
-      }
       if (cancelledRef.current || attempt !== attemptRef.current) return
       localStorage.removeItem(storageKey)
       router.push(`/datasets/${intent.version_id}`)
