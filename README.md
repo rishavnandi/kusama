@@ -57,7 +57,8 @@ bun --cwd apps/web run lint
 bun --cwd apps/web run test:e2e
 ```
 
-The live import test additionally requires the API and Supabase to be running:
+The live upload-to-chat test additionally requires the API, Supabase, Inngest,
+and a configured OpenAI key:
 
 ```bash
 KUSAMA_LIVE_E2E=1 bun --cwd apps/web run test:e2e -- --project=desktop tests/dataset-import.spec.ts

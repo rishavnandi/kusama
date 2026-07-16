@@ -7,6 +7,20 @@ from kusama import agent
 from kusama.datasets import DatasetQueryError
 
 
+@pytest.fixture(autouse=True)
+def agent_thread_lease(monkeypatch):
+    monkeypatch.setattr(
+        agent,
+        "claim_agent_thread",
+        lambda _thread_id, _lock_token: [],
+    )
+    monkeypatch.setattr(
+        agent,
+        "release_agent_thread",
+        lambda _thread_id, _lock_token: None,
+    )
+
+
 def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
     class Normalized:
         name = "/tmp/normalized.parquet"
@@ -22,6 +36,7 @@ def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
         "download_normalized",
         lambda _version_id, _user_id: Normalized(),
     )
+
     def fail_query(*_args):
         raise DatasetQueryError("Table with name train does not exist")
 
@@ -63,8 +78,9 @@ async def test_stream_dataset_chat_persists_messages_and_history(monkeypatch):
     monkeypatch.setattr(
         agent,
         "update_agent_history",
-        lambda _thread_id, messages: stored_history.extend(messages),
+        lambda _thread_id, _lock_token, messages: stored_history.extend(messages),
     )
+
     async def in_scope(_prompt):
         return True
 
@@ -153,3 +169,121 @@ async def test_stream_dataset_chat_refuses_unrelated_programming_requests(monkey
             "message": {"id": 2, "role": "assistant", "content": agent.SCOPE_REFUSAL},
         },
     ]
+
+
+@pytest.mark.anyio
+async def test_stream_dataset_chat_claims_thread_before_appending(monkeypatch):
+    claimed = False
+
+    def get_thread(_version_id, _user_id):
+        return {"id": "thread-1", "model_messages": []}
+
+    def claim_thread(_thread_id, _lock_token):
+        nonlocal claimed
+        claimed = True
+        return []
+
+    def append(_thread_id, role, content):
+        assert claimed
+        return {"id": 1, "role": role, "content": content}
+
+    async def out_of_scope(_prompt):
+        return False
+
+    monkeypatch.setattr(agent, "get_or_create_agent_thread", get_thread)
+    monkeypatch.setattr(agent, "claim_agent_thread", claim_thread)
+    monkeypatch.setattr(agent, "request_is_in_scope", out_of_scope)
+    monkeypatch.setattr(agent, "append_agent_message", append)
+
+    events = [
+        event
+        async for event in agent.stream_dataset_chat(
+            "version-1", "user-1", "Write a shell script"
+        )
+    ]
+
+    assert events[-1]["type"] == "done"
+
+
+@pytest.mark.anyio
+async def test_stream_dataset_chat_runs_bounded_dataset_tool(monkeypatch):
+    stored_messages = []
+    monkeypatch.setattr(
+        agent,
+        "get_or_create_agent_thread",
+        lambda _version_id, _user_id: {"id": "thread-1", "model_messages": []},
+    )
+    monkeypatch.setattr(
+        agent,
+        "get_dataset",
+        lambda _version_id, _user_id: {
+            "datasets": {"name": "Customers"},
+            "status": "ready",
+            "row_count": 2,
+            "column_count": 1,
+            "completeness": 100,
+            "duplicate_percentage": 0,
+            "dataset_columns": [],
+            "preview": [{"id": 1}, {"id": 2}],
+        },
+    )
+
+    def append(_thread_id, role, content):
+        message = {"id": len(stored_messages) + 1, "role": role, "content": content}
+        stored_messages.append(message)
+        return message
+
+    async def in_scope(_prompt):
+        return True
+
+    monkeypatch.setattr(agent, "append_agent_message", append)
+    monkeypatch.setattr(agent, "update_agent_history", lambda *_args: None)
+    monkeypatch.setattr(agent, "request_is_in_scope", in_scope)
+
+    with agent.dataset_agent.override(model=TestModel(call_tools=["inspect_dataset"])):
+        events = [
+            event
+            async for event in agent.stream_dataset_chat(
+                "version-1", "user-1", "Summarize this dataset"
+            )
+        ]
+
+    assert any(
+        event.get("type") == "tool-start" and event.get("tool") == "inspect_dataset"
+        for event in events
+    )
+    assert stored_messages[-1]["role"] == "assistant"
+
+
+@pytest.mark.anyio
+async def test_stream_dataset_chat_releases_database_lease_on_error(monkeypatch):
+    released = []
+    monkeypatch.setattr(
+        agent,
+        "get_or_create_agent_thread",
+        lambda _version_id, _user_id: {"id": "thread-1", "model_messages": []},
+    )
+    monkeypatch.setattr(
+        agent,
+        "release_agent_thread",
+        lambda thread_id, token: released.append((thread_id, token)),
+    )
+    monkeypatch.setattr(
+        agent,
+        "append_agent_message",
+        lambda _thread_id, role, content: {"role": role, "content": content},
+    )
+
+    async def fail_scope_check(_prompt):
+        raise RuntimeError("provider unavailable")
+
+    monkeypatch.setattr(agent, "request_is_in_scope", fail_scope_check)
+
+    with pytest.raises(RuntimeError, match="provider unavailable"):
+        async for _event in agent.stream_dataset_chat(
+            "version-1", "user-1", "Summarize the dataset"
+        ):
+            pass
+
+    assert len(released) == 1
+    assert released[0][0] == "thread-1"

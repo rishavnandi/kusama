@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 
 from postgrest.exceptions import APIError
 from supabase import Client, create_client
+from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixed
 
 from kusama.datasets import profile_dataset
 from kusama.resilience import retry_transient, with_transient_retries
@@ -22,6 +23,14 @@ logger = logging.getLogger(__name__)
 
 
 class DatasetNotFoundError(Exception):
+    pass
+
+
+class AgentThreadBusyError(Exception):
+    pass
+
+
+class AgentThreadLeaseLostError(Exception):
     pass
 
 
@@ -364,11 +373,57 @@ def append_agent_message(thread_id: str, role: str, content: str) -> dict:
     return response.data[0]
 
 
+@retry(
+    retry=retry_if_exception_type(AgentThreadBusyError),
+    stop=stop_after_delay(30),
+    wait=wait_fixed(0.1),
+    reraise=True,
+)
+def claim_agent_thread(thread_id: str, lock_token: str) -> list[dict]:
+    response = retry_transient(
+        lambda: (
+            get_client()
+            .rpc(
+                "claim_agent_thread",
+                {
+                    "p_thread_id": thread_id,
+                    "p_lock_token": lock_token,
+                    "p_lease_seconds": 300,
+                },
+            )
+            .execute()
+        )
+    )
+    if response is None or response.data is None:
+        raise AgentThreadBusyError("Agent thread is busy")
+    return response.data["model_messages"]
+
+
 @with_transient_retries
-def update_agent_history(thread_id: str, messages: list[dict]) -> None:
-    get_client().table("agent_threads").update({"model_messages": messages}).eq(
-        "id", thread_id
+def release_agent_thread(thread_id: str, lock_token: str) -> None:
+    get_client().rpc(
+        "release_agent_thread",
+        {"p_thread_id": thread_id, "p_lock_token": lock_token},
     ).execute()
+
+
+@with_transient_retries
+def update_agent_history(
+    thread_id: str,
+    lock_token: str,
+    messages: list[dict],
+) -> None:
+    response = (
+        get_client()
+        .table("agent_threads")
+        .update({"model_messages": messages})
+        .eq("id", thread_id)
+        .eq("lock_token", lock_token)
+        .select("id")
+        .execute()
+    )
+    if not response.data:
+        raise AgentThreadLeaseLostError("Agent thread lease expired")
 
 
 @with_transient_retries

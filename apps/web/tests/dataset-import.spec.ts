@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 
-test("imports, inspects, and queries a real dataset", async ({ page }) => {
+test("imports, inspects, queries, and chats with a real dataset", async ({ page }) => {
   test.skip(
     !process.env.KUSAMA_LIVE_E2E,
     "Requires local API, Supabase, and Inngest"
@@ -55,6 +55,20 @@ test("imports, inspects, and queries a real dataset", async ({ page }) => {
   await expect(
     page.locator("section").last().getByRole("cell", { name: "2", exact: true })
   ).toBeVisible()
+
+  await page.getByRole("link", { name: "Ask agent" }).click()
+  await expect(page).toHaveURL(/\/analysis\/[0-9a-f-]{36}$/)
+  const prompt = "Summarize this dataset in one short sentence."
+  await page.getByLabel("Ask about this dataset").fill(prompt)
+  await page.getByRole("button", { name: "Send message" }).click()
+  const answer = page.locator("article").filter({ hasText: "KUSAMA AGENT" }).last()
+  await expect(answer.locator(".agent-markdown")).toBeVisible({ timeout: 60_000 })
+  const answerText = await answer.locator(".agent-markdown").innerText()
+  expect(answerText.trim().length).toBeGreaterThan(0)
+
+  await page.reload()
+  await expect(page.getByText(prompt, { exact: true })).toBeVisible()
+  await expect(page.locator(".agent-markdown").last()).toContainText(answerText)
 
   await page.getByRole("button", { name: "Sign out" }).click()
   await page.getByRole("link", { name: "Create an account" }).click()

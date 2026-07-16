@@ -56,3 +56,28 @@ def test_query_dataset_allows_selects_and_rejects_mutations(profiled_dataset):
 
 def test_dataset_query_error_is_not_a_value_error():
     assert not issubclass(DatasetQueryError, ValueError)
+
+
+def test_query_dataset_limits_result_payload(profiled_dataset):
+    _, normalized = profiled_dataset
+
+    with pytest.raises(DatasetQueryError, match="result payload"):
+        query_dataset(
+            normalized,
+            "SELECT repeat('x', 100) AS value FROM dataset LIMIT 1",
+            max_result_bytes=32,
+        )
+
+
+def test_query_dataset_serializes_nested_duckdb_values(profiled_dataset):
+    _, normalized = profiled_dataset
+
+    result = query_dataset(
+        normalized,
+        "SELECT {'created': DATE '2026-07-16'} AS metadata, "
+        "uuid() AS id, INTERVAL '2 days' AS duration",
+    )
+
+    assert result.rows[0][0] == {"created": "2026-07-16"}
+    assert isinstance(result.rows[0][1], str)
+    assert result.rows[0][2] == "2 days, 0:00:00"

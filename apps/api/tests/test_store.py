@@ -64,9 +64,7 @@ def test_get_dataset_hides_another_users_data(monkeypatch):
     monkeypatch.setattr(
         store,
         "get_client",
-        lambda: DatasetClient(
-            dataset_for("10000000-0000-0000-0000-000000000001")
-        ),
+        lambda: DatasetClient(dataset_for("10000000-0000-0000-0000-000000000001")),
     )
 
     with pytest.raises(DatasetNotFoundError, match="not found"):
@@ -261,6 +259,77 @@ def test_get_agent_chat_returns_empty_history_when_thread_is_missing(monkeypatch
         "thread_id": None,
         "messages": [],
     }
+
+
+def test_agent_thread_lease_uses_database_rpc(monkeypatch):
+    calls = []
+
+    class Rpc:
+        def __init__(self, data):
+            self.data = data
+
+        def execute(self):
+            return SimpleNamespace(data=self.data)
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            data = (
+                {"model_messages": [{"kind": "request"}]}
+                if name == "claim_agent_thread"
+                else None
+            )
+            return Rpc(data)
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    history = store.claim_agent_thread("thread-1", "lock-1")
+    store.release_agent_thread("thread-1", "lock-1")
+
+    assert history == [{"kind": "request"}]
+    assert calls == [
+        (
+            "claim_agent_thread",
+            {
+                "p_thread_id": "thread-1",
+                "p_lock_token": "lock-1",
+                "p_lease_seconds": 300,
+            },
+        ),
+        (
+            "release_agent_thread",
+            {"p_thread_id": "thread-1", "p_lock_token": "lock-1"},
+        ),
+    ]
+
+
+def test_agent_history_update_is_scoped_to_lease_token(monkeypatch):
+    filters = []
+
+    class Table:
+        def update(self, _values):
+            return self
+
+        def eq(self, column, value):
+            filters.append((column, value))
+            return self
+
+        def select(self, _columns):
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[{"id": "thread-1"}])
+
+    class Client:
+        def table(self, name):
+            assert name == "agent_threads"
+            return Table()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    store.update_agent_history("thread-1", "lock-1", [{"kind": "response"}])
+
+    assert filters == [("id", "thread-1"), ("lock_token", "lock-1")]
 
 
 def test_create_pending_attempts_database_cleanup_when_storage_cleanup_fails(

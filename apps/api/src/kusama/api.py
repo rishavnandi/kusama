@@ -205,12 +205,15 @@ def create_agent_message(
                 yield json.dumps(event) + "\n"
         except Exception:
             logger.exception("Agent chat stream failed for dataset %s", version_id)
-            yield json.dumps(
-                {
-                    "type": "error",
-                    "message": "The agent could not complete this analysis.",
-                }
-            ) + "\n"
+            yield (
+                json.dumps(
+                    {
+                        "type": "error",
+                        "message": "The agent could not complete this analysis.",
+                    }
+                )
+                + "\n"
+            )
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
 

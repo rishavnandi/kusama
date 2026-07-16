@@ -54,9 +54,7 @@ def test_uploads_and_queues_csv(monkeypatch, client):
 
 
 def test_rejects_unsupported_and_empty_files(client):
-    unsupported = client.post(
-        "/datasets", files={"file": ("customers.json", b"{}")}
-    )
+    unsupported = client.post("/datasets", files={"file": ("customers.json", b"{}")})
     empty = client.post("/datasets", files={"file": ("customers.csv", b"")})
 
     assert unsupported.status_code == 400
@@ -65,9 +63,7 @@ def test_rejects_unsupported_and_empty_files(client):
 
 def test_dataset_routes_require_authentication():
     client = TestClient(api.app)
-    response = client.post(
-        "/datasets", files={"file": ("customers.csv", b"id\n1\n")}
-    )
+    response = client.post("/datasets", files={"file": ("customers.csv", b"id\n1\n")})
 
     assert response.status_code == 401
     assert response.headers["www-authenticate"] == "Bearer"

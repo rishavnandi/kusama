@@ -1,6 +1,6 @@
 "use client"
 
-import { FormEvent, useEffect, useState } from "react"
+import { FormEvent, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -156,6 +156,14 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
   const [running, setRunning] = useState(false)
   const [error, setError] = useState("")
   const [deleting, setDeleting] = useState(false)
+  const streamController = useRef<AbortController | null>(null)
+
+  useEffect(
+    () => () => {
+      streamController.current?.abort()
+    },
+    []
+  )
 
   useEffect(() => {
     let cancelled = false
@@ -300,6 +308,8 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     setInput("")
     setError("")
     setRunning(true)
+    const controller = new AbortController()
+    streamController.current = controller
 
     try {
       const response = await authenticatedFetch(
@@ -308,6 +318,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ message: prompt }),
+          signal: controller.signal,
         }
       )
       if (!response.ok || !response.body) {
@@ -338,6 +349,9 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
         reason instanceof Error ? reason.message : "The agent could not respond"
       )
     } finally {
+      if (streamController.current === controller) {
+        streamController.current = null
+      }
       setRunning(false)
     }
   }
