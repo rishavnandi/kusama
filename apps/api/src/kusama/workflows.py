@@ -6,6 +6,7 @@ import os
 
 import inngest
 
+from kusama.resilience import with_transient_retries
 from kusama.store import mark_dataset_failed, process_dataset_version
 
 DATASET_UPLOADED_EVENT = "kusama/dataset.uploaded"
@@ -16,8 +17,7 @@ logger = logging.getLogger("uvicorn.error")
 inngest_client = inngest.Inngest(
     app_id="kusama",
     is_production=bool(
-        os.environ.get("INNGEST_SIGNING_KEY")
-        or os.environ.get("INNGEST_EVENT_KEY")
+        os.environ.get("INNGEST_SIGNING_KEY") or os.environ.get("INNGEST_EVENT_KEY")
     ),
     logger=logger,
 )
@@ -66,6 +66,7 @@ async def process_dataset(ctx: inngest.Context) -> dict[str, str]:
     return {"version_id": version_id, "status": "ready"}
 
 
+@with_transient_retries
 async def enqueue_dataset(version_id: str, user_id: str) -> None:
     await inngest_client.send(
         inngest.Event(

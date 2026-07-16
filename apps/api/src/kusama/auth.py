@@ -8,6 +8,8 @@ from fastapi import Header, HTTPException, status
 from supabase import Client, create_client
 from supabase_auth.errors import AuthApiError, AuthInvalidJwtError
 
+from kusama.resilience import with_transient_retries
+
 
 @lru_cache(maxsize=1)
 def get_auth_client() -> Client:
@@ -16,6 +18,11 @@ def get_auth_client() -> Client:
     if not url or not key:
         raise RuntimeError("SUPABASE_URL and SUPABASE_ANON_KEY must be configured")
     return create_client(url, key)
+
+
+@with_transient_retries
+def _get_user(token: str):
+    return get_auth_client().auth.get_user(token)
 
 
 def authenticated_user_id(
@@ -30,7 +37,7 @@ def authenticated_user_id(
         )
 
     try:
-        response = get_auth_client().auth.get_user(token)
+        response = _get_user(token)
         user = response.user if response else None
     except (AuthApiError, AuthInvalidJwtError) as error:
         if not isinstance(error, AuthInvalidJwtError) and error.code not in {

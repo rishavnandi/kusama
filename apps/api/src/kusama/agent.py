@@ -7,12 +7,18 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from pydantic_ai import Agent, ModelMessagesTypeAdapter, RunContext, UsageLimits
-from pydantic_ai.messages import PartDeltaEvent, TextPartDelta, ToolCallEvent, ToolResultEvent
+from pydantic_ai.messages import (
+    PartDeltaEvent,
+    TextPartDelta,
+    ToolCallEvent,
+    ToolResultEvent,
+)
 from pydantic_core import to_jsonable_python
 from pydantic_ai.run import AgentRunResultEvent
 from pydantic import BaseModel
 
 from kusama.datasets import DatasetQueryError, query_dataset
+from kusama.resilience import with_transient_retries
 from kusama.store import (
     append_agent_message,
     download_normalized,
@@ -79,6 +85,7 @@ def _get_thread_lock(thread_id: str) -> asyncio.Lock:
     return _thread_locks.setdefault(thread_id, asyncio.Lock())
 
 
+@with_transient_retries
 async def request_is_in_scope(prompt: str) -> bool:
     result = await scope_agent.run(
         f"Classify this user request:\n\n{prompt}",
