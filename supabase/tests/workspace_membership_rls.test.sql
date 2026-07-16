@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(37);
+select plan(38);
 
 select results_eq(
   $$select workspace_id from public.projects
@@ -420,6 +420,15 @@ select throws_ok(
   '23514',
   'A workspace must retain at least one owner',
   'the final owner cannot be demoted'
+);
+
+select throws_ok(
+  $$delete from public.workspace_members
+    where workspace_id = '20000000-0000-0000-0000-000000000001'
+      and user_id = '10000000-0000-0000-0000-000000000001'$$,
+  '23514',
+  'A workspace must retain at least one owner',
+  'the final owner cannot be removed'
 );
 
 select lives_ok(
