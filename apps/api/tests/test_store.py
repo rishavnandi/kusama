@@ -10,7 +10,6 @@ from kusama.store import (
     DatasetNotFoundError,
     ProjectContext,
     WorkspacePermissionError,
-    WorkspaceNotFoundError,
 )
 
 

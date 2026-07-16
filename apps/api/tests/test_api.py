@@ -78,9 +78,16 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
             version_id="1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
             upload_path="workspace/dataset/version/original.csv",
             source_format="csv",
+            status="processing",
         ),
     )
-    monkeypatch.setattr(api, "finalize_dataset_upload", lambda *_args: None)
+
+    def finalize(version_id, user_id):
+        captured.update(finalized_version_id=version_id, finalized_user_id=user_id)
+        return True
+
+    monkeypatch.setattr(api, "finalize_dataset_upload", finalize)
+
     async def enqueue(version_id, user_id):
         captured.update(enqueued_version_id=version_id, enqueued_user_id=user_id)
 
@@ -103,7 +110,31 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
     assert intent.json()["upload_path"].endswith("original.csv")
     assert complete.status_code == 202
     assert captured["key"] == "upload-key-123456789"
+    assert captured["user_id"] == USER_ID
+    assert captured["finalized_user_id"] == USER_ID
     assert captured["enqueued_version_id"] == intent.json()["version_id"]
+    assert captured["enqueued_user_id"] == USER_ID
+
+
+def test_complete_upload_does_not_mark_unauthorized_version_failed(monkeypatch, client):
+    monkeypatch.setattr(
+        api,
+        "finalize_dataset_upload",
+        lambda *_args: (_ for _ in ()).throw(
+            DatasetNotFoundError("Dataset version not found")
+        ),
+    )
+    monkeypatch.setattr(
+        api,
+        "mark_dataset_failed",
+        lambda *_args: pytest.fail("unauthorized completion marked a dataset failed"),
+    )
+
+    response = client.post(
+        "/datasets/20000000-0000-0000-0000-000000000001/complete"
+    )
+
+    assert response.status_code == 404
 
 
 def test_upload_requires_workspace_write_access(monkeypatch, client):

@@ -269,6 +269,8 @@ def create_dataset_upload_intent_route(
             user_id,
             request.idempotency_key,
         )
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
     except WorkspacePermissionError as error:
         raise HTTPException(403, "Workspace write access is required") from error
     except ValueError as error:
@@ -277,7 +279,7 @@ def create_dataset_upload_intent_route(
         version_id=intent.version_id,
         bucket="datasets",
         upload_path=intent.upload_path,
-        status="processing",
+        status=intent.status,
     )
 
 
@@ -291,8 +293,13 @@ async def complete_dataset_upload(
     user_id: str = Depends(authenticated_user_id),
 ) -> DatasetCreated:
     try:
-        await run_in_threadpool(finalize_dataset_upload, version_id, user_id)
-        await enqueue_dataset(version_id, user_id)
+        claimed = await run_in_threadpool(finalize_dataset_upload, version_id, user_id)
+        if claimed:
+            await enqueue_dataset(version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
     except ValueError as error:
         await _mark_failed_dataset(version_id, error, DATASET_REQUEST_ERROR)
         raise HTTPException(400, DATASET_REQUEST_ERROR) from error
@@ -311,6 +318,8 @@ async def cancel_dataset_upload_route(
         await run_in_threadpool(cancel_dataset_upload, version_id, user_id)
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

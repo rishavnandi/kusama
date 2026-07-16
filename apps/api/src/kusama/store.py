@@ -60,6 +60,7 @@ class DatasetUploadIntent:
     dataset_id: str
     upload_path: str
     source_format: str
+    status: str
 
 
 @lru_cache(maxsize=1)
@@ -205,13 +206,13 @@ def _create_pending_dataset_record(
         )
         if existing and existing.data:
             dataset = get_dataset(existing.data["id"], user_id, write=True)
-            if dataset["status"] == "processing":
-                return DatasetUploadIntent(
-                    version_id=existing.data["id"],
-                    dataset_id=existing.data["dataset_id"],
-                    upload_path=existing.data["source_path"],
-                    source_format=existing.data["source_format"],
-                )
+            return DatasetUploadIntent(
+                version_id=existing.data["id"],
+                dataset_id=existing.data["dataset_id"],
+                upload_path=existing.data["source_path"],
+                source_format=existing.data["source_format"],
+                status=dataset["status"],
+            )
     project = get_active_project(user_id)
     if project.role not in {"owner", "editor"}:
         raise WorkspacePermissionError("Workspace write access is required")
@@ -254,7 +255,39 @@ def _create_pending_dataset_record(
             dataset_id=str(dataset_id),
             upload_path=source_path,
             source_format=extension.removeprefix("."),
+            status="processing",
         )
+    except APIError as error:
+        if error.code == "23505" and idempotency_key:
+            existing = (
+                client.table("dataset_versions")
+                .select("id,dataset_id,source_path,source_format")
+                .eq("upload_key", idempotency_key)
+                .maybe_single()
+                .execute()
+            )
+            if existing and existing.data:
+                dataset = get_dataset(existing.data["id"], user_id, write=True)
+                return DatasetUploadIntent(
+                    version_id=existing.data["id"],
+                    dataset_id=existing.data["dataset_id"],
+                    upload_path=existing.data["source_path"],
+                    source_format=existing.data["source_format"],
+                    status=dataset["status"],
+                )
+        logger.exception("Failed to create dataset version %s", version_id)
+        try:
+            retry_transient(
+                lambda: (
+                    client.table("datasets")
+                    .delete()
+                    .eq("id", str(dataset_id))
+                    .execute()
+                )
+            )
+        except Exception:
+            logger.exception("Failed to clean up dataset %s", dataset_id)
+        raise
     except Exception:
         logger.exception("Failed to create dataset version %s", version_id)
         try:
@@ -366,26 +399,50 @@ def create_dataset_upload_intent(
 
 
 @with_transient_retries
-def finalize_dataset_upload(version_id: str, user_id: str) -> None:
+def finalize_dataset_upload(version_id: str, user_id: str) -> bool:
     dataset = get_dataset(version_id, user_id, write=True)
     if dataset["status"] != "processing":
         raise ValueError("Dataset upload is no longer pending")
-    signed_url = get_client().storage.from_(BUCKET).create_signed_url(
-        dataset["source_path"], 60
-    )
+    storage = get_client().storage.from_(BUCKET)
+    object_info = storage.info(dataset["source_path"])
+    if not object_info:
+        raise ValueError("Dataset upload is incomplete")
+    if int(object_info.get("size", -1)) != int(dataset["size_bytes"]):
+        raise ValueError("Dataset upload size does not match its intent")
+    expected_types = {
+        "csv": {"text/csv", "application/csv", "application/octet-stream"},
+        "parquet": {
+            "application/vnd.apache.parquet",
+            "application/octet-stream",
+        },
+    }
+    metadata = object_info.get("metadata") or {}
+    content_type = object_info.get("contentType") or metadata.get("mimetype")
+    if content_type not in expected_types[dataset["source_format"]]:
+        raise ValueError("Dataset upload format does not match its intent")
+    signed_url = storage.create_signed_url(dataset["source_path"], 60)
     if not signed_url or not signed_url.get("signedURL"):
         raise ValueError("Dataset upload is incomplete")
+    response = (
+        get_client()
+        .table("dataset_versions")
+        .update({"ingestion_claimed_at": datetime.now(timezone.utc).isoformat()})
+        .eq("id", version_id)
+        .eq("status", "processing")
+        .is_("ingestion_claimed_at", "null")
+        .select("id")
+        .execute()
+    )
+    return bool(response and response.data)
 
 
 @with_transient_retries
 def cancel_dataset_upload(version_id: str, user_id: str) -> None:
     dataset = get_dataset(version_id, user_id, write=True)
-    if dataset["status"] != "processing":
+    if dataset["status"] != "processing" or dataset.get("ingestion_claimed_at"):
         return
-    try:
-        get_client().storage.from_(BUCKET).remove([dataset["source_path"]])
-    finally:
-        mark_dataset_failed(version_id, "Dataset upload was cancelled.")
+    get_client().storage.from_(BUCKET).remove([dataset["source_path"]])
+    mark_dataset_failed(version_id, "Dataset upload was cancelled.")
 
 
 @with_transient_retries

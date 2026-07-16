@@ -24,6 +24,16 @@ type UploadIntent = {
   status: string
 }
 
+const uploadStoragePrefix = "kusama-upload-key:"
+
+function uploadFingerprint(file: File) {
+  return `${file.name}:${file.size}:${file.lastModified}:${file.type}`
+}
+
+function uploadStorageKey(file: File) {
+  return `${uploadStoragePrefix}${uploadFingerprint(file)}`
+}
+
 export function DatasetImport() {
   const router = useRouter()
   const [file, setFile] = useState<File | null>(null)
@@ -33,12 +43,18 @@ export function DatasetImport() {
   const [progress, setProgress] = useState(0)
   const uploadRef = useRef<Upload | null>(null)
   const versionRef = useRef<string | null>(null)
+  const cancelledRef = useRef(false)
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!file) return
     setSubmitting(true)
     setError("")
+    cancelledRef.current = false
+    const storageKey = uploadStorageKey(file)
+    const idempotencyKey =
+      localStorage.getItem(storageKey) ?? crypto.randomUUID()
+    localStorage.setItem(storageKey, idempotencyKey)
 
     try {
       const response = await authenticatedFetch(
@@ -50,7 +66,7 @@ export function DatasetImport() {
             filename: file.name,
             name: name.trim() || null,
             size_bytes: file.size,
-            idempotency_key: crypto.randomUUID(),
+            idempotency_key: idempotencyKey,
           }),
         }
       )
@@ -58,10 +74,20 @@ export function DatasetImport() {
       if (!response.ok) throw new Error(body.detail ?? "Dataset import failed")
       const intent = body as UploadIntent
       versionRef.current = intent.version_id
+      if (cancelledRef.current) return
+      if (intent.status !== "processing") {
+        if (intent.status === "ready") {
+          localStorage.removeItem(storageKey)
+          router.push(`/datasets/${intent.version_id}`)
+          return
+        }
+        throw new Error("This upload is no longer pending")
+      }
       const {
         data: { session },
       } = await createClient().auth.getSession()
       if (!session) throw new Error("Your session has expired. Sign in again.")
+      if (cancelledRef.current) return
 
       await new Promise<void>((resolve, reject) => {
         const upload = new Upload(file, {
@@ -86,8 +112,9 @@ export function DatasetImport() {
         void upload
           .findPreviousUploads()
           .then((previous) => {
+            if (cancelledRef.current) return
             if (previous.length) upload.resumeFromPreviousUpload(previous[0])
-            upload.start()
+            if (!cancelledRef.current) upload.start()
           })
           .catch(reject)
       })
@@ -99,8 +126,10 @@ export function DatasetImport() {
       const completed = await complete.json()
       if (!complete.ok)
         throw new Error(completed.detail ?? "Dataset import failed")
+      localStorage.removeItem(storageKey)
       router.push(`/datasets/${intent.version_id}`)
     } catch (reason) {
+      if (cancelledRef.current) return
       setError(
         reason instanceof Error ? reason.message : "Dataset import failed"
       )
@@ -111,7 +140,8 @@ export function DatasetImport() {
   }
 
   async function cancel() {
-    await uploadRef.current?.abort()
+    cancelledRef.current = true
+    await uploadRef.current?.abort(true)
     if (versionRef.current) {
       await authenticatedFetch(
         `${apiUrl}/datasets/${versionRef.current}/upload`,
@@ -122,6 +152,7 @@ export function DatasetImport() {
     }
     uploadRef.current = null
     versionRef.current = null
+    localStorage.removeItem(uploadStorageKey(file!))
     setSubmitting(false)
     setProgress(0)
     setError("Upload cancelled")
