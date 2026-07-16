@@ -19,6 +19,7 @@ from kusama.auth import authenticated_user_id
 from kusama.datasets import DatasetQueryError, QueryResult, query_dataset
 from kusama.store import (
     DatasetNotFoundError,
+    WorkspacePermissionError,
     create_pending_dataset,
     delete_agent_thread,
     download_normalized,
@@ -110,6 +111,8 @@ async def create_dataset(
         except ValueError as error:
             await _mark_failed_dataset(version_id, error, DATASET_REQUEST_ERROR)
             raise HTTPException(400, DATASET_REQUEST_ERROR) from error
+        except WorkspacePermissionError as error:
+            raise HTTPException(403, "Workspace write access is required") from error
         except RuntimeError as error:
             await _mark_failed_dataset(version_id, error, DATASET_INGESTION_ERROR)
             raise HTTPException(503, DATASET_INGESTION_ERROR) from error
@@ -187,7 +190,7 @@ def create_agent_message(
     user_id: str = Depends(authenticated_user_id),
 ) -> StreamingResponse:
     try:
-        dataset = get_dataset(version_id, user_id)
+        dataset = get_dataset(version_id, user_id, write=True)
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
     except ValueError as error:

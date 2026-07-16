@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from kusama import api
 from kusama.auth import authenticated_user_id
-from kusama.store import DatasetNotFoundError
+from kusama.store import DatasetNotFoundError, WorkspacePermissionError
 
 USER_ID = "10000000-0000-0000-0000-000000000001"
 
@@ -59,6 +59,20 @@ def test_rejects_unsupported_and_empty_files(client):
 
     assert unsupported.status_code == 400
     assert empty.status_code == 400
+
+
+def test_upload_requires_workspace_write_access(monkeypatch, client):
+    def denied(*_args):
+        raise WorkspacePermissionError("denied")
+
+    monkeypatch.setattr(api, "create_pending_dataset", denied)
+    response = client.post(
+        "/datasets",
+        files={"file": ("customers.csv", b"id\n1\n")},
+    )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Workspace write access is required"}
 
 
 def test_dataset_routes_require_authentication():
@@ -118,10 +132,13 @@ def test_run_query_surfaces_backend_failures(monkeypatch, client):
 
 
 def test_agent_chat_streams_ndjson(monkeypatch, client):
+    access = []
     monkeypatch.setattr(
         api,
         "get_dataset",
-        lambda _version_id, _user_id: {"status": "ready"},
+        lambda _version_id, _user_id, **options: (
+            access.append(options) or {"status": "ready"}
+        ),
     )
 
     async def stream(_version_id, _user_id, _prompt):
@@ -140,6 +157,7 @@ def test_agent_chat_streams_ndjson(monkeypatch, client):
 
     assert response.status_code == 200
     assert response.headers["content-type"].startswith("application/x-ndjson")
+    assert access == [{"write": True}]
     assert response.text.splitlines() == [
         '{"type": "thread", "thread_id": "thread-1"}',
         '{"type": "delta", "content": "Hello"}',
