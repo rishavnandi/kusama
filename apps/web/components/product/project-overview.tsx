@@ -1,6 +1,8 @@
 "use client"
 
 import Link from "next/link"
+import { useEffect } from "react"
+import { useRouter } from "next/navigation"
 import {
   RiArrowRightLine,
   RiDatabase2Line,
@@ -21,6 +23,18 @@ function formatTimestamp(value: string) {
 
 export function ProjectOverview() {
   const catalog = useProjectCatalog()
+  const router = useRouter()
+  const hasProcessingDatasets =
+    catalog?.datasets.some((dataset) => dataset.status === "processing") ??
+    false
+
+  useEffect(() => {
+    if (!hasProcessingDatasets) return
+
+    router.refresh()
+    const timer = window.setInterval(() => router.refresh(), 1500)
+    return () => window.clearInterval(timer)
+  }, [hasProcessingDatasets, router])
 
   if (!catalog) {
     return (

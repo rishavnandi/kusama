@@ -39,6 +39,9 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
   await expect(
     page.locator("#datasets").getByText("QA customers", { exact: true })
   ).toBeVisible()
+  await expect(
+    page.locator("#datasets").getByText("ready", { exact: true })
+  ).toBeVisible()
   await page.goto(datasetUrl)
 
   await page.reload()
