@@ -538,13 +538,14 @@ class UploadLifecycleQuery:
 
 
 class UploadLifecycleBucket:
-    def __init__(self, client, fail_remove=False):
+    def __init__(self, client, fail_remove=False, object_info=None):
         self.client = client
         self.fail_remove = fail_remove
+        self.object_info = object_info or {"size": 128, "contentType": "text/csv"}
 
     def info(self, path):
         self.client.events.append(("info", path))
-        return {"size": 128, "contentType": "text/csv"}
+        return self.object_info
 
     def create_signed_url(self, path, expires_in):
         self.client.events.append(("sign", path, expires_in))
@@ -557,11 +558,11 @@ class UploadLifecycleBucket:
 
 
 class UploadLifecycleClient:
-    def __init__(self, results, fail_remove=False):
+    def __init__(self, results, fail_remove=False, object_info=None):
         self.results = list(results)
         self.updates = []
         self.events = []
-        self.bucket = UploadLifecycleBucket(self, fail_remove)
+        self.bucket = UploadLifecycleBucket(self, fail_remove, object_info)
 
         class Storage:
             def __init__(self, bucket):
@@ -598,6 +599,19 @@ def test_finalize_upload_atomically_claims_pending_version(monkeypatch):
         ("upload_status", "pending"),
         ("ingestion_claimed_at", "null"),
     ]
+
+
+def test_finalize_upload_accepts_storage_api_mimetype(monkeypatch):
+    client = UploadLifecycleClient(
+        [[{"id": "version-id"}]],
+        object_info={"size": 128, "mimetype": "text/csv"},
+    )
+    monkeypatch.setattr(store, "get_client", lambda: client)
+    monkeypatch.setattr(
+        store, "get_dataset", lambda *_args, **_kwargs: upload_dataset()
+    )
+
+    assert store.finalize_dataset_upload("version-id", "user-id") is True
 
 
 def test_finalize_upload_retries_dispatch_after_another_request_claims(monkeypatch):

@@ -259,7 +259,11 @@ def finalize_dataset_upload(version_id: str, user_id: str) -> bool:
         },
     }
     metadata = object_info.get("metadata") or {}
-    content_type = object_info.get("contentType") or metadata.get("mimetype")
+    content_type = (
+        object_info.get("mimetype")
+        or object_info.get("contentType")
+        or metadata.get("mimetype")
+    )
     if content_type not in expected_types[dataset["source_format"]]:
         raise ValueError("Dataset upload format does not match its intent")
     signed_url = storage.create_signed_url(dataset["source_path"], 60)

@@ -153,7 +153,10 @@ export function DatasetImport() {
         rejectUploadRef.current = reject
         const upload = new Upload(file, {
           endpoint: resumableUploadEndpoint(),
-          headers: { authorization: `Bearer ${session.access_token}` },
+          headers: {
+            authorization: `Bearer ${session.access_token}`,
+            "x-upsert": "true",
+          },
           metadata: {
             bucketName: intent.bucket,
             objectName: intent.upload_path,
