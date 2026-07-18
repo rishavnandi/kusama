@@ -541,7 +541,7 @@ class UploadLifecycleBucket:
     def __init__(self, client, fail_remove=False, object_info=None):
         self.client = client
         self.fail_remove = fail_remove
-        self.object_info = object_info or {"size": 128, "contentType": "text/csv"}
+        self.object_info = object_info or {"size": 128, "content_type": "text/csv"}
 
     def info(self, path):
         self.client.events.append(("info", path))
@@ -601,10 +601,10 @@ def test_finalize_upload_atomically_claims_pending_version(monkeypatch):
     ]
 
 
-def test_finalize_upload_accepts_storage_api_mimetype(monkeypatch):
+def test_finalize_upload_accepts_storage_api_content_type(monkeypatch):
     client = UploadLifecycleClient(
         [[{"id": "version-id"}]],
-        object_info={"size": 128, "mimetype": "text/csv"},
+        object_info={"size": 128, "content_type": "text/csv", "metadata": None},
     )
     monkeypatch.setattr(store, "get_client", lambda: client)
     monkeypatch.setattr(
