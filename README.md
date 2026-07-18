@@ -37,7 +37,7 @@ Start the web app in another terminal:
 ```bash
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$ANON_KEY" \
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" \
 bun --cwd apps/web dev
 ```
 

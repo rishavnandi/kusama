@@ -1,50 +1,241 @@
 "use client"
 
-import { FormEvent, useState } from "react"
+import { FormEvent, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
+import { Upload } from "tus-js-client"
 import {
   RiArrowRightLine,
   RiDatabase2Line,
   RiFileUploadLine,
-  RiLoader4Line,
 } from "@remixicon/react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { apiUrl } from "@/lib/datasets"
 import { authenticatedFetch } from "@/lib/api-client"
+import { useProjectCatalog } from "@/components/product/project-catalog-context"
+import { apiUrl } from "@/lib/datasets"
+import { createClient } from "@/lib/supabase/client"
+
+const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL!
+const supabaseStorageUrl = process.env.NEXT_PUBLIC_SUPABASE_STORAGE_URL
+
+type UploadIntent = {
+  version_id: string
+  bucket: string
+  upload_path: string
+  status: string
+}
+
+const uploadStoragePrefix = "kusama-upload:v1"
+
+function uploadFingerprint(file: File) {
+  return `${file.name}:${file.size}:${file.lastModified}:${file.type}`
+}
+
+function uploadStorageKey(
+  file: File,
+  userId: string,
+  projectId: string,
+  datasetName: string
+) {
+  return `${uploadStoragePrefix}:${userId}:${projectId}:${encodeURIComponent(datasetName)}:${uploadFingerprint(file)}`
+}
+
+function uploadContentType(file: File) {
+  return file.name.toLowerCase().endsWith(".csv")
+    ? "text/csv"
+    : "application/vnd.apache.parquet"
+}
+
+function resumableUploadEndpoint() {
+  const url = new URL(supabaseStorageUrl || supabaseUrl)
+  if (
+    !supabaseStorageUrl &&
+    url.hostname.endsWith(".supabase.co") &&
+    !url.hostname.endsWith(".storage.supabase.co")
+  ) {
+    url.hostname = url.hostname.replace(".supabase.co", ".storage.supabase.co")
+  }
+  return `${url.origin}/storage/v1/upload/resumable`
+}
 
 export function DatasetImport() {
   const router = useRouter()
+  const catalog = useProjectCatalog()
   const [file, setFile] = useState<File | null>(null)
   const [name, setName] = useState("")
   const [error, setError] = useState("")
   const [submitting, setSubmitting] = useState(false)
+  const [progress, setProgress] = useState(0)
+  const uploadRef = useRef<Upload | null>(null)
+  const rejectUploadRef = useRef<((reason?: unknown) => void) | null>(null)
+  const versionRef = useRef<string | null>(null)
+  const cancelledRef = useRef(false)
+  const attemptRef = useRef(0)
+
+  async function cancelVersion(versionId: string) {
+    const response = await authenticatedFetch(
+      `${apiUrl}/datasets/${versionId}/upload`,
+      { method: "DELETE" }
+    )
+    if (!response.ok) throw new Error("Dataset upload could not be cancelled")
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!file) return
+    const attempt = ++attemptRef.current
     setSubmitting(true)
     setError("")
-
-    const data = new FormData()
-    data.append("file", file)
-    if (name.trim()) data.append("name", name.trim())
+    cancelledRef.current = false
 
     try {
-      const response = await authenticatedFetch(`${apiUrl}/datasets`, {
-        method: "POST",
-        body: data,
-      })
+      const {
+        data: { session },
+      } = await createClient().auth.getSession()
+      if (!session) throw new Error("Your session has expired. Sign in again.")
+      if (cancelledRef.current || attempt !== attemptRef.current) {
+        setSubmitting(false)
+        return
+      }
+      const projectId = catalog?.active.project_id
+      if (!projectId) throw new Error("Select a project before importing data.")
+      const datasetName = name.trim() || file.name.replace(/\.[^.]+$/, "")
+      const storageKey = uploadStorageKey(
+        file,
+        session.user.id,
+        projectId,
+        datasetName
+      )
+      const idempotencyKey =
+        localStorage.getItem(storageKey) ?? crypto.randomUUID()
+      localStorage.setItem(storageKey, idempotencyKey)
+
+      const response = await authenticatedFetch(
+        `${apiUrl}/datasets/upload-intents`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            filename: file.name,
+            name: datasetName,
+            size_bytes: file.size,
+            idempotency_key: idempotencyKey,
+          }),
+        }
+      )
       const body = await response.json()
       if (!response.ok) throw new Error(body.detail ?? "Dataset import failed")
-      router.push(`/datasets/${body.version_id}`)
+      const intent = body as UploadIntent
+      versionRef.current = intent.version_id
+      if (cancelledRef.current || attempt !== attemptRef.current) {
+        try {
+          await cancelVersion(intent.version_id)
+          setError("Upload cancelled")
+        } catch {
+          setError("Dataset upload could not be cancelled")
+        }
+        if (attemptRef.current === attempt + 1) setSubmitting(false)
+        return
+      }
+      if (intent.status !== "processing") {
+        if (intent.status === "ready") {
+          localStorage.removeItem(storageKey)
+          router.push(`/datasets/${intent.version_id}`)
+          router.refresh()
+          return
+        }
+        localStorage.removeItem(storageKey)
+        throw new Error("This upload is no longer pending")
+      }
+      if (cancelledRef.current || attempt !== attemptRef.current) return
+
+      await new Promise<void>((resolve, reject) => {
+        rejectUploadRef.current = reject
+        const upload = new Upload(file, {
+          endpoint: resumableUploadEndpoint(),
+          headers: {
+            authorization: `Bearer ${session.access_token}`,
+            "x-upsert": "true",
+          },
+          metadata: {
+            bucketName: intent.bucket,
+            objectName: intent.upload_path,
+            contentType: uploadContentType(file),
+            cacheControl: "3600",
+          },
+          chunkSize: 6 * 1024 * 1024,
+          retryDelays: [0, 3000, 5000, 10000, 20000],
+          uploadDataDuringCreation: true,
+          removeFingerprintOnSuccess: true,
+          onProgress: (uploaded, total) =>
+            setProgress(Math.round((uploaded / total) * 100)),
+          onError: reject,
+          onSuccess: () => resolve(),
+        })
+        uploadRef.current = upload
+        void upload
+          .findPreviousUploads()
+          .then((previous) => {
+            if (cancelledRef.current || attempt !== attemptRef.current) return
+            if (previous.length) upload.resumeFromPreviousUpload(previous[0])
+            if (!cancelledRef.current && attempt === attemptRef.current)
+              upload.start()
+          })
+          .catch(reject)
+      })
+
+      const complete = await authenticatedFetch(
+        `${apiUrl}/datasets/${intent.version_id}/complete`,
+        { method: "POST" }
+      )
+      const completed = await complete.json()
+      if (!complete.ok)
+        throw new Error(completed.detail ?? "Dataset import failed")
+      if (cancelledRef.current || attempt !== attemptRef.current) return
+      localStorage.removeItem(storageKey)
+      router.push(`/datasets/${intent.version_id}`)
+      router.refresh()
     } catch (reason) {
+      if (cancelledRef.current || attempt !== attemptRef.current) {
+        if (attemptRef.current === attempt + 1) setSubmitting(false)
+        return
+      }
       setError(
         reason instanceof Error ? reason.message : "Dataset import failed"
       )
       setSubmitting(false)
+    } finally {
+      uploadRef.current = null
+      rejectUploadRef.current = null
     }
+  }
+
+  async function cancel() {
+    cancelledRef.current = true
+    attemptRef.current += 1
+    const hasVersion = versionRef.current !== null
+    try {
+      await uploadRef.current?.abort(true)
+    } catch {
+      // Server-side cancellation below remains authoritative.
+    }
+    rejectUploadRef.current?.(new Error("Upload cancelled"))
+    rejectUploadRef.current = null
+    try {
+      if (versionRef.current) await cancelVersion(versionRef.current)
+      setError(hasVersion ? "Upload cancelled" : "Cancelling upload…")
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Dataset upload could not be cancelled"
+      )
+    }
+    uploadRef.current = null
+    versionRef.current = null
+    if (hasVersion) setSubmitting(false)
+    setProgress(0)
   }
 
   return (
@@ -88,7 +279,7 @@ export function DatasetImport() {
               </span>
               <span className="mt-2 block font-mono text-[10px] text-muted-foreground">
                 {file
-                  ? `${(file.size / 1024).toFixed(1)} KB · READY TO PROFILE`
+                  ? `${(file.size / 1024).toFixed(1)} KB · ${submitting ? `${progress}% UPLOADED` : "READY TO UPLOAD"}`
                   : "MAXIMUM 50 MIB · ORIGINAL FILE REMAINS PRIVATE"}
               </span>
             </span>
@@ -111,19 +302,22 @@ export function DatasetImport() {
 
         <div className="flex items-center justify-between border-t p-4">
           <span className="font-mono text-[9px] text-muted-foreground">
-            {submitting ? "UPLOADING · QUEUING INGESTION" : "READY"}
+            {submitting ? `UPLOADING · ${progress}%` : "READY"}
           </span>
-          <Button type="submit" disabled={!file || submitting}>
-            {submitting ? (
-              <RiLoader4Line
-                className="animate-spin"
-                data-icon="inline-start"
-              />
-            ) : (
+          {submitting ? (
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => void cancel()}
+            >
+              Cancel upload
+            </Button>
+          ) : (
+            <Button type="submit" disabled={!file}>
               <RiArrowRightLine data-icon="inline-start" />
-            )}
-            {submitting ? "Importing…" : "Import dataset"}
-          </Button>
+              Import dataset
+            </Button>
+          )}
         </div>
       </form>
     </div>

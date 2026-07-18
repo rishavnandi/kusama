@@ -174,15 +174,15 @@ export function AppShell({
         <header className="fixed inset-x-0 top-0 z-40 flex h-[52px] items-center border-b bg-background">
           <Link
             href="/overview"
-            className="flex h-full w-[240px] shrink-0 items-center gap-3 border-r px-4"
+            className="flex h-full shrink-0 items-center gap-3 border-r px-3 sm:w-[240px] sm:px-4"
             aria-label="Kusama home"
           >
             <BrandMark className="size-5" />
-            <span className="text-sm font-semibold tracking-[0.24em]">
+            <span className="hidden text-sm font-semibold tracking-[0.24em] min-[380px]:inline">
               KUSAMA
             </span>
           </Link>
-          <div className="flex min-w-0 flex-1 items-center gap-3 px-3 sm:px-4">
+          <div className="flex min-w-0 flex-1 items-center gap-2 px-2 sm:gap-3 sm:px-4">
             {catalog ? (
               <ProjectSwitcher
                 key={catalog.active.project_id}
@@ -193,14 +193,14 @@ export function AppShell({
                 PROJECT CONTEXT UNAVAILABLE
               </span>
             )}
-            <div className="ml-auto flex items-center gap-2 lg:ml-0">
+            <div className="ml-auto flex items-center gap-2">
               <span className="hidden font-mono text-[10px] text-muted-foreground md:inline">
                 {email}
               </span>
-              <span className="grid size-8 place-items-center border font-mono text-[10px]">
+              <span className="hidden size-8 place-items-center border font-mono text-[10px] sm:grid">
                 {initials}
               </span>
-              <form action={logout}>
+              <form action={logout} className="hidden sm:block">
                 <button
                   type="submit"
                   aria-label="Sign out"
@@ -228,6 +228,23 @@ export function AppShell({
                     </SheetDescription>
                   </SheetHeader>
                   <div className="flex flex-col gap-6 px-4">
+                    <div className="flex items-center gap-3 border-y py-3">
+                      <span className="grid size-8 shrink-0 place-items-center border font-mono text-[10px]">
+                        {initials}
+                      </span>
+                      <span className="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
+                        {email}
+                      </span>
+                      <form action={logout} className="ml-auto shrink-0">
+                        <button
+                          type="submit"
+                          aria-label="Sign out"
+                          className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
+                        >
+                          <RiLogoutBoxRLine />
+                        </button>
+                      </form>
+                    </div>
                     <Navigation />
                     <ResourceTree catalog={catalog} />
                   </div>
@@ -246,7 +263,7 @@ export function AppShell({
           </div>
         </aside>
 
-        <aside className="fixed top-[52px] bottom-0 left-14 z-20 hidden w-[186px] overflow-y-auto border-r bg-background px-3 py-4 xl:block">
+        <aside className="fixed top-[52px] bottom-0 left-14 z-20 hidden w-[184px] overflow-y-auto border-r bg-background px-3 py-4 xl:block">
           <div className="mb-5 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
             RESOURCES
             <Link href="/datasets/new" aria-label="Import dataset">
