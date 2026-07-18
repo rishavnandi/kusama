@@ -90,6 +90,16 @@ def _bounded_profile_result(result: dict) -> dict:
         return _bounded_stage_result(result)
 
 
+def _bounded_transform_result(profile: dict, preview: list[dict]) -> dict:
+    result = {"profile": _bounded_profile_result(profile), "preview": preview}
+    while result["preview"]:
+        try:
+            return _bounded_stage_result(result)
+        except ValueError:
+            result["preview"].pop()
+    return _bounded_stage_result(result)
+
+
 def execute_ingestion_stage(stage: str, version_id: str) -> dict:
     dataset = _dataset_version(version_id)
     if dataset["status"] != "processing":
@@ -186,12 +196,7 @@ def execute_transform_run(
             distribution_path=distribution_path,
             distribution_status=distributions["status"],
         )
-        return {
-            "profile": _bounded_profile_result(profile),
-            "preview": _bounded_stage_result({"preview": sample_dataset(output)})[
-                "preview"
-            ],
-        }
+        return _bounded_transform_result(profile, sample_dataset(output))
 
 
 @app.function(

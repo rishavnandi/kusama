@@ -837,7 +837,7 @@ def test_version_upload_intent_targets_existing_dataset(monkeypatch):
     monkeypatch.setattr(
         store,
         "get_active_project",
-        lambda _user_id: ProjectContext("workspace-id", "project-id", "editor"),
+        lambda _user_id: pytest.fail("version uploads authorize through their dataset"),
     )
 
     intent = store.create_dataset_upload_intent(

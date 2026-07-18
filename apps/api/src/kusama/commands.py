@@ -1,16 +1,16 @@
 from __future__ import annotations
 
+import json
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
 from kusama.store import submit_run
 
 
 def _uuid_string(value: str) -> str:
-    UUID(value)
-    return value
+    return str(UUID(value))
 
 
 UUIDString = Annotated[str, AfterValidator(_uuid_string)]
@@ -37,9 +37,28 @@ class DatasetTransformCommand(BaseModel):
         return self
 
 
+TrainingColumn = Annotated[str, Field(min_length=1, max_length=255)]
+
+
+class TrainingSearchConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    max_trials: int = Field(default=20, ge=1, le=100)
+    timeout_seconds: int = Field(default=600, ge=30, le=3600)
+
+
+class TrainingConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    target: TrainingColumn
+    task: Literal["auto", "classification", "regression"] = "auto"
+    feature_columns: list[TrainingColumn] = Field(default_factory=list, max_length=500)
+    search: TrainingSearchConfig = Field(default_factory=TrainingSearchConfig)
+
+
 class TrainingStartCommand(BaseModel):
     kind: Literal["training.start"] = "training.start"
-    config: dict
+    config: TrainingConfig
 
 
 RunCommand = Annotated[
@@ -54,9 +73,16 @@ class RunSubmission(BaseModel):
     command: RunCommand
 
 
+MAX_TRAINING_CONFIG_BYTES = 32 * 1024
+
+
 def submit_command(submission: RunSubmission, user_id: str) -> dict:
     command = submission.command
     payload = command.model_dump(exclude={"kind"}, mode="json")
+    if command.kind == "training.start":
+        config_size = len(json.dumps(payload["config"], separators=(",", ":")).encode())
+        if config_size > MAX_TRAINING_CONFIG_BYTES:
+            raise ValueError("Training configuration is too large")
     return submit_run(
         user_id,
         submission.project_id,

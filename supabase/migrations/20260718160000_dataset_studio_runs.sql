@@ -78,7 +78,7 @@ create table public.runs (
   dispatched_at timestamptz,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
-  unique (project_id, idempotency_key)
+  unique (project_id, actor_id, idempotency_key)
 );
 
 create table public.analyses (
@@ -354,10 +354,15 @@ begin
   end if;
 
   perform pg_catalog.pg_advisory_xact_lock(
-    pg_catalog.hashtextextended(p_project_id::text || ':' || p_idempotency_key, 0)
+    pg_catalog.hashtextextended(
+      p_project_id::text || ':' || p_user_id::text || ':' || p_idempotency_key,
+      0
+    )
   );
   select * into existing_run from public.runs
-  where project_id = p_project_id and idempotency_key = p_idempotency_key;
+  where project_id = p_project_id
+    and actor_id = p_user_id
+    and idempotency_key = p_idempotency_key;
   if existing_run.id is not null then
     if existing_run.command_type is distinct from p_command_type
       or existing_run.command_payload is distinct from p_payload then
@@ -545,6 +550,11 @@ declare
   next_version integer;
   output_id uuid := gen_random_uuid();
 begin
+  select runs.actor_id into actor_id from public.runs
+  where id = p_run_id and status in ('queued', 'running')
+  for update;
+  if actor_id is null then return null; end if;
+
   select * into request from public.dataset_transform_requests
   where run_id = p_run_id for update;
   if request.output_version_id is not null then
@@ -567,10 +577,6 @@ begin
   join public.projects on projects.id = datasets.project_id
   where datasets.id = source.dataset_id;
 
-  select runs.actor_id into actor_id from public.runs
-  where id = p_run_id and status in ('queued', 'running');
-  if actor_id is null then return null; end if;
-
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(source.dataset_id::text, 0)
   );
@@ -581,7 +587,8 @@ begin
     id, dataset_id, version_number, status, source_filename, source_format,
     source_path, normalized_path, row_count, column_count, size_bytes,
     completeness, duplicate_percentage, preview, upload_status,
-    ingestion_claimed_at, ingestion_dispatched_at, created_by, parent_version_id
+    ingestion_claimed_at, ingestion_dispatched_at, ingestion_started_at,
+    created_by, parent_version_id
   ) values (
     output_id, source.dataset_id, next_version, 'processing',
     'transformation.parquet', 'parquet',
@@ -589,7 +596,8 @@ begin
       output_id::text || '/normalized.parquet',
     workspace_id::text || '/' || source.dataset_id::text || '/' ||
       output_id::text || '/normalized.parquet',
-    0, 0, 0, 0, 0, '[]'::jsonb, 'uploaded', now(), now(), actor_id, source.id
+    0, 0, 0, 0, 0, '[]'::jsonb, 'uploaded', now(), now(), now(), actor_id,
+    source.id
   );
   update public.dataset_transform_requests
   set output_version_id = output_id where run_id = p_run_id;
@@ -644,6 +652,11 @@ as $$
 declare
   output_id uuid;
 begin
+  perform 1 from public.runs
+  where id = p_run_id and status = 'running'
+  for update;
+  if not found then return false; end if;
+
   select output_version_id into output_id
   from public.dataset_transform_requests
   where run_id = p_run_id for update;
@@ -651,7 +664,10 @@ begin
   if not public.finalize_dataset_ingestion(output_id, p_profile, p_preview) then
     return false;
   end if;
-  return public.complete_transform_run(p_run_id);
+  if not public.complete_transform_run(p_run_id) then
+    raise exception 'Transform run could not be completed' using errcode = '55000';
+  end if;
+  return true;
 end;
 $$;
 
@@ -684,7 +700,11 @@ as $$
   update public.dataset_versions
   set status = 'failed', ingestion_step = 'failed',
     error_message = 'Dataset transformation failed.',
-    failure_category = 'internal', failure_code = 'internal'
+    failure_category = 'internal', failure_code = 'internal',
+    ingestion_completed_at = now(),
+    ingestion_runtime_ms = greatest(0, floor(extract(epoch from (
+      now() - coalesce(ingestion_started_at, now())
+    )) * 1000)::bigint)
   where id in (select output_version_id from failed_version)
     and status = 'processing';
 $$;
@@ -785,7 +805,9 @@ begin
       <> jsonb_array_length(p_profile -> 'columns')
     or (p_profile ->> 'row_count')::bigint < 0
     or (p_profile ->> 'size_bytes')::bigint < 0
+    or p_profile ->> 'health_status' is null
     or p_profile ->> 'health_status' not in ('healthy', 'warning')
+    or p_profile ->> 'distribution_status' is null
     or p_profile ->> 'distribution_status' not in ('complete', 'partial') then
     raise exception 'Invalid dataset ingestion result' using errcode = '22023';
   end if;
@@ -817,7 +839,7 @@ begin
     completeness = (p_profile ->> 'completeness')::numeric,
     duplicate_percentage = (p_profile ->> 'duplicate_percentage')::numeric,
     preview = p_preview,
-    health_status = coalesce(p_profile ->> 'health_status', 'unavailable'),
+    health_status = p_profile ->> 'health_status',
     distribution_path = p_profile ->> 'distribution_path',
     distribution_status = p_profile ->> 'distribution_status',
     ingestion_step = 'ready', ingestion_progress = 100,

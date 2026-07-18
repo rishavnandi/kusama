@@ -66,6 +66,10 @@ class DatasetQueryError(Exception):
     pass
 
 
+class DatasetRemoteAccessError(DatasetQueryError):
+    pass
+
+
 MAX_DATASET_COLUMNS = 1_000
 QUERY_TIMEOUT_SECONDS = float(os.environ.get("KUSAMA_QUERY_TIMEOUT_SECONDS", "30"))
 PROFILE_TIMEOUT_SECONDS = float(
@@ -233,8 +237,9 @@ def profile_normalized_dataset(normalized: Path) -> DatasetStatistics:
                             upper_quartile + 1.5 * spread,
                         ],
                     ).fetchone()[0]
+                    non_null_count = row_count - null_count
                     outlier_percentage = round(
-                        (outliers / row_count * 100) if row_count else 0,
+                        (outliers / non_null_count * 100) if non_null_count else 0,
                         2,
                     )
             columns.append(
@@ -536,11 +541,13 @@ def browse_dataset(
             f" WHERE CAST({_sql_identifier(filter_column)} AS VARCHAR) "
             f"ILIKE {_sql_text('%' + filter_value + '%')}"
         )
-    order = (
-        f" ORDER BY {_sql_identifier(sort_by)} {sort_order.upper()} NULLS LAST"
-        if sort_by
-        else ""
-    )
+    source_ordinal = "__kusama_source_row"
+    while source_ordinal in columns:
+        source_ordinal = f"_{source_ordinal}"
+    order = " ORDER BY "
+    if sort_by:
+        order += f"{_sql_identifier(sort_by)} {sort_order.upper()} NULLS LAST, "
+    order += f"{_sql_identifier(source_ordinal)} ASC"
     connection = duckdb.connect()
     timed_out = threading.Event()
     timer = None
@@ -558,32 +565,52 @@ def browse_dataset(
         connection.execute(
             f"SET max_temp_directory_size = '{QUERY_TEMP_LIMIT_MB}MB'"
         )
-        source = _sql_string(normalized) if isinstance(normalized, Path) else _sql_text(normalized)
+        connection.execute("SET preserve_insertion_order = true")
+        source = (
+            _sql_string(normalized)
+            if isinstance(normalized, Path)
+            else _sql_text(normalized)
+        )
         connection.execute(
-            f"CREATE VIEW dataset AS SELECT * FROM read_parquet({source})"
+            "CREATE VIEW dataset AS SELECT *, "
+            f"row_number() OVER () - 1 AS {_sql_identifier(source_ordinal)} "
+            f"FROM read_parquet({source})"
         )
         total_rows = connection.execute(
             f"SELECT count(*) FROM dataset{where}"
         ).fetchone()[0]
+        selected_columns = ", ".join(_sql_identifier(column) for column in columns)
         cursor = connection.execute(
-            f"SELECT * FROM dataset{where}{order} LIMIT {limit} OFFSET {offset}"
+            f"SELECT {selected_columns} FROM dataset{where}{order} "
+            f"LIMIT {limit} OFFSET {offset}"
         )
         result_columns = [description[0] for description in cursor.description]
         result_rows = [list(map(_json_value, row)) for row in cursor.fetchall()]
-        if len(json.dumps(result_rows, ensure_ascii=False).encode()) > QUERY_MAX_RESULT_BYTES:
-            raise DatasetQueryError("Dataset row payload is too large")
-        return DatasetRows(
+        result = DatasetRows(
             total_rows=int(total_rows),
             offset=offset,
             limit=limit,
-            rows=[
-                dict(zip(result_columns, row, strict=True)) for row in result_rows
-            ],
+            rows=[dict(zip(result_columns, row, strict=True)) for row in result_rows],
         )
+        payload = json.dumps(
+            result.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=False
+        ).encode()
+        if len(payload) > QUERY_MAX_RESULT_BYTES:
+            raise DatasetQueryError("Dataset row payload is too large")
+        return result
     except duckdb.Error as error:
         if timed_out.is_set():
             raise DatasetQueryError("Dataset browsing timed out") from error
-        raise DatasetQueryError(str(error)) from error
+        message = str(error)
+        if isinstance(normalized, str) and (
+            "httpfs" in message.lower()
+            or "http error" in message.lower()
+            or "failed to download extension" in message.lower()
+        ):
+            raise DatasetRemoteAccessError(
+                "Remote dataset access is unavailable"
+            ) from error
+        raise DatasetQueryError(message) from error
     finally:
         if timer is not None:
             timer.cancel()

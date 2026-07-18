@@ -96,3 +96,15 @@ def test_oversized_profile_samples_are_omitted_to_fit_stage_budget():
     )
 
     assert result["columns"][0]["sample"] is None
+
+
+def test_transform_result_drops_preview_rows_until_complete_payload_fits(monkeypatch):
+    monkeypatch.setattr(modal_ingestion, "MAX_STAGE_RESULT_BYTES", 180)
+
+    result = modal_ingestion._bounded_transform_result(
+        {"row_count": 2, "columns": []},
+        [{"value": "x" * 80}, {"value": "y" * 80}],
+    )
+
+    assert result["profile"]["row_count"] == 2
+    assert len(result["preview"]) < 2

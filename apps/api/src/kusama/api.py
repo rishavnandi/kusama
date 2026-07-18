@@ -18,6 +18,7 @@ from kusama.auth import authenticated_user_id
 from kusama.commands import RunSubmission, submit_command
 from kusama.datasets import (
     DatasetQueryError,
+    DatasetRemoteAccessError,
     DatasetRows,
     QueryResult,
     browse_dataset,
@@ -467,16 +468,21 @@ def read_dataset_rows(
         if dataset["status"] != "ready":
             raise HTTPException(409, "Dataset ingestion is not complete")
         columns = [column["name"] for column in dataset["dataset_columns"]]
-        return browse_dataset(
-            get_normalized_signed_url(version_id, user_id),
-            columns,
-            offset=offset,
-            limit=limit,
-            sort_by=sort_by,
-            sort_order=sort_order,
-            filter_column=filter_column,
-            filter_value=filter_value,
-        )
+        controls = {
+            "offset": offset,
+            "limit": limit,
+            "sort_by": sort_by,
+            "sort_order": sort_order,
+            "filter_column": filter_column,
+            "filter_value": filter_value,
+        }
+        try:
+            return browse_dataset(
+                get_normalized_signed_url(version_id, user_id), columns, **controls
+            )
+        except DatasetRemoteAccessError:
+            with download_normalized(version_id, user_id) as normalized:
+                return browse_dataset(Path(normalized.name), columns, **controls)
     except DatasetQueryError as error:
         raise HTTPException(400, str(error)) from error
     except DatasetNotFoundError as error:

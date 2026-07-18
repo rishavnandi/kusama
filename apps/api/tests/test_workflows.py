@@ -35,7 +35,17 @@ async def test_process_dataset_runs_distinct_retryable_stages(monkeypatch):
                 "size_bytes": 100,
                 "completeness": 100.0,
                 "duplicate_percentage": 0.0,
-                "columns": [],
+                "health_status": "healthy",
+                "distribution_status": "complete",
+                "columns": [
+                    {
+                        "name": "id",
+                        "type": "BIGINT",
+                        "null_percentage": 0,
+                        "unique_count": 1,
+                        "sample": 1,
+                    }
+                ],
             },
             "sample": {"preview": [{"id": 1}]},
         }[stage]
@@ -100,11 +110,40 @@ async def test_process_dataset_runs_distinct_retryable_stages(monkeypatch):
                 "size_bytes": 100,
                 "completeness": 100.0,
                 "duplicate_percentage": 0.0,
-                "columns": [],
+                "health_status": "healthy",
+                "distribution_status": "complete",
+                "columns": [
+                    {
+                        "name": "id",
+                        "type": "BIGINT",
+                        "null_percentage": 0,
+                        "unique_count": 1,
+                        "sample": 1,
+                    }
+                ],
             },
             [{"id": 1}],
         )
     ]
+
+
+@pytest.mark.anyio
+async def test_remote_transform_rejects_unknown_backend_before_modal(monkeypatch):
+    monkeypatch.setattr(workflows, "INGESTION_BACKEND", "unknown")
+    monkeypatch.setattr(
+        workflows.modal.Function,
+        "from_name",
+        lambda *_args, **_kwargs: pytest.fail("Modal must not be called"),
+    )
+
+    with pytest.raises(ValueError, match="Unsupported ingestion backend"):
+        await workflows.run_remote_transform(
+            {
+                "source_version_id": "source",
+                "output_version_id": "output",
+                "sql": "SELECT 1",
+            }
+        )
 
 
 @pytest.mark.anyio
@@ -121,6 +160,8 @@ async def test_finalization_replay_reaches_idempotent_rpc_when_already_ready(
                 "size_bytes": 0,
                 "completeness": 100.0,
                 "duplicate_percentage": 0.0,
+                "health_status": "healthy",
+                "distribution_status": "complete",
                 "columns": [],
             },
             "sample": {"preview": []},

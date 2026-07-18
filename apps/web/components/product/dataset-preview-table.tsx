@@ -50,6 +50,8 @@ export function DatasetPreviewTable({
   })
   const [sorting, setSorting] = useState<SortingState>([])
   const [columnFilters, setColumnFilters] = useState<ColumnFiltersState>([])
+  const [debouncedFilterColumn, setDebouncedFilterColumn] = useState("")
+  const [debouncedFilterValue, setDebouncedFilterValue] = useState("")
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
   const [columnSizing, setColumnSizing] = useState<ColumnSizingState>({})
   const [columnSearch, setColumnSearch] = useState("")
@@ -112,6 +114,15 @@ export function DatasetPreviewTable({
   })
 
   useEffect(() => {
+    const filter = columnFilters[0]
+    const timer = window.setTimeout(() => {
+      setDebouncedFilterColumn(filter?.id ?? "")
+      setDebouncedFilterValue(String(filter?.value ?? "").trim())
+    }, 300)
+    return () => window.clearTimeout(timer)
+  }, [columnFilters])
+
+  useEffect(() => {
     const controller = new AbortController()
     const params = new URLSearchParams({
       offset: String(pagination.pageIndex * pagination.pageSize),
@@ -122,10 +133,9 @@ export function DatasetPreviewTable({
       params.set("sort_by", sort.id)
       params.set("sort_order", sort.desc ? "desc" : "asc")
     }
-    const filter = columnFilters[0]
-    if (filter && String(filter.value).trim()) {
-      params.set("filter_column", filter.id)
-      params.set("filter_value", String(filter.value).trim())
+    if (debouncedFilterColumn && debouncedFilterValue) {
+      params.set("filter_column", debouncedFilterColumn)
+      params.set("filter_value", debouncedFilterValue)
     }
 
     setLoading(true)
@@ -152,7 +162,13 @@ export function DatasetPreviewTable({
         if (!controller.signal.aborted) setLoading(false)
       })
     return () => controller.abort()
-  }, [columnFilters, pagination, sorting, versionId])
+  }, [
+    debouncedFilterColumn,
+    debouncedFilterValue,
+    pagination,
+    sorting,
+    versionId,
+  ])
 
   const rows = table.getRowModel().rows
   const virtualizer = useVirtualizer({

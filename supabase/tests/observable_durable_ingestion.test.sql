@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(10);
+select plan(11);
 
 insert into auth.users (id, email)
 values ('14000000-0000-0000-0000-000000000001', 'ingestion@kusama.test');
@@ -59,7 +59,7 @@ insert into public.dataset_versions (
 select ok(
   public.finalize_dataset_ingestion(
     '54000000-0000-0000-0000-000000000001',
-    '{"row_count":1,"column_count":1,"size_bytes":100,"completeness":100,"duplicate_percentage":0,"columns":[{"name":"id","type":"BIGINT","null_percentage":0,"unique_count":1,"sample":1}]}'::jsonb,
+    '{"row_count":1,"column_count":1,"size_bytes":100,"completeness":100,"duplicate_percentage":0,"health_status":"healthy","distribution_status":"complete","columns":[{"name":"id","type":"BIGINT","null_percentage":0,"unique_count":1,"sample":1}]}'::jsonb,
     '[{"id":1}]'::jsonb
   ),
   'finalization succeeds'
@@ -102,6 +102,16 @@ select is(
    where dataset_version_id = '54000000-0000-0000-0000-000000000001'),
   1::bigint,
   'idempotent finalization preserves committed columns'
+);
+
+select throws_ok(
+  $$select public.finalize_dataset_ingestion(
+    '54000000-0000-0000-0000-000000000002',
+    '{"row_count":0,"column_count":0,"size_bytes":0,"completeness":100,"duplicate_percentage":0,"columns":[]}'::jsonb,
+    '[]'::jsonb
+  )$$,
+  '22023', 'Invalid dataset ingestion result',
+  'finalization rejects missing health and distribution metadata'
 );
 
 select public.fail_dataset_ingestion(

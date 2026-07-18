@@ -1,4 +1,5 @@
 import pytest
+from pydantic import ValidationError
 
 from kusama import commands
 
@@ -50,4 +51,39 @@ def test_dataset_transform_requires_explicit_confirmation():
             name="Filtered customers",
             sql="SELECT * FROM dataset WHERE churned",
             confirmed=False,
+        )
+
+
+def test_uuid_strings_are_canonicalized():
+    submission = commands.RunSubmission(
+        project_id="30000000000000000000000000000001",
+        idempotency_key="canonical-key-1234",
+        command=commands.AnalysisSqlCommand(
+            dataset_version_id="50000000000000000000000000000001",
+            name="Canonical IDs",
+            sql="SELECT 1",
+        ),
+    )
+
+    assert submission.project_id == PROJECT_ID
+    assert submission.command.dataset_version_id == VERSION_ID
+
+
+def test_training_configuration_is_typed_and_bounded(monkeypatch):
+    with pytest.raises(ValidationError, match="extra_forbidden"):
+        commands.TrainingStartCommand(
+            config={"target": "churned", "arbitrary": {"nested": True}}
+        )
+
+    command = commands.TrainingStartCommand(config={"target": "churned"})
+    monkeypatch.setattr(commands, "MAX_TRAINING_CONFIG_BYTES", 8)
+
+    with pytest.raises(ValueError, match="configuration is too large"):
+        commands.submit_command(
+            commands.RunSubmission(
+                project_id=PROJECT_ID,
+                idempotency_key="training-size-1234",
+                command=command,
+            ),
+            "user-id",
         )

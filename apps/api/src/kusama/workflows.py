@@ -267,6 +267,8 @@ async def run_remote_transform(prepared: dict) -> dict:
             prepared["output_version_id"],
             prepared["sql"],
         )
+    if INGESTION_BACKEND != "modal":
+        raise ValueError(f"Unsupported ingestion backend: {INGESTION_BACKEND}")
     function = modal.Function.from_name(
         MODAL_APP_NAME,
         "run_dataset_transform",

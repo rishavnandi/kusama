@@ -512,6 +512,50 @@ def test_browse_dataset_forwards_bounded_server_side_controls(monkeypatch, clien
     }
 
 
+def test_browse_dataset_falls_back_when_remote_parquet_is_unavailable(
+    monkeypatch, client, tmp_path
+):
+    local = tmp_path / "dataset.parquet"
+    local.write_bytes(b"parquet")
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "get_dataset",
+        lambda *_args: {
+            "status": "ready",
+            "dataset_columns": [{"name": "id"}],
+        },
+    )
+    monkeypatch.setattr(
+        api, "get_normalized_signed_url", lambda *_args: "https://storage.test/file"
+    )
+
+    class Download:
+        name = str(local)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(api, "download_normalized", lambda *_args: Download())
+
+    def browse(path, _columns, **_controls):
+        calls.append(str(path))
+        if str(path).startswith("https://"):
+            raise api.DatasetRemoteAccessError("httpfs unavailable")
+        return {"total_rows": 1, "offset": 0, "limit": 100, "rows": [{"id": 1}]}
+
+    monkeypatch.setattr(api, "browse_dataset", browse)
+
+    response = client.get("/datasets/20000000-0000-0000-0000-000000000001/rows")
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [{"id": 1}]
+    assert calls == ["https://storage.test/file", str(local)]
+
+
 def test_run_query_surfaces_backend_failures(monkeypatch, client):
     def unavailable(_version_id, _user_id):
         raise RuntimeError("Supabase unavailable")

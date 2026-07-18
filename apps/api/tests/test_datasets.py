@@ -1,9 +1,11 @@
 from pathlib import Path
 
+import duckdb
 import pytest
 
 from kusama.datasets import (
     DatasetQueryError,
+    DatasetRemoteAccessError,
     build_dataset_distributions,
     browse_dataset,
     profile_dataset,
@@ -46,6 +48,17 @@ def test_profiles_csv_and_writes_normalized_parquet(profiled_dataset):
     assert monthly_charges.mean == 60.75
     assert monthly_charges.outlier_percentage == 0
     assert profile.health_status == "warning"
+
+
+def test_outlier_percentage_uses_non_null_population(tmp_path):
+    source = tmp_path / "outliers.csv"
+    source.write_text(
+        "value,label\n1,a\n1,b\n1,c\n1,d\n1,e\n1,f\n1,g\n100,h\n,i\n,j\n",
+        encoding="utf-8",
+    )
+    profile = profile_dataset(source, tmp_path / "outliers.parquet")
+
+    assert profile.columns[0].outlier_percentage == 12.5
 
 
 def test_distribution_artifact_is_bounded_and_marks_partial_profiles(
@@ -148,6 +161,60 @@ def test_browse_dataset_pages_sorts_and_filters_server_side(profiled_dataset):
             "segment": "enterprise",
         }
     ]
+
+
+def test_browse_dataset_uses_source_order_as_a_stable_tie_breaker(tmp_path):
+    source = tmp_path / "duplicates.csv"
+    source.write_text(
+        "id,score,file_row_number\n"
+        "first,10,source-a\nsecond,10,source-b\nthird,20,source-c\n",
+        encoding="utf-8",
+    )
+    normalized = tmp_path / "duplicates.parquet"
+    profile_dataset(source, normalized)
+
+    sorted_page = browse_dataset(
+        normalized,
+        ["id", "score", "file_row_number"],
+        limit=2,
+        sort_by="score",
+        sort_order="asc",
+    )
+    unsorted_page = browse_dataset(
+        normalized, ["id", "score", "file_row_number"], offset=1, limit=1
+    )
+
+    assert [row["id"] for row in sorted_page.rows] == ["first", "second"]
+    assert unsorted_page.rows == [
+        {"id": "second", "score": 10, "file_row_number": "source-b"}
+    ]
+    assert all("__kusama_source_row" not in row for row in sorted_page.rows)
+
+
+def test_browse_dataset_bounds_the_complete_response(profiled_dataset, monkeypatch):
+    _, normalized = profiled_dataset
+    monkeypatch.setattr("kusama.datasets.QUERY_MAX_RESULT_BYTES", 60)
+
+    with pytest.raises(DatasetQueryError, match="payload is too large"):
+        browse_dataset(normalized, ["customer_id"], limit=1)
+
+
+def test_browse_dataset_identifies_unavailable_httpfs(monkeypatch):
+    class Connection:
+        def execute(self, sql, *_args):
+            if sql.startswith("CREATE VIEW"):
+                raise duckdb.IOException("Extension httpfs could not be downloaded")
+            return self
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr("kusama.datasets.duckdb.connect", Connection)
+
+    with pytest.raises(DatasetRemoteAccessError, match="Remote dataset access"):
+        browse_dataset(
+            "https://storage.test/file.parquet", ["customer_id"], timeout_seconds=None
+        )
 
 
 def test_browse_dataset_rejects_unknown_columns_and_unbounded_pages(

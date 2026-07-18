@@ -1,17 +1,19 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(20);
+select plan(21);
 
 insert into auth.users (id, email) values
   ('16000000-0000-0000-0000-000000000001', 'studio-owner@kusama.test'),
   ('16000000-0000-0000-0000-000000000002', 'studio-viewer@kusama.test'),
-  ('16000000-0000-0000-0000-000000000003', 'studio-outsider@kusama.test');
+  ('16000000-0000-0000-0000-000000000003', 'studio-outsider@kusama.test'),
+  ('16000000-0000-0000-0000-000000000004', 'studio-editor@kusama.test');
 insert into public.workspaces (id, name) values
   ('26000000-0000-0000-0000-000000000001', 'Studio workspace');
 insert into public.workspace_members (workspace_id, user_id, role) values
   ('26000000-0000-0000-0000-000000000001', '16000000-0000-0000-0000-000000000001', 'owner'),
-  ('26000000-0000-0000-0000-000000000001', '16000000-0000-0000-0000-000000000002', 'viewer');
+  ('26000000-0000-0000-0000-000000000001', '16000000-0000-0000-0000-000000000002', 'viewer'),
+  ('26000000-0000-0000-0000-000000000001', '16000000-0000-0000-0000-000000000004', 'editor');
 insert into public.projects (id, workspace_id, name) values
   ('36000000-0000-0000-0000-000000000001', '26000000-0000-0000-0000-000000000001', 'Studio project');
 insert into public.datasets (id, project_id, name, slug) values
@@ -123,6 +125,15 @@ select is(
   'false', 'duplicate analysis command returns the existing run'
 );
 
+select is(
+  public.submit_run(
+    '16000000-0000-0000-0000-000000000004',
+    '36000000-0000-0000-0000-000000000001', 'training.start',
+    '{"config":{"target":"churned"}}'::jsonb, repeat('a', 20)
+  ) ->> 'created',
+  'true', 'idempotency keys are scoped to each actor'
+);
+
 select ok(
   public.start_run((select (value ->> 'id')::uuid from analysis_run)),
   'queued runs transition to running'
@@ -205,15 +216,18 @@ select ok(
 );
 
 select results_eq(
-  $$select dataset_versions.status, runs.status
+  $$select dataset_versions.status, runs.status,
+      dataset_versions.ingestion_started_at is not null,
+      dataset_versions.ingestion_completed_at is not null,
+      dataset_versions.ingestion_runtime_ms is not null
     from public.runs
     join public.dataset_transform_requests
       on dataset_transform_requests.run_id = runs.id
     join public.dataset_versions
       on dataset_versions.id = dataset_transform_requests.output_version_id
     where runs.id = (select (value ->> 'id')::uuid from transform_run)$$,
-  $$values ('ready'::text, 'succeeded'::text)$$,
-  'atomic finalization leaves both resources terminal'
+  $$values ('ready'::text, 'succeeded'::text, true, true, true)$$,
+  'atomic finalization leaves both resources terminal with ingestion timing'
 );
 
 set local role authenticated;

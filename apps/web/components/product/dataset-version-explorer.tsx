@@ -502,9 +502,10 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
                     {column.unique_count.toLocaleString()}
                   </TableCell>
                   <TableCell className="font-mono text-[10px] text-muted-foreground">
-                    {column.minimum === null
-                      ? "—"
-                      : `${column.minimum}–${column.maximum} · μ ${column.mean}`}
+                    {column.minimum !== null && column.maximum !== null
+                      ? `${column.minimum}–${column.maximum}`
+                      : "—"}
+                    {column.mean !== null ? ` · μ ${column.mean}` : ""}
                   </TableCell>
                   <TableCell className="font-mono text-[11px]">
                     {column.outlier_percentage === null

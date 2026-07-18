@@ -205,13 +205,15 @@ def create_dataset_upload_intent(
     idempotency_key: str,
     dataset_id: str | None = None,
 ) -> DatasetUploadIntent:
-    project = get_active_project(user_id)
-    if project.role not in {"owner", "editor"}:
-        raise WorkspacePermissionError("Workspace write access is required")
+    project = None
+    scope = dataset_id
+    if dataset_id is None:
+        project = get_active_project(user_id)
+        if project.role not in {"owner", "editor"}:
+            raise WorkspacePermissionError("Workspace write access is required")
+        scope = project.project_id
     extension = Path(source_filename).suffix.lower()
-    scoped_key = sha256(
-        f"{user_id}:{project.project_id}:{idempotency_key}".encode()
-    ).hexdigest()
+    scoped_key = sha256(f"{user_id}:{scope}:{idempotency_key}".encode()).hexdigest()
     try:
         rpc_name = (
             "create_dataset_version_upload_intent"
@@ -219,16 +221,17 @@ def create_dataset_upload_intent(
             else "create_dataset_upload_intent"
         )
         values = {
-                    "p_user_id": user_id,
-                    "p_name": name,
-                    "p_source_filename": source_filename,
-                    "p_source_format": extension.removeprefix("."),
-                    "p_size_bytes": size_bytes,
-                    "p_upload_key": scoped_key,
+            "p_user_id": user_id,
+            "p_name": name,
+            "p_source_filename": source_filename,
+            "p_source_format": extension.removeprefix("."),
+            "p_size_bytes": size_bytes,
+            "p_upload_key": scoped_key,
         }
         if dataset_id:
             values["p_dataset_id"] = dataset_id
         else:
+            assert project is not None
             values.update(
                 p_workspace_id=project.workspace_id,
                 p_project_id=project.project_id,
