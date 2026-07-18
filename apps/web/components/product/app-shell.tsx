@@ -193,7 +193,7 @@ export function AppShell({
                 PROJECT CONTEXT UNAVAILABLE
               </span>
             )}
-            <div className="ml-auto flex items-center gap-2 lg:ml-0">
+            <div className="ml-auto flex items-center gap-2">
               <span className="hidden font-mono text-[10px] text-muted-foreground md:inline">
                 {email}
               </span>
