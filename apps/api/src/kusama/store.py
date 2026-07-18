@@ -22,6 +22,10 @@ BUCKET = "datasets"
 logger = logging.getLogger(__name__)
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
 class DatasetNotFoundError(Exception):
     pass
 
@@ -439,6 +443,12 @@ def mark_dataset_ingestion_cancelled(version_id: str, user_id: str) -> None:
         raise ValueError("Dataset ingestion has already completed")
     if dataset.get("failure_category") == "cancelled":
         return
+    completed_at = _utc_now()
+    started_at = dataset.get("ingestion_started_at")
+    runtime_ms = 0
+    if started_at:
+        started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
+        runtime_ms = max(0, int((completed_at - started).total_seconds() * 1000))
     response = (
         get_client()
         .table("dataset_versions")
@@ -448,7 +458,8 @@ def mark_dataset_ingestion_cancelled(version_id: str, user_id: str) -> None:
                 "ingestion_step": "cancelled",
                 "failure_category": "cancelled",
                 "error_message": "Dataset ingestion was cancelled.",
-                "ingestion_completed_at": datetime.now(timezone.utc).isoformat(),
+                "ingestion_completed_at": completed_at.isoformat(),
+                "ingestion_runtime_ms": runtime_ms,
             }
         )
         .eq("id", version_id)

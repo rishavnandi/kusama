@@ -2,7 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from kusama.datasets import DatasetQueryError, profile_dataset, query_dataset
+from kusama.datasets import (
+    DatasetQueryError,
+    profile_dataset,
+    query_dataset,
+    validate_dataset,
+)
 
 
 @pytest.fixture
@@ -56,6 +61,19 @@ def test_query_dataset_allows_selects_and_rejects_mutations(profiled_dataset):
 
 def test_dataset_query_error_is_not_a_value_error():
     assert not issubclass(DatasetQueryError, ValueError)
+
+
+def test_validation_scans_rows_beyond_schema_sample(tmp_path):
+    source = tmp_path / "malformed.csv"
+    source.write_text(
+        "id,name\n"
+        + "".join(f"{index},valid\n" for index in range(21_000))
+        + "21001,unexpected,extra-column\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(Exception, match="CSV Error"):
+        validate_dataset(source)
 
 
 def test_query_dataset_limits_result_payload(profiled_dataset):

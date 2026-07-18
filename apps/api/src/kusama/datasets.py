@@ -74,7 +74,10 @@ def _json_value(value: Any) -> Any:
 def _create_dataset_view(connection: duckdb.DuckDBPyConnection, path: Path) -> None:
     source = _sql_string(path)
     if path.suffix.lower() == ".csv":
-        relation = f"read_csv({source}, auto_detect = true, sample_size = 20480)"
+        relation = (
+            f"read_csv({source}, auto_detect = true, sample_size = 20480, "
+            "strict_mode = true, null_padding = false, ignore_errors = false)"
+        )
     elif path.suffix.lower() == ".parquet":
         relation = f"read_parquet({source})"
     else:
@@ -93,7 +96,7 @@ def validate_dataset(source: Path) -> None:
             raise ValueError("Dataset has no columns")
         if len(columns) > MAX_DATASET_COLUMNS:
             raise ValueError("Dataset has too many columns")
-        connection.execute("SELECT * FROM dataset LIMIT 1").fetchall()
+        connection.execute("SELECT count(*) FROM dataset").fetchone()
     finally:
         connection.close()
 

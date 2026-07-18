@@ -107,6 +107,49 @@ async def test_process_dataset_runs_distinct_retryable_stages(monkeypatch):
     ]
 
 
+@pytest.mark.anyio
+async def test_finalization_replay_reaches_idempotent_rpc_when_already_ready(
+    monkeypatch,
+):
+    async def run_remote(stage, _version_id):
+        return {
+            "validate": {"source_checksum": "a" * 64},
+            "normalize": {},
+            "profile": {
+                "row_count": 0,
+                "column_count": 0,
+                "size_bytes": 0,
+                "completeness": 100.0,
+                "duplicate_percentage": 0.0,
+                "columns": [],
+            },
+            "sample": {"preview": []},
+        }[stage]
+
+    finalized = []
+
+    def record(_version_id, step, _percentage, **_details):
+        if step == "finalizing":
+            raise ValueError("Dataset ingestion is not active")
+
+    monkeypatch.setattr(workflows, "run_remote_ingestion_stage", run_remote)
+    monkeypatch.setattr(workflows, "record_dataset_ingestion_step", record)
+    monkeypatch.setattr(
+        workflows,
+        "finalize_dataset_ingestion",
+        lambda *args: finalized.append(args),
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(data={"version_id": "version-1"}),
+        step=RecordingStep(),
+        run_id="run-1",
+    )
+
+    await workflows.process_dataset._handler(ctx)
+
+    assert len(finalized) == 1
+
+
 def test_process_dataset_has_tenant_concurrency_cancellation_and_timeout():
     config = workflows.process_dataset.get_config("http://localhost/api/inngest").main
 

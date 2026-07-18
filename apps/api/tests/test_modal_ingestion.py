@@ -1,5 +1,7 @@
 from hashlib import sha256
 
+import pytest
+
 from kusama import modal_ingestion
 
 
@@ -39,6 +41,7 @@ def test_normalization_stage_uploads_parquet(monkeypatch):
             "source_path": "source.csv",
             "normalized_path": "normalized.parquet",
             "size_bytes": len(payload),
+            "source_checksum": sha256(payload).hexdigest(),
         },
     )
     monkeypatch.setattr(
@@ -56,3 +59,32 @@ def test_normalization_stage_uploads_parquet(monkeypatch):
 
     assert uploads[0][0] == "normalized.parquet"
     assert uploads[0][1].startswith(b"PAR1")
+
+
+def test_normalization_rejects_source_changed_after_validation(monkeypatch):
+    payload = b"id,name\n1,Ada\n"
+    monkeypatch.setattr(
+        modal_ingestion,
+        "_dataset_version",
+        lambda _version_id: {
+            "status": "processing",
+            "source_format": "csv",
+            "source_path": "source.csv",
+            "normalized_path": "normalized.parquet",
+            "size_bytes": len(payload),
+            "source_checksum": "a" * 64,
+        },
+    )
+    monkeypatch.setattr(
+        modal_ingestion,
+        "download_storage_object",
+        lambda _path, destination: destination.write_bytes(payload),
+    )
+
+    with pytest.raises(ValueError, match="changed after validation"):
+        modal_ingestion.execute_ingestion_stage("normalize", "version-id")
+
+
+def test_stage_results_are_bounded_before_returning_to_inngest():
+    with pytest.raises(ValueError, match="metadata limit"):
+        modal_ingestion._bounded_stage_result({"preview": ["x" * 1_100_000]})

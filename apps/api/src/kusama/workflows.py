@@ -124,7 +124,13 @@ async def process_dataset(ctx: inngest.Context) -> dict[str, str]:
     )
 
     def finalize() -> None:
-        record_dataset_ingestion_step(version_id, "finalizing", 95)
+        try:
+            record_dataset_ingestion_step(version_id, "finalizing", 95)
+        except ValueError:
+            # The transactional RPC below is the idempotency boundary. If its
+            # prior response was lost, the row is already ready and this
+            # progress write legitimately no longer applies.
+            pass
         finalize_dataset_ingestion(version_id, profile, sample["preview"])
 
     await ctx.step.run("finalize-dataset", finalize)

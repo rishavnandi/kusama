@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +18,7 @@ from kusama.store import BUCKET, download_storage_object, get_client
 
 APP_NAME = "kusama-ingestion"
 MAX_SOURCE_BYTES = 50 * 1024 * 1024
+MAX_STAGE_RESULT_BYTES = 1024 * 1024
 
 image = (
     modal.Image.debian_slim(python_version="3.14")
@@ -36,7 +38,8 @@ def _dataset_version(version_id: str) -> dict:
             get_client()
             .table("dataset_versions")
             .select(
-                "id,status,source_format,source_path,normalized_path,size_bytes"
+                "id,status,source_format,source_path,normalized_path,size_bytes,"
+                "source_checksum"
             )
             .eq("id", version_id)
             .single()
@@ -59,6 +62,17 @@ def _upload_normalized(path: str, source: Path) -> None:
             },
         )
     )
+
+
+def _checksum(path: Path) -> str:
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+def _bounded_stage_result(result: dict) -> dict:
+    if len(json.dumps(result, separators=(",", ":")).encode()) > MAX_STAGE_RESULT_BYTES:
+        raise ValueError("Dataset metadata exceeds the ingestion metadata limit")
+    return result
 
 
 def execute_ingestion_stage(stage: str, version_id: str) -> dict:
@@ -84,19 +98,30 @@ def execute_ingestion_stage(stage: str, version_id: str) -> dict:
             if source.stat().st_size > MAX_SOURCE_BYTES:
                 raise ValueError("Dataset exceeds the ingestion size limit")
             validate_dataset(source)
-            with source.open("rb") as stream:
-                checksum = file_digest(stream, "sha256").hexdigest()
-            return {"source_checksum": checksum}
+            return {"source_checksum": _checksum(source)}
 
         if stage == "normalize":
+            if not dataset.get("source_checksum"):
+                raise ValueError("Dataset validation checksum is missing")
+            if _checksum(source) != dataset["source_checksum"]:
+                raise ValueError("Dataset source changed after validation")
             normalize_dataset(source, normalized)
             _upload_normalized(dataset["normalized_path"], normalized)
             return {}
 
         if stage == "profile":
-            return profile_normalized_dataset(normalized).model_dump(mode="json")
+            return _bounded_stage_result(
+                profile_normalized_dataset(normalized).model_dump(mode="json")
+            )
 
-        return {"preview": sample_dataset(normalized)}
+        preview = sample_dataset(normalized)
+        while preview:
+            result = {"preview": preview}
+            try:
+                return _bounded_stage_result(result)
+            except ValueError:
+                preview.pop()
+        return {"preview": []}
 
 
 @app.function(

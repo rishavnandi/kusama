@@ -43,17 +43,6 @@ as $$
 declare
   current_status text;
 begin
-  if jsonb_typeof(p_profile) is distinct from 'object'
-    or jsonb_typeof(p_profile -> 'columns') is distinct from 'array'
-    or jsonb_typeof(p_preview) is distinct from 'array'
-    or jsonb_array_length(p_preview) > 50
-    or (p_profile ->> 'column_count')::integer
-      <> jsonb_array_length(p_profile -> 'columns')
-    or (p_profile ->> 'row_count')::bigint < 0
-    or (p_profile ->> 'size_bytes')::bigint < 0 then
-    raise exception 'Invalid dataset ingestion result' using errcode = '22023';
-  end if;
-
   select dataset_versions.status into current_status
   from public.dataset_versions
   where dataset_versions.id = p_version_id
@@ -64,6 +53,17 @@ begin
   end if;
   if current_status is distinct from 'processing' then
     return false;
+  end if;
+
+  if jsonb_typeof(p_profile) is distinct from 'object'
+    or jsonb_typeof(p_profile -> 'columns') is distinct from 'array'
+    or jsonb_typeof(p_preview) is distinct from 'array'
+    or jsonb_array_length(p_preview) > 50
+    or (p_profile ->> 'column_count')::integer
+      <> jsonb_array_length(p_profile -> 'columns')
+    or (p_profile ->> 'row_count')::bigint < 0
+    or (p_profile ->> 'size_bytes')::bigint < 0 then
+    raise exception 'Invalid dataset ingestion result' using errcode = '22023';
   end if;
 
   delete from public.dataset_columns
@@ -161,3 +161,29 @@ revoke all on function public.fail_dataset_ingestion(uuid, text)
   from public, anon, authenticated;
 grant execute on function public.fail_dataset_ingestion(uuid, text)
   to service_role;
+
+drop policy if exists "Editors can update dataset files" on storage.objects;
+create policy "Editors can update pending dataset files"
+on storage.objects for update to authenticated
+using (
+  bucket_id = 'datasets'
+  and (select private.storage_workspace_role(name)) in ('owner', 'editor')
+  and exists (
+    select 1
+    from public.dataset_versions
+    where dataset_versions.source_path = storage.objects.name
+      and dataset_versions.upload_status = 'pending'
+      and dataset_versions.ingestion_claimed_at is null
+  )
+)
+with check (
+  bucket_id = 'datasets'
+  and (select private.storage_workspace_role(name)) in ('owner', 'editor')
+  and exists (
+    select 1
+    from public.dataset_versions
+    where dataset_versions.source_path = storage.objects.name
+      and dataset_versions.upload_status = 'pending'
+      and dataset_versions.ingestion_claimed_at is null
+  )
+);

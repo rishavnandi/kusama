@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -813,8 +814,16 @@ def test_cancels_active_ingestion_after_authorization(monkeypatch):
         "get_dataset",
         lambda version_id, user_id, **options: (
             access.append((version_id, user_id, options))
-            or upload_dataset(failure_category=None)
+            or upload_dataset(
+                failure_category=None,
+                ingestion_started_at="2026-07-18T10:00:00+00:00",
+            )
         ),
+    )
+    monkeypatch.setattr(
+        store,
+        "_utc_now",
+        lambda: datetime.fromisoformat("2026-07-18T10:00:02+00:00"),
     )
 
     store.mark_dataset_ingestion_cancelled("version-id", "user-id")
@@ -822,6 +831,7 @@ def test_cancels_active_ingestion_after_authorization(monkeypatch):
     assert access == [("version-id", "user-id", {"write": True})]
     assert client.updates[0][0]["failure_category"] == "cancelled"
     assert client.updates[0][0]["ingestion_step"] == "cancelled"
+    assert client.updates[0][0]["ingestion_runtime_ms"] == 2000
 
 
 def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
