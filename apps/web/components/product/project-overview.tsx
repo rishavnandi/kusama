@@ -13,6 +13,7 @@ import {
 import { useProjectCatalog } from "@/components/product/project-catalog-context"
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
+import { createClient } from "@/lib/supabase/client"
 
 function formatTimestamp(value: string) {
   return new Intl.DateTimeFormat(undefined, {
@@ -27,14 +28,43 @@ export function ProjectOverview() {
   const hasProcessingDatasets =
     catalog?.datasets.some((dataset) => dataset.status === "processing") ??
     false
+  const projectId = catalog?.active.project_id
 
   useEffect(() => {
-    if (!hasProcessingDatasets) return
+    if (!hasProcessingDatasets || !projectId) return
 
-    router.refresh()
-    const timer = window.setInterval(() => router.refresh(), 1500)
-    return () => window.clearInterval(timer)
-  }, [hasProcessingDatasets, router])
+    const supabase = createClient()
+    const topic = `project:${projectId}:dataset-status`
+    let channel: ReturnType<typeof supabase.channel> | undefined
+    let cancelled = false
+
+    const connect = async () => {
+      await supabase.realtime.setAuth()
+      if (cancelled) return
+
+      channel = supabase
+        .channel(topic, { config: { private: true } })
+        .on("broadcast", { event: "dataset_status_changed" }, () => {
+          router.refresh()
+        })
+        .subscribe((status) => {
+          if (status === "SUBSCRIBED") router.refresh()
+        })
+    }
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") router.refresh()
+    }
+
+    void connect().catch(() => undefined)
+    document.addEventListener("visibilitychange", refreshWhenVisible)
+
+    return () => {
+      cancelled = true
+      document.removeEventListener("visibilitychange", refreshWhenVisible)
+      if (channel) void supabase.removeChannel(channel)
+    }
+  }, [hasProcessingDatasets, projectId, router])
 
   if (!catalog) {
     return (
