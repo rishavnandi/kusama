@@ -3,14 +3,27 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from datetime import timedelta
 
 import inngest
+import modal
 
 from kusama.resilience import with_transient_retries
-from kusama.store import mark_dataset_failed, process_dataset_version
+from kusama.store import (
+    finalize_dataset_ingestion,
+    get_dataset,
+    mark_dataset_ingestion_failed,
+    record_dataset_ingestion_step,
+)
 
 DATASET_UPLOADED_EVENT = "kusama/dataset.uploaded"
+DATASET_CANCELLED_EVENT = "kusama/dataset.cancelled"
 PROCESS_RETRIES = 3
+PROCESS_TIMEOUT = timedelta(minutes=20)
+WORKSPACE_CONCURRENCY = int(os.environ.get("KUSAMA_INGESTION_CONCURRENCY", "2"))
+MODAL_APP_NAME = os.environ.get("KUSAMA_MODAL_APP_NAME", "kusama-ingestion")
+MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
+INGESTION_BACKEND = os.environ.get("KUSAMA_INGESTION_BACKEND", "modal")
 DATASET_FAILURE_MESSAGE = "Dataset ingestion failed."
 logger = logging.getLogger("uvicorn.error")
 
@@ -34,7 +47,7 @@ async def _finalize_dataset_failure(ctx: inngest.Context) -> dict[str, str]:
         error.get("message", "Unknown ingestion error"),
     )
     await asyncio.to_thread(
-        mark_dataset_failed,
+        mark_dataset_ingestion_failed,
         version_id,
         DATASET_FAILURE_MESSAGE,
     )
@@ -46,20 +59,75 @@ async def _finalize_dataset_failure(ctx: inngest.Context) -> dict[str, str]:
     name="Process dataset version",
     trigger=inngest.TriggerEvent(event=DATASET_UPLOADED_EVENT),
     idempotency="event.data.version_id",
+    concurrency=[
+        inngest.Concurrency(
+            limit=WORKSPACE_CONCURRENCY,
+            key="event.data.workspace_id",
+        )
+    ],
+    cancel=[
+        inngest.Cancel(
+            event=DATASET_CANCELLED_EVENT,
+            if_exp="event.data.version_id == async.data.version_id",
+        )
+    ],
+    timeouts=inngest.Timeouts(finish=PROCESS_TIMEOUT),
     retries=PROCESS_RETRIES,
 )
 async def process_dataset(ctx: inngest.Context) -> dict[str, str]:
     version_id = str(ctx.event.data["version_id"])
-    user_id = str(ctx.event.data["user_id"])
+    run_id = str(ctx.run_id)
 
-    async def process() -> str:
-        return await asyncio.to_thread(
-            process_dataset_version,
+    async def remote_stage(
+        stage: str,
+        step: str,
+        started: int,
+        completed: int,
+    ) -> dict:
+        await asyncio.to_thread(
+            record_dataset_ingestion_step,
             version_id,
-            user_id,
+            step,
+            started,
+            run_id=run_id if stage == "validate" else None,
         )
+        result = await run_remote_ingestion_stage(stage, version_id)
+        details = (
+            {"source_checksum": str(result["source_checksum"])}
+            if stage == "validate"
+            else {}
+        )
+        await asyncio.to_thread(
+            record_dataset_ingestion_step,
+            version_id,
+            step,
+            completed,
+            **details,
+        )
+        return result
 
-    await ctx.step.run("normalize-and-profile", process)
+    await ctx.step.run(
+        "validate-source",
+        lambda: remote_stage("validate", "validating", 10, 20),
+    )
+    await ctx.step.run(
+        "normalize-source",
+        lambda: remote_stage("normalize", "normalizing", 25, 45),
+    )
+    profile = await ctx.step.run(
+        "profile-dataset",
+        lambda: remote_stage("profile", "profiling", 50, 75),
+    )
+    sample = await ctx.step.run(
+        "sample-dataset",
+        lambda: remote_stage("sample", "sampling", 80, 90),
+    )
+
+    def finalize() -> None:
+        record_dataset_ingestion_step(version_id, "finalizing", 95)
+        finalize_dataset_ingestion(version_id, profile, sample["preview"])
+
+    await ctx.step.run("finalize-dataset", finalize)
     return {"version_id": version_id, "status": "ready"}
 
 
@@ -77,13 +145,45 @@ finalize_dataset_failure = inngest_client.create_function(
 
 @with_transient_retries
 async def enqueue_dataset(version_id: str, user_id: str) -> None:
+    dataset = await asyncio.to_thread(get_dataset, version_id, user_id)
+    workspace_id = str(dataset["source_path"]).split("/", 1)[0]
     await inngest_client.send(
         inngest.Event(
             id=version_id,
             name=DATASET_UPLOADED_EVENT,
+            data={
+                "version_id": version_id,
+                "user_id": user_id,
+                "workspace_id": workspace_id,
+            },
+        )
+    )
+
+
+@with_transient_retries
+async def enqueue_dataset_cancellation(version_id: str, user_id: str) -> None:
+    await inngest_client.send(
+        inngest.Event(
+            id=f"{version_id}:cancel",
+            name=DATASET_CANCELLED_EVENT,
             data={"version_id": version_id, "user_id": user_id},
         )
     )
+
+
+async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
+    if INGESTION_BACKEND == "local":
+        from kusama.modal_ingestion import execute_ingestion_stage
+
+        return await asyncio.to_thread(execute_ingestion_stage, stage, version_id)
+    if INGESTION_BACKEND != "modal":
+        raise ValueError("KUSAMA_INGESTION_BACKEND must be 'modal' or 'local'")
+    function = modal.Function.from_name(
+        MODAL_APP_NAME,
+        "run_ingestion_stage",
+        environment_name=MODAL_ENVIRONMENT,
+    )
+    return await function.remote.aio(stage, version_id)
 
 
 functions = [process_dataset, finalize_dataset_failure]

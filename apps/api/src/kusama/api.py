@@ -34,9 +34,15 @@ from kusama.store import (
     finalize_dataset_upload,
     mark_dataset_dispatched,
     mark_dataset_failed,
+    mark_dataset_ingestion_cancelled,
     rename_project,
 )
-from kusama.workflows import enqueue_dataset, functions, inngest_client
+from kusama.workflows import (
+    enqueue_dataset,
+    enqueue_dataset_cancellation,
+    functions,
+    inngest_client,
+)
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 DATASET_REQUEST_ERROR = "Dataset could not be created."
@@ -277,11 +283,18 @@ async def cancel_dataset_upload_route(
     try:
         cancelled = await run_in_threadpool(cancel_dataset_upload, version_id, user_id)
         if not cancelled:
-            raise HTTPException(409, "Dataset upload is already being processed")
+            await run_in_threadpool(
+                mark_dataset_ingestion_cancelled,
+                version_id,
+                user_id,
+            )
+            await enqueue_dataset_cancellation(version_id, user_id)
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
     except WorkspacePermissionError as error:
         raise HTTPException(403, "Workspace write access is required") from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 

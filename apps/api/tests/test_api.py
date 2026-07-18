@@ -156,13 +156,31 @@ def test_complete_upload_does_not_mark_unauthorized_version_failed(monkeypatch, 
     assert response.status_code == 404
 
 
-def test_cancel_upload_reports_when_completion_already_won(monkeypatch, client):
+def test_cancel_upload_cancels_dispatched_ingestion(monkeypatch, client):
+    calls = []
     monkeypatch.setattr(api, "cancel_dataset_upload", lambda *_args: False)
+
+    async def enqueue_cancel(version_id, user_id):
+        calls.append(("enqueue", version_id, user_id))
+
+    monkeypatch.setattr(api, "enqueue_dataset_cancellation", enqueue_cancel)
+    monkeypatch.setattr(
+        api,
+        "mark_dataset_ingestion_cancelled",
+        lambda version_id, user_id: calls.append(("mark", version_id, user_id)),
+    )
 
     response = client.delete("/datasets/20000000-0000-0000-0000-000000000001/upload")
 
-    assert response.status_code == 409
-    assert response.json() == {"detail": "Dataset upload is already being processed"}
+    assert response.status_code == 204
+    assert calls == [
+        ("mark", "20000000-0000-0000-0000-000000000001", USER_ID),
+        (
+            "enqueue",
+            "20000000-0000-0000-0000-000000000001",
+            USER_ID,
+        ),
+    ]
 
 
 def test_upload_requires_workspace_write_access(monkeypatch, client):

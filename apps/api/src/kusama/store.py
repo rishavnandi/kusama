@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from uuid import UUID
 
@@ -16,7 +16,6 @@ from postgrest.exceptions import APIError
 from supabase import Client, create_client
 from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixed
 
-from kusama.datasets import profile_dataset
 from kusama.resilience import retry_transient, with_transient_retries
 
 BUCKET = "datasets"
@@ -368,73 +367,99 @@ def mark_dataset_failed(version_id: str, message: str) -> None:
     ).eq("id", version_id).execute()
 
 
-def process_dataset_version(version_id: str, user_id: str) -> str:
+@with_transient_retries
+def record_dataset_ingestion_step(
+    version_id: str,
+    step: str,
+    percentage: int,
+    *,
+    run_id: str | None = None,
+    source_checksum: str | None = None,
+) -> None:
+    values: dict[str, object] = {
+        "ingestion_step": step,
+        "ingestion_progress": percentage,
+    }
+    if run_id is not None:
+        values["ingestion_run_id"] = run_id
+        get_client().table("dataset_versions").update(
+            {"ingestion_started_at": datetime.now(timezone.utc).isoformat()}
+        ).eq("id", version_id).eq("status", "processing").is_(
+            "ingestion_started_at", "null"
+        ).execute()
+    if source_checksum is not None:
+        values["source_checksum"] = source_checksum
+    response = (
+        get_client()
+        .table("dataset_versions")
+        .update(values)
+        .eq("id", version_id)
+        .eq("status", "processing")
+        .select("id")
+        .execute()
+    )
+    if not response or not response.data:
+        raise ValueError("Dataset ingestion is not active")
+
+
+@with_transient_retries
+def finalize_dataset_ingestion(
+    version_id: str,
+    profile: dict,
+    preview: list[dict],
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "finalize_dataset_ingestion",
+            {
+                "p_version_id": version_id,
+                "p_profile": profile,
+                "p_preview": preview,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Dataset ingestion is not active")
+
+
+@with_transient_retries
+def mark_dataset_ingestion_failed(version_id: str, message: str) -> None:
+    get_client().rpc(
+        "fail_dataset_ingestion",
+        {"p_version_id": version_id, "p_error_message": message},
+    ).execute()
+
+
+@with_transient_retries
+def mark_dataset_ingestion_cancelled(version_id: str, user_id: str) -> None:
     dataset = get_dataset(version_id, user_id, write=True)
     if dataset["status"] == "ready":
-        return version_id
-
-    extension = f".{dataset['source_format']}"
-    with TemporaryDirectory() as directory:
-        source = Path(directory) / f"source{extension}"
-        normalized = Path(directory) / "normalized.parquet"
-        _download_storage_object(dataset["source_path"], source)
-        profile = profile_dataset(source, normalized)
-
-        client = get_client()
-        retry_transient(
-            lambda: client.storage.from_(BUCKET).upload(
-                dataset["normalized_path"],
-                normalized,
-                {
-                    "content-type": "application/vnd.apache.parquet",
-                    "upsert": "true",
-                },
-            )
+        raise ValueError("Dataset ingestion has already completed")
+    if dataset.get("failure_category") == "cancelled":
+        return
+    response = (
+        get_client()
+        .table("dataset_versions")
+        .update(
+            {
+                "status": "failed",
+                "ingestion_step": "cancelled",
+                "failure_category": "cancelled",
+                "error_message": "Dataset ingestion was cancelled.",
+                "ingestion_completed_at": datetime.now(timezone.utc).isoformat(),
+            }
         )
-        retry_transient(
-            lambda: (
-                client.table("dataset_columns")
-                .delete()
-                .eq("dataset_version_id", version_id)
-                .execute()
-            )
-        )
-        if profile.columns:
-            client.table("dataset_columns").insert(
-                [
-                    {
-                        "dataset_version_id": version_id,
-                        "position": position,
-                        "name": column.name,
-                        "data_type": column.type,
-                        "null_percentage": column.null_percentage,
-                        "unique_count": column.unique_count,
-                        "sample": column.sample,
-                    }
-                    for position, column in enumerate(profile.columns)
-                ]
-            ).execute()
-        retry_transient(
-            lambda: (
-                client.table("dataset_versions")
-                .update(
-                    {
-                        "status": "ready",
-                        "error_message": None,
-                        "updated_at": datetime.now(timezone.utc).isoformat(),
-                        "row_count": profile.row_count,
-                        "column_count": profile.column_count,
-                        "size_bytes": profile.size_bytes,
-                        "completeness": profile.completeness,
-                        "duplicate_percentage": profile.duplicate_percentage,
-                        "preview": profile.preview,
-                    }
-                )
-                .eq("id", version_id)
-                .execute()
-            )
-        )
-    return version_id
+        .eq("id", version_id)
+        .eq("status", "processing")
+        .select("id")
+        .execute()
+    )
+    if not response or not response.data:
+        current = get_dataset(version_id, user_id, write=True)
+        if current.get("failure_category") != "cancelled":
+            raise ValueError("Dataset ingestion has already completed")
 
 
 def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
@@ -643,7 +668,7 @@ def update_agent_history(
 
 
 @with_transient_retries
-def _download_storage_object(path: str, destination: Path) -> None:
+def download_storage_object(path: str, destination: Path) -> None:
     signed_url = (
         get_client().storage.from_(BUCKET).create_signed_url(path, 60)["signedURL"]
     )
@@ -659,7 +684,7 @@ def download_normalized(version_id: str, user_id: str) -> NamedTemporaryFile:
         raise ValueError("Dataset ingestion is not complete")
     temporary = NamedTemporaryFile(suffix=".parquet")
     try:
-        _download_storage_object(dataset["normalized_path"], Path(temporary.name))
+        download_storage_object(dataset["normalized_path"], Path(temporary.name))
         temporary.flush()
         return temporary
     except Exception:

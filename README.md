@@ -22,6 +22,7 @@ SUPABASE_URL="$API_URL" \
 SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
 SUPABASE_ANON_KEY="$ANON_KEY" \
 INNGEST_DEV=1 \
+KUSAMA_INGESTION_BACKEND=local \
 OPENAI_API_KEY="$OPENAI_API_KEY" \
 uv run --package kusama-api uvicorn kusama.api:app --reload
 ```
@@ -47,6 +48,17 @@ configured with email confirmation disabled.
 Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
 `KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
+
+Production ingestion uses the deployed Modal function. Create a Modal secret
+named `kusama-supabase` containing the hosted `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY`, then deploy from `apps/api`:
+
+```bash
+uv run modal deploy -m kusama.modal_ingestion
+```
+
+`KUSAMA_INGESTION_BACKEND=local` is the development fallback for local
+Supabase, which cannot be reached from Modal's cloud workers.
 
 ## Checks
 

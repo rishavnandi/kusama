@@ -32,6 +32,15 @@ class DatasetProfile(BaseModel):
     preview: list[dict[str, Any]]
 
 
+class DatasetStatistics(BaseModel):
+    row_count: int
+    column_count: int
+    size_bytes: int
+    completeness: float
+    duplicate_percentage: float
+    columns: list[DatasetColumn]
+
+
 class QueryResult(BaseModel):
     columns: list[str]
     rows: list[list[Any]]
@@ -39,6 +48,9 @@ class QueryResult(BaseModel):
 
 class DatasetQueryError(Exception):
     pass
+
+
+MAX_DATASET_COLUMNS = 1_000
 
 
 def _sql_string(value: Path) -> str:
@@ -70,14 +82,41 @@ def _create_dataset_view(connection: duckdb.DuckDBPyConnection, path: Path) -> N
     connection.execute(f"CREATE VIEW dataset AS SELECT * FROM {relation}")
 
 
-def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
+def validate_dataset(source: Path) -> None:
+    if source.stat().st_size == 0:
+        raise ValueError("Dataset file is empty")
+    connection = duckdb.connect()
+    try:
+        _create_dataset_view(connection, source)
+        columns = connection.execute("DESCRIBE dataset").fetchall()
+        if not columns:
+            raise ValueError("Dataset has no columns")
+        if len(columns) > MAX_DATASET_COLUMNS:
+            raise ValueError("Dataset has too many columns")
+        connection.execute("SELECT * FROM dataset LIMIT 1").fetchall()
+    finally:
+        connection.close()
+
+
+def normalize_dataset(source: Path, normalized: Path) -> None:
     normalized.parent.mkdir(parents=True, exist_ok=True)
     connection = duckdb.connect()
     try:
         _create_dataset_view(connection, source)
+        connection.execute(
+            f"COPY dataset TO {_sql_string(normalized)} "
+            "(FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+    finally:
+        connection.close()
+
+
+def profile_normalized_dataset(normalized: Path) -> DatasetStatistics:
+    connection = duckdb.connect()
+    try:
+        _create_dataset_view(connection, normalized)
         row_count = connection.execute("SELECT count(*) FROM dataset").fetchone()[0]
         described = connection.execute("DESCRIBE dataset").fetchall()
-        column_names = [row[0] for row in described]
         columns: list[DatasetColumn] = []
 
         for name, data_type, *_ in described:
@@ -100,22 +139,13 @@ def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
                 )
             )
 
-        preview_rows = connection.execute("SELECT * FROM dataset LIMIT 50").fetchall()
-        preview = [
-            dict(zip(column_names, map(_json_value, row), strict=True))
-            for row in preview_rows
-        ]
         distinct_count = connection.execute(
             "SELECT count(*) FROM (SELECT DISTINCT * FROM dataset)"
         ).fetchone()[0]
         total_cells = row_count * len(columns)
         null_cells = sum(column.null_percentage / 100 * row_count for column in columns)
 
-        connection.execute(
-            f"COPY dataset TO {_sql_string(normalized)} "
-            "(FORMAT PARQUET, COMPRESSION ZSTD)"
-        )
-        return DatasetProfile(
+        return DatasetStatistics(
             row_count=row_count,
             column_count=len(columns),
             size_bytes=normalized.stat().st_size,
@@ -130,10 +160,36 @@ def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
                 2,
             ),
             columns=columns,
-            preview=preview,
         )
     finally:
         connection.close()
+
+
+def sample_dataset(normalized: Path, limit: int = 50) -> list[dict[str, Any]]:
+    if limit <= 0 or limit > 50:
+        raise ValueError("Dataset samples are limited to 50 rows")
+    connection = duckdb.connect()
+    try:
+        _create_dataset_view(connection, normalized)
+        column_names = [
+            row[0] for row in connection.execute("DESCRIBE dataset").fetchall()
+        ]
+        rows = connection.execute(f"SELECT * FROM dataset LIMIT {limit}").fetchall()
+        return [
+            dict(zip(column_names, map(_json_value, row), strict=True))
+            for row in rows
+        ]
+    finally:
+        connection.close()
+
+
+def profile_dataset(source: Path, normalized: Path) -> DatasetProfile:
+    normalize_dataset(source, normalized)
+    statistics = profile_normalized_dataset(normalized)
+    return DatasetProfile(
+        **statistics.model_dump(),
+        preview=sample_dataset(normalized),
+    )
 
 
 QUERY_TIMEOUT_SECONDS = float(os.environ.get("KUSAMA_QUERY_TIMEOUT_SECONDS", "30"))
