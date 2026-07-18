@@ -119,7 +119,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
               })
             )
           }}
-          className="h-8 max-w-56 border bg-background px-2 font-mono text-[10px] outline-none focus:border-primary"
+          className="h-8 w-28 border bg-background px-2 font-mono text-[10px] outline-none focus:border-primary sm:w-auto sm:max-w-56"
         >
           {catalog.workspaces.map((workspace) => (
             <optgroup key={workspace.id} label={workspace.name}>

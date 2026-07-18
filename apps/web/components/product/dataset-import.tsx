@@ -142,6 +142,7 @@ export function DatasetImport() {
         if (intent.status === "ready") {
           localStorage.removeItem(storageKey)
           router.push(`/datasets/${intent.version_id}`)
+          router.refresh()
           return
         }
         localStorage.removeItem(storageKey)
@@ -194,6 +195,7 @@ export function DatasetImport() {
       if (cancelledRef.current || attempt !== attemptRef.current) return
       localStorage.removeItem(storageKey)
       router.push(`/datasets/${intent.version_id}`)
+      router.refresh()
     } catch (reason) {
       if (cancelledRef.current || attempt !== attemptRef.current) {
         if (attemptRef.current === attempt + 1) setSubmitting(false)

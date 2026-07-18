@@ -34,6 +34,13 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
     timeout: 30_000,
   })
 
+  await page.getByRole("link", { name: "Kusama home" }).click()
+  await expect(page).toHaveURL(/\/overview$/)
+  await expect(
+    page.locator("#datasets").getByText("QA customers", { exact: true })
+  ).toBeVisible()
+  await page.goto(datasetUrl)
+
   await page.reload()
   await expect(
     page.getByRole("heading", { name: "QA customers" })
