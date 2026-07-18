@@ -263,7 +263,7 @@ export function AppShell({
           </div>
         </aside>
 
-        <aside className="fixed top-[52px] bottom-0 left-14 z-20 hidden w-[186px] overflow-y-auto border-r bg-background px-3 py-4 xl:block">
+        <aside className="fixed top-[52px] bottom-0 left-14 z-20 hidden w-[184px] overflow-y-auto border-r bg-background px-3 py-4 xl:block">
           <div className="mb-5 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
             RESOURCES
             <Link href="/datasets/new" aria-label="Import dataset">
