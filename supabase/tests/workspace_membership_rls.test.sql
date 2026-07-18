@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(38);
+select plan(39);
 
 select results_eq(
   $$select workspace_id from public.projects
@@ -154,6 +154,19 @@ insert into public.agent_threads (id, dataset_version_id, owner_id) values
   ('60000000-0000-0000-0000-000000000002', '50000000-0000-0000-0000-000000000002', '10000000-0000-0000-0000-000000000004'),
   ('60000000-0000-0000-0000-000000000003', '50000000-0000-0000-0000-000000000003', '10000000-0000-0000-0000-000000000001');
 
+insert into public.dataset_versions (
+  id, dataset_id, version_number, status, source_filename, source_format,
+  source_path, normalized_path, row_count, column_count, size_bytes,
+  completeness, duplicate_percentage, upload_status
+) values (
+  '50000000-0000-0000-0000-000000000004',
+  '40000000-0000-0000-0000-000000000001',
+  3, 'processing', 'new.csv', 'csv',
+  '20000000-0000-0000-0000-000000000001/editor/new.csv',
+  '20000000-0000-0000-0000-000000000001/editor/new.parquet',
+  0, 0, 10, 0, 0, 'pending'
+);
+
 insert into public.dataset_columns (
   dataset_version_id,
   position,
@@ -200,7 +213,7 @@ select results_eq(
 
 select results_eq(
   $$select count(*) from public.dataset_versions$$,
-  array[2::bigint],
+  array[3::bigint],
   'viewer sees only dataset versions in their workspace'
 );
 
@@ -322,7 +335,15 @@ select throws_ok(
 select lives_ok(
   $$insert into storage.objects (bucket_id, name)
     values ('datasets', '20000000-0000-0000-0000-000000000001/editor/new.csv')$$,
-  'editor can create dataset objects in their workspace'
+  'editor can create a pending dataset source object'
+);
+
+select throws_ok(
+  $$insert into storage.objects (bucket_id, name)
+    values ('datasets', '20000000-0000-0000-0000-000000000001/editor/arbitrary.csv')$$,
+  '42501',
+  'new row violates row-level security policy for table "objects"',
+  'editor cannot create objects outside a pending upload intent'
 );
 
 select lives_ok(

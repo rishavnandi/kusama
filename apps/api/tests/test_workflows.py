@@ -168,7 +168,7 @@ async def test_process_failure_marks_dataset_failed(monkeypatch):
     monkeypatch.setattr(
         workflows,
         "mark_dataset_ingestion_failed",
-        lambda version_id, message: failed.append((version_id, message)),
+        lambda version_id, message, code: failed.append((version_id, message, code)),
     )
     ctx = SimpleNamespace(
         event=SimpleNamespace(
@@ -181,7 +181,37 @@ async def test_process_failure_marks_dataset_failed(monkeypatch):
 
     await workflows._finalize_dataset_failure(ctx)
 
-    assert failed == [("version-1", workflows.DATASET_FAILURE_MESSAGE)]
+    assert failed == [
+        ("version-1", workflows.DATASET_FAILURE_MESSAGE, "internal")
+    ]
+
+
+@pytest.mark.anyio
+async def test_process_failure_maps_known_integrity_error_to_safe_code(monkeypatch):
+    failed = []
+    monkeypatch.setattr(
+        workflows,
+        "mark_dataset_ingestion_failed",
+        lambda version_id, message, code: failed.append((version_id, message, code)),
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(
+            data={
+                "error": {"message": "Dataset source changed after validation"},
+                "event": {"data": {"version_id": "version-1"}},
+            }
+        )
+    )
+
+    await workflows._finalize_dataset_failure(ctx)
+
+    assert failed == [
+        (
+            "version-1",
+            workflows.FAILURE_MESSAGES["source_changed"],
+            "source_changed",
+        )
+    ]
 
 
 @pytest.mark.anyio

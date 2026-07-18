@@ -88,3 +88,11 @@ def test_normalization_rejects_source_changed_after_validation(monkeypatch):
 def test_stage_results_are_bounded_before_returning_to_inngest():
     with pytest.raises(ValueError, match="metadata limit"):
         modal_ingestion._bounded_stage_result({"preview": ["x" * 1_100_000]})
+
+
+def test_oversized_profile_samples_are_omitted_to_fit_stage_budget():
+    result = modal_ingestion._bounded_profile_result(
+        {"columns": [{"name": "notes", "sample": "x" * 1_100_000}]}
+    )
+
+    assert result["columns"][0]["sample"] is None

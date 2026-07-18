@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(8);
+select plan(10);
 
 insert into auth.users (id, email)
 values ('14000000-0000-0000-0000-000000000001', 'ingestion@kusama.test');
@@ -47,6 +47,13 @@ insert into public.dataset_versions (
     2, 'processing', 'invalid.csv', 'csv', 'ingestion/invalid.csv',
     'ingestion/invalid.parquet', 0, 0, 10, 0, 0,
     'validating', 10, pg_catalog.now() - interval '1 second', null
+  ),
+  (
+    '54000000-0000-0000-0000-000000000003',
+    '44000000-0000-0000-0000-000000000001',
+    3, 'processing', 'cancel.csv', 'csv', 'ingestion/cancel.csv',
+    'ingestion/cancel.parquet', 0, 0, 10, 0, 0,
+    'normalizing', 25, pg_catalog.now() - interval '1 second', repeat('b', 64)
   );
 
 select ok(
@@ -99,14 +106,18 @@ select is(
 
 select public.fail_dataset_ingestion(
   '54000000-0000-0000-0000-000000000002',
-  'Dataset ingestion failed.'
+  'Dataset ingestion failed.',
+  'internal'
 );
 
 select results_eq(
-  $$select status, ingestion_step, failure_category
+  $$select status, ingestion_step, failure_category, failure_code
     from public.dataset_versions
     where id = '54000000-0000-0000-0000-000000000002'$$,
-  $$values ('failed'::text, 'failed'::text, 'validation'::text)$$,
+  $$values (
+    'failed'::text, 'failed'::text, 'validation'::text,
+    'validation_format'::text
+  )$$,
   'failure finalization records the durable category'
 );
 
@@ -115,6 +126,21 @@ select ok(
    from public.dataset_versions
    where id = '54000000-0000-0000-0000-000000000002'),
   'failure finalization records runtime'
+);
+
+select ok(
+  public.cancel_dataset_ingestion(
+    '54000000-0000-0000-0000-000000000003'
+  ),
+  'cancellation atomically updates an active ingestion'
+);
+
+select results_eq(
+  $$select status, failure_category, failure_code, ingestion_runtime_ms >= 900
+    from public.dataset_versions
+    where id = '54000000-0000-0000-0000-000000000003'$$,
+  $$values ('failed'::text, 'cancelled'::text, 'cancelled'::text, true)$$,
+  'cancellation records category, code, and runtime atomically'
 );
 
 select * from finish();

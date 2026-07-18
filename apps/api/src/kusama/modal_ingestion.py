@@ -75,6 +75,15 @@ def _bounded_stage_result(result: dict) -> dict:
     return result
 
 
+def _bounded_profile_result(result: dict) -> dict:
+    try:
+        return _bounded_stage_result(result)
+    except ValueError:
+        for column in result.get("columns", []):
+            column["sample"] = None
+        return _bounded_stage_result(result)
+
+
 def execute_ingestion_stage(stage: str, version_id: str) -> dict:
     dataset = _dataset_version(version_id)
     if dataset["status"] != "processing":
@@ -110,7 +119,7 @@ def execute_ingestion_stage(stage: str, version_id: str) -> dict:
             return {}
 
         if stage == "profile":
-            return _bounded_stage_result(
+            return _bounded_profile_result(
                 profile_normalized_dataset(normalized).model_dump(mode="json")
             )
 

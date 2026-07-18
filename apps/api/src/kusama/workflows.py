@@ -25,6 +25,11 @@ MODAL_APP_NAME = os.environ.get("KUSAMA_MODAL_APP_NAME", "kusama-ingestion")
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
 INGESTION_BACKEND = os.environ.get("KUSAMA_INGESTION_BACKEND", "modal")
 DATASET_FAILURE_MESSAGE = "Dataset ingestion failed."
+FAILURE_MESSAGES = {
+    "validation_columns": "Dataset has too many columns to process.",
+    "source_changed": "Dataset changed during ingestion. Please upload it again.",
+    "metadata_limit": "Dataset metadata is too large to process.",
+}
 logger = logging.getLogger("uvicorn.error")
 
 inngest_client = inngest.Inngest(
@@ -41,15 +46,24 @@ async def _finalize_dataset_failure(ctx: inngest.Context) -> dict[str, str]:
     original_event = failure["event"]
     version_id = str(original_event["data"]["version_id"])
     error = failure.get("error", {})
+    raw_message = str(error.get("message", "Unknown ingestion error"))
     logger.error(
         "Dataset ingestion failed for version %s: %s",
         version_id,
-        error.get("message", "Unknown ingestion error"),
+        raw_message,
     )
+    failure_code = "internal"
+    if "too many columns" in raw_message:
+        failure_code = "validation_columns"
+    elif "changed after validation" in raw_message:
+        failure_code = "source_changed"
+    elif "metadata limit" in raw_message:
+        failure_code = "metadata_limit"
     await asyncio.to_thread(
         mark_dataset_ingestion_failed,
         version_id,
-        DATASET_FAILURE_MESSAGE,
+        FAILURE_MESSAGES.get(failure_code, DATASET_FAILURE_MESSAGE),
+        failure_code,
     )
     return {"version_id": version_id, "status": "failed"}
 

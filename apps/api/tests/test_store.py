@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from io import BytesIO
 from types import SimpleNamespace
 
@@ -806,7 +805,14 @@ def test_finalizes_ingestion_through_transactional_rpc(monkeypatch):
 
 
 def test_cancels_active_ingestion_after_authorization(monkeypatch):
-    client = UploadLifecycleClient([[{"id": "version-id"}]])
+    calls = []
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=True))
+
+    client = Client()
     access = []
     monkeypatch.setattr(store, "get_client", lambda: client)
     monkeypatch.setattr(
@@ -820,18 +826,13 @@ def test_cancels_active_ingestion_after_authorization(monkeypatch):
             )
         ),
     )
-    monkeypatch.setattr(
-        store,
-        "_utc_now",
-        lambda: datetime.fromisoformat("2026-07-18T10:00:02+00:00"),
-    )
 
     store.mark_dataset_ingestion_cancelled("version-id", "user-id")
 
     assert access == [("version-id", "user-id", {"write": True})]
-    assert client.updates[0][0]["failure_category"] == "cancelled"
-    assert client.updates[0][0]["ingestion_step"] == "cancelled"
-    assert client.updates[0][0]["ingestion_runtime_ms"] == 2000
+    assert calls == [
+        ("cancel_dataset_ingestion", {"p_version_id": "version-id"})
+    ]
 
 
 def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):

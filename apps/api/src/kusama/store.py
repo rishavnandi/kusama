@@ -22,10 +22,6 @@ BUCKET = "datasets"
 logger = logging.getLogger(__name__)
 
 
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
-
-
 class DatasetNotFoundError(Exception):
     pass
 
@@ -429,10 +425,18 @@ def finalize_dataset_ingestion(
 
 
 @with_transient_retries
-def mark_dataset_ingestion_failed(version_id: str, message: str) -> None:
+def mark_dataset_ingestion_failed(
+    version_id: str,
+    message: str,
+    failure_code: str = "internal",
+) -> None:
     get_client().rpc(
         "fail_dataset_ingestion",
-        {"p_version_id": version_id, "p_error_message": message},
+        {
+            "p_version_id": version_id,
+            "p_error_message": message,
+            "p_failure_code": failure_code,
+        },
     ).execute()
 
 
@@ -443,34 +447,15 @@ def mark_dataset_ingestion_cancelled(version_id: str, user_id: str) -> None:
         raise ValueError("Dataset ingestion has already completed")
     if dataset.get("failure_category") == "cancelled":
         return
-    completed_at = _utc_now()
-    started_at = dataset.get("ingestion_started_at")
-    runtime_ms = 0
-    if started_at:
-        started = datetime.fromisoformat(str(started_at).replace("Z", "+00:00"))
-        runtime_ms = max(0, int((completed_at - started).total_seconds() * 1000))
-    response = (
-        get_client()
-        .table("dataset_versions")
-        .update(
-            {
-                "status": "failed",
-                "ingestion_step": "cancelled",
-                "failure_category": "cancelled",
-                "error_message": "Dataset ingestion was cancelled.",
-                "ingestion_completed_at": completed_at.isoformat(),
-                "ingestion_runtime_ms": runtime_ms,
-            }
-        )
-        .eq("id", version_id)
-        .eq("status", "processing")
-        .select("id")
-        .execute()
-    )
-    if not response or not response.data:
-        current = get_dataset(version_id, user_id, write=True)
-        if current.get("failure_category") != "cancelled":
-            raise ValueError("Dataset ingestion has already completed")
+    response = get_client().rpc(
+        "cancel_dataset_ingestion",
+        {"p_version_id": version_id},
+    ).execute()
+    if response and response.data is True:
+        return
+    current = get_dataset(version_id, user_id, write=True)
+    if current.get("failure_category") != "cancelled":
+        raise ValueError("Dataset ingestion has already completed")
 
 
 def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
