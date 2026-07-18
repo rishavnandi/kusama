@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import duckdb
 import pytest
@@ -197,6 +198,31 @@ def test_browse_dataset_bounds_the_complete_response(profiled_dataset, monkeypat
 
     with pytest.raises(DatasetQueryError, match="payload is too large"):
         browse_dataset(normalized, ["customer_id"], limit=1)
+
+
+def test_browse_dataset_bounds_rows_as_they_are_fetched(monkeypatch):
+    connection = MagicMock()
+    count_result = MagicMock()
+    count_result.fetchone.return_value = (2,)
+    cursor = MagicMock()
+    cursor.description = [("customer_id",)]
+    cursor.fetchone.return_value = ("x" * 100,)
+    cursor.fetchall.side_effect = AssertionError("Rows must be fetched incrementally")
+    connection.execute.side_effect = lambda sql, *_args: (
+        count_result
+        if sql.startswith("SELECT count")
+        else cursor if sql.startswith("SELECT ") else connection
+    )
+    monkeypatch.setattr("kusama.datasets.duckdb.connect", lambda: connection)
+    monkeypatch.setattr("kusama.datasets.QUERY_MAX_RESULT_BYTES", 80)
+
+    with pytest.raises(DatasetQueryError, match="payload is too large"):
+        browse_dataset(
+            Path("unused.parquet"), ["customer_id"], timeout_seconds=None
+        )
+
+    cursor.fetchall.assert_not_called()
+    assert cursor.fetchone.call_count == 1
 
 
 def test_browse_dataset_identifies_unavailable_httpfs(monkeypatch):

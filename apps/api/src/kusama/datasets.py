@@ -585,19 +585,27 @@ def browse_dataset(
             f"LIMIT {limit} OFFSET {offset}"
         )
         result_columns = [description[0] for description in cursor.description]
-        result_rows = [list(map(_json_value, row)) for row in cursor.fetchall()]
-        result = DatasetRows(
-            total_rows=int(total_rows),
-            offset=offset,
-            limit=limit,
-            rows=[dict(zip(result_columns, row, strict=True)) for row in result_rows],
-        )
-        payload = json.dumps(
-            result.model_dump(mode="json"), separators=(",", ":"), ensure_ascii=False
-        ).encode()
-        if len(payload) > QUERY_MAX_RESULT_BYTES:
-            raise DatasetQueryError("Dataset row payload is too large")
-        return result
+        result_rows: list[dict[str, Any]] = []
+        while True:
+            result = DatasetRows(
+                total_rows=int(total_rows),
+                offset=offset,
+                limit=limit,
+                rows=result_rows,
+            )
+            payload = json.dumps(
+                result.model_dump(mode="json"),
+                separators=(",", ":"),
+                ensure_ascii=False,
+            ).encode()
+            if len(payload) > QUERY_MAX_RESULT_BYTES:
+                raise DatasetQueryError("Dataset row payload is too large")
+            row = cursor.fetchone()
+            if row is None:
+                return result
+            result_rows.append(
+                dict(zip(result_columns, map(_json_value, row), strict=True))
+            )
     except duckdb.Error as error:
         if timed_out.is_set():
             raise DatasetQueryError("Dataset browsing timed out") from error
