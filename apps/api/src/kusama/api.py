@@ -4,6 +4,7 @@ import json
 import logging
 import os
 from pathlib import Path
+from uuid import UUID
 
 import inngest.fast_api
 from fastapi import Depends, FastAPI, HTTPException, status
@@ -14,7 +15,14 @@ from starlette.concurrency import run_in_threadpool
 
 from kusama.agent import stream_dataset_chat
 from kusama.auth import authenticated_user_id
-from kusama.datasets import DatasetQueryError, QueryResult, query_dataset
+from kusama.commands import RunSubmission, submit_command
+from kusama.datasets import (
+    DatasetQueryError,
+    DatasetRows,
+    QueryResult,
+    browse_dataset,
+    query_dataset,
+)
 from kusama.store import (
     DatasetNotFoundError,
     ProjectNotFoundError,
@@ -25,21 +33,29 @@ from kusama.store import (
     create_project,
     create_workspace,
     cancel_dataset_upload,
+    compare_dataset_versions,
     create_dataset_upload_intent,
     delete_agent_thread,
     download_normalized,
     get_agent_chat,
     get_dataset,
+    get_dataset_distributions,
+    get_dataset_lineage,
+    get_normalized_signed_url,
     get_project_catalog,
+    get_run,
+    list_dataset_versions,
     finalize_dataset_upload,
     mark_dataset_dispatched,
     mark_dataset_failed,
     mark_dataset_ingestion_cancelled,
+    mark_run_dispatched,
     rename_project,
 )
 from kusama.workflows import (
     enqueue_dataset,
     enqueue_dataset_cancellation,
+    enqueue_run,
     functions,
     inngest_client,
 )
@@ -69,6 +85,7 @@ class DatasetUploadIntentRequest(BaseModel):
     name: str | None = Field(default=None, max_length=100)
     size_bytes: int = Field(gt=0, le=MAX_UPLOAD_BYTES)
     idempotency_key: str = Field(min_length=16, max_length=128)
+    dataset_id: UUID | None = None
 
 
 class DatasetUploadIntent(BaseModel):
@@ -110,6 +127,40 @@ class ProjectRename(BaseModel):
 
 class ProjectCreated(BaseModel):
     project_id: str
+
+
+@app.post("/runs", status_code=status.HTTP_202_ACCEPTED)
+async def submit_user_run(
+    submission: RunSubmission,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    try:
+        run = await run_in_threadpool(submit_command, submission, user_id)
+        if run.get("status") == "queued" and not run.get("dispatched_at"):
+            await enqueue_run(str(run["id"]), user_id, submission.project_id)
+            await run_in_threadpool(mark_run_dispatched, str(run["id"]))
+        return run
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except Exception as error:
+        logger.error("Run submission failed: %s", error, exc_info=True)
+        raise HTTPException(503, "Run could not be submitted.") from error
+
+
+@app.get("/runs/{run_id}")
+def read_run(
+    run_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    try:
+        UUID(run_id)
+        return get_run(run_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Run not found") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid run ID") from error
 
 
 def _project_http_error(error: Exception) -> HTTPException:
@@ -222,6 +273,7 @@ def create_dataset_upload_intent_route(
             request.size_bytes,
             user_id,
             request.idempotency_key,
+            str(request.dataset_id) if request.dataset_id else None,
         )
     except DatasetNotFoundError as error:
         raise HTTPException(404, "Dataset version not found") from error
@@ -329,6 +381,59 @@ def read_dataset(
         raise HTTPException(400, "Invalid dataset version ID") from error
 
 
+@app.get("/datasets/{version_id}/versions")
+def read_dataset_versions(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> list[dict]:
+    try:
+        return list_dataset_versions(version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid dataset version ID") from error
+
+
+@app.get("/datasets/{version_id}/compare/{other_version_id}")
+def compare_dataset_version_route(
+    version_id: str,
+    other_version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    try:
+        return compare_dataset_versions(version_id, other_version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+
+
+@app.get("/datasets/{version_id}/lineage")
+def read_dataset_lineage(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> list[dict]:
+    try:
+        return get_dataset_lineage(version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid dataset version ID") from error
+
+
+@app.get("/datasets/{version_id}/distributions")
+def read_dataset_distributions(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    try:
+        return get_dataset_distributions(version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid dataset version ID") from error
+
+
 @app.post("/datasets/{version_id}/query", response_model=QueryResult)
 def run_query(
     version_id: str,
@@ -338,6 +443,40 @@ def run_query(
     try:
         with download_normalized(version_id, user_id) as normalized:
             return query_dataset(Path(normalized.name), request.sql)
+    except DatasetQueryError as error:
+        raise HTTPException(400, str(error)) from error
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid dataset version ID") from error
+
+
+@app.get("/datasets/{version_id}/rows", response_model=DatasetRows)
+def read_dataset_rows(
+    version_id: str,
+    offset: int = 0,
+    limit: int = 100,
+    sort_by: str | None = None,
+    sort_order: str = "asc",
+    filter_column: str | None = None,
+    filter_value: str | None = None,
+    user_id: str = Depends(authenticated_user_id),
+) -> DatasetRows:
+    try:
+        dataset = get_dataset(version_id, user_id)
+        if dataset["status"] != "ready":
+            raise HTTPException(409, "Dataset ingestion is not complete")
+        columns = [column["name"] for column in dataset["dataset_columns"]]
+        return browse_dataset(
+            get_normalized_signed_url(version_id, user_id),
+            columns,
+            offset=offset,
+            limit=limit,
+            sort_by=sort_by,
+            sort_order=sort_order,
+            filter_column=filter_column,
+            filter_value=filter_value,
+        )
     except DatasetQueryError as error:
         raise HTTPException(400, str(error)) from error
     except DatasetNotFoundError as error:

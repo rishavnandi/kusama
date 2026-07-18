@@ -8,9 +8,11 @@ from tempfile import TemporaryDirectory
 import modal
 
 from kusama.datasets import (
+    build_dataset_distributions,
     normalize_dataset,
     profile_normalized_dataset,
     sample_dataset,
+    transform_dataset,
     validate_dataset,
 )
 from kusama.resilience import retry_transient
@@ -52,12 +54,16 @@ def _dataset_version(version_id: str) -> dict:
 
 
 def _upload_normalized(path: str, source: Path) -> None:
+    _upload_artifact(path, source, "application/vnd.apache.parquet")
+
+
+def _upload_artifact(path: str, source: Path, content_type: str) -> None:
     retry_transient(
         lambda: get_client().storage.from_(BUCKET).upload(
             path,
             source,
             {
-                "content-type": "application/vnd.apache.parquet",
+                "content-type": content_type,
                 "upsert": "true",
             },
         )
@@ -119,9 +125,25 @@ def execute_ingestion_stage(stage: str, version_id: str) -> dict:
             return {}
 
         if stage == "profile":
-            return _bounded_profile_result(
-                profile_normalized_dataset(normalized).model_dump(mode="json")
+            profile = profile_normalized_dataset(normalized).model_dump(mode="json")
+            distributions = build_dataset_distributions(normalized)
+            distribution_file = root / "distributions.json"
+            distribution_file.write_text(
+                json.dumps(distributions, separators=(",", ":")),
+                encoding="utf-8",
             )
+            distribution_path = dataset["normalized_path"].rsplit("/", 1)[0]
+            distribution_path += "/distributions.json"
+            _upload_artifact(
+                distribution_path,
+                distribution_file,
+                "application/json",
+            )
+            profile.update(
+                distribution_path=distribution_path,
+                distribution_status=distributions["status"],
+            )
+            return _bounded_profile_result(profile)
 
         preview = sample_dataset(normalized)
         while preview:
@@ -131,6 +153,45 @@ def execute_ingestion_stage(stage: str, version_id: str) -> dict:
             except ValueError:
                 preview.pop()
         return {"preview": []}
+
+
+def execute_transform_run(
+    source_version_id: str,
+    output_version_id: str,
+    sql: str,
+) -> dict:
+    source_dataset = _dataset_version(source_version_id)
+    output_dataset = _dataset_version(output_version_id)
+    if source_dataset["status"] != "ready" or output_dataset["status"] != "processing":
+        raise ValueError("Dataset transformation is not active")
+
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        source = root / "source.parquet"
+        output = root / "output.parquet"
+        download_storage_object(source_dataset["normalized_path"], source)
+        transform_dataset(source, sql, output)
+        _upload_normalized(output_dataset["normalized_path"], output)
+
+        profile = profile_normalized_dataset(output).model_dump(mode="json")
+        distributions = build_dataset_distributions(output)
+        distribution_file = root / "distributions.json"
+        distribution_file.write_text(
+            json.dumps(distributions, separators=(",", ":")), encoding="utf-8"
+        )
+        distribution_path = output_dataset["normalized_path"].rsplit("/", 1)[0]
+        distribution_path += "/distributions.json"
+        _upload_artifact(distribution_path, distribution_file, "application/json")
+        profile.update(
+            distribution_path=distribution_path,
+            distribution_status=distributions["status"],
+        )
+        return {
+            "profile": _bounded_profile_result(profile),
+            "preview": _bounded_stage_result({"preview": sample_dataset(output)})[
+                "preview"
+            ],
+        }
 
 
 @app.function(
@@ -144,3 +205,20 @@ def execute_ingestion_stage(stage: str, version_id: str) -> dict:
 )
 def run_ingestion_stage(stage: str, version_id: str) -> dict:
     return execute_ingestion_stage(stage, version_id)
+
+
+@app.function(
+    image=image,
+    secrets=[modal.Secret.from_name("kusama-supabase")],
+    cpu=2.0,
+    memory=2048,
+    ephemeral_disk=1024,
+    timeout=600,
+    max_containers=4,
+)
+def run_dataset_transform(
+    source_version_id: str,
+    output_version_id: str,
+    sql: str,
+) -> dict:
+    return execute_transform_run(source_version_id, output_version_id, sql)

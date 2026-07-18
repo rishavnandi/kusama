@@ -196,19 +196,26 @@ def test_get_project_catalog_uses_authorized_service_rpc(monkeypatch):
     }
 
     class Rpc:
+        def __init__(self, data):
+            self.data = data
+
         def execute(self):
-            return SimpleNamespace(data=catalog)
+            return SimpleNamespace(data=self.data)
 
     class Client:
         def rpc(self, name, values):
             calls.append((name, values))
-            return Rpc()
+            return Rpc(catalog if name == "get_project_catalog" else [])
 
     monkeypatch.setattr(store, "get_client", Client)
 
     assert store.get_project_catalog("user-id") == catalog
     assert calls == [
         ("get_project_catalog", {"p_user_id": "user-id"}),
+        (
+            "list_project_saved_analyses",
+            {"p_user_id": "user-id", "p_project_id": "project-id"},
+        ),
     ]
 
 
@@ -802,6 +809,49 @@ def test_finalizes_ingestion_through_transactional_rpc(monkeypatch):
             },
         )
     ]
+
+
+def test_version_upload_intent_targets_existing_dataset(monkeypatch):
+    calls = []
+
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(
+                data=[
+                    {
+                        "version_id": "version-2",
+                        "dataset_id": "dataset-id",
+                        "upload_path": "workspace/dataset-id/version-2/original.csv",
+                        "source_format": "csv",
+                        "status": "processing",
+                    }
+                ]
+            )
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+    monkeypatch.setattr(
+        store,
+        "get_active_project",
+        lambda _user_id: ProjectContext("workspace-id", "project-id", "editor"),
+    )
+
+    intent = store.create_dataset_upload_intent(
+        "Customers",
+        "customers.csv",
+        128,
+        "user-id",
+        "upload-key-123456789",
+        dataset_id="dataset-id",
+    )
+
+    assert intent.version_id == "version-2"
+    assert calls[0][0] == "create_dataset_version_upload_intent"
+    assert calls[0][1]["p_dataset_id"] == "dataset-id"
 
 
 def test_cancels_active_ingestion_after_authorization(monkeypatch):

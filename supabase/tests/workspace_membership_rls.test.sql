@@ -306,18 +306,18 @@ select throws_ok(
   $$update public.dataset_versions
     set dataset_id = '40000000-0000-0000-0000-000000000002'
     where id = '50000000-0000-0000-0000-000000000001'$$,
-  '23514',
-  'Dataset resources cannot change parents or storage paths',
-  'dataset versions cannot move between datasets'
+  '42501',
+  'permission denied for table dataset_versions',
+  'authenticated editors cannot mutate dataset versions'
 );
 
 select throws_ok(
   $$update public.dataset_columns
     set dataset_version_id = '50000000-0000-0000-0000-000000000002'
     where dataset_version_id = '50000000-0000-0000-0000-000000000001'$$,
-  '23514',
-  'Dataset resources cannot change parents or storage paths',
-  'dataset columns cannot move between versions'
+  '42501',
+  'permission denied for table dataset_columns',
+  'authenticated editors cannot mutate dataset columns'
 );
 
 select throws_ok(

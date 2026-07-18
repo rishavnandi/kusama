@@ -237,3 +237,74 @@ def test_failure_finalizer_is_a_retryable_inngest_function():
     assert config.main.steps["step"].retries.attempts == workflows.PROCESS_RETRIES
     assert config.main.triggers[0].event == "inngest/function.failed"
     assert workflows.process_dataset.id in config.main.triggers[0].expression
+
+
+@pytest.mark.anyio
+async def test_analysis_run_executes_through_durable_run_lifecycle(monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        workflows,
+        "get_run_for_execution",
+        lambda *_args: {
+            "id": "run-1",
+            "command_type": "analysis.sql",
+            "command_payload": {
+                "dataset_version_id": "version-1",
+                "sql": "SELECT count(*) FROM dataset",
+            },
+        },
+    )
+    monkeypatch.setattr(
+        workflows, "start_run", lambda run_id: events.append(("start", run_id))
+    )
+    monkeypatch.setattr(
+        workflows,
+        "execute_analysis_run",
+        lambda run, user_id: events.append(("execute", run["id"], user_id)),
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(data={"run_id": "run-1", "user_id": "user-1"}),
+        step=RecordingStep(),
+    )
+
+    result = await workflows.process_run._handler(ctx)
+
+    assert result == {"run_id": "run-1", "status": "succeeded"}
+    assert events == [("start", "run-1"), ("execute", "run-1", "user-1")]
+
+
+@pytest.mark.anyio
+async def test_reconciles_persisted_runs_that_missed_initial_dispatch(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        workflows,
+        "list_pending_run_dispatches",
+        lambda: [
+            {
+                "id": "run-1",
+                "actor_id": "user-1",
+                "project_id": "project-1",
+            }
+        ],
+    )
+
+    async def enqueue(run_id, user_id, project_id):
+        calls.append(("enqueue", run_id, user_id, project_id))
+
+    monkeypatch.setattr(workflows, "enqueue_run", enqueue)
+    monkeypatch.setattr(
+        workflows,
+        "mark_run_dispatched",
+        lambda run_id: calls.append(("mark", run_id)),
+    )
+    step = RecordingStep()
+
+    result = await workflows.reconcile_run_dispatches._handler(
+        SimpleNamespace(step=step)
+    )
+
+    assert result == {"dispatched": 1}
+    assert calls == [
+        ("enqueue", "run-1", "user-1", "project-1"),
+        ("mark", "run-1"),
+    ]

@@ -8,18 +8,30 @@ from datetime import timedelta
 import inngest
 import modal
 
+from kusama.datasets import query_dataset
 from kusama.resilience import with_transient_retries
 from kusama.store import (
+    complete_analysis_run,
+    download_normalized,
+    fail_run,
     finalize_dataset_ingestion,
+    finalize_transform_run,
     get_dataset,
+    get_run_for_execution,
+    list_pending_run_dispatches,
+    mark_run_dispatched,
     mark_dataset_ingestion_failed,
+    prepare_transform_run,
     record_dataset_ingestion_step,
+    start_run,
 )
 
 DATASET_UPLOADED_EVENT = "kusama/dataset.uploaded"
 DATASET_CANCELLED_EVENT = "kusama/dataset.cancelled"
+RUN_SUBMITTED_EVENT = "kusama/run.submitted"
 PROCESS_RETRIES = 3
 PROCESS_TIMEOUT = timedelta(minutes=20)
+RUN_TIMEOUT = timedelta(minutes=15)
 WORKSPACE_CONCURRENCY = int(os.environ.get("KUSAMA_INGESTION_CONCURRENCY", "2"))
 MODAL_APP_NAME = os.environ.get("KUSAMA_MODAL_APP_NAME", "kusama-ingestion")
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
@@ -191,6 +203,161 @@ async def enqueue_dataset_cancellation(version_id: str, user_id: str) -> None:
     )
 
 
+@with_transient_retries
+async def enqueue_run(run_id: str, user_id: str, project_id: str) -> None:
+    await inngest_client.send(
+        inngest.Event(
+            id=run_id,
+            name=RUN_SUBMITTED_EVENT,
+            data={"run_id": run_id, "user_id": user_id, "project_id": project_id},
+        )
+    )
+
+
+@inngest_client.create_function(
+    fn_id="reconcile-run-dispatches",
+    name="Reconcile pending run dispatches",
+    trigger=inngest.TriggerCron(cron="*/1 * * * *"),
+    retries=PROCESS_RETRIES,
+)
+async def reconcile_run_dispatches(ctx: inngest.Context) -> dict[str, int]:
+    pending = await ctx.step.run(
+        "load-pending-runs",
+        lambda: asyncio.to_thread(list_pending_run_dispatches),
+    )
+
+    async def dispatch(run: dict) -> None:
+        if not run.get("actor_id"):
+            await asyncio.to_thread(
+                fail_run,
+                str(run["id"]),
+                "actor_deleted",
+                "Run actor is no longer available.",
+            )
+            return
+        await enqueue_run(
+            str(run["id"]), str(run["actor_id"]), str(run["project_id"])
+        )
+        await asyncio.to_thread(mark_run_dispatched, str(run["id"]))
+
+    for run in pending:
+        await ctx.step.run(
+            f"dispatch-{run['id']}",
+            lambda run=run: dispatch(run),
+        )
+    return {"dispatched": len(pending)}
+
+
+def execute_analysis_run(run: dict, user_id: str) -> None:
+    payload = run["command_payload"]
+    with download_normalized(payload["dataset_version_id"], user_id) as normalized:
+        result = query_dataset(normalized.name, payload["sql"])
+    complete_analysis_run(
+        run["id"], result.columns, result.rows, truncated=result.truncated
+    )
+
+
+async def run_remote_transform(prepared: dict) -> dict:
+    if INGESTION_BACKEND == "local":
+        from kusama.modal_ingestion import execute_transform_run
+
+        return await asyncio.to_thread(
+            execute_transform_run,
+            prepared["source_version_id"],
+            prepared["output_version_id"],
+            prepared["sql"],
+        )
+    function = modal.Function.from_name(
+        MODAL_APP_NAME,
+        "run_dataset_transform",
+        environment_name=MODAL_ENVIRONMENT,
+    )
+    return await function.remote.aio(
+        prepared["source_version_id"],
+        prepared["output_version_id"],
+        prepared["sql"],
+    )
+
+
+@inngest_client.create_function(
+    fn_id="execute-run",
+    name="Execute durable run",
+    trigger=inngest.TriggerEvent(event=RUN_SUBMITTED_EVENT),
+    idempotency="event.data.run_id",
+    concurrency=[inngest.Concurrency(limit=4, key="event.data.project_id")],
+    timeouts=inngest.Timeouts(finish=RUN_TIMEOUT),
+    retries=PROCESS_RETRIES,
+)
+async def process_run(ctx: inngest.Context) -> dict[str, str]:
+    run_id = str(ctx.event.data["run_id"])
+    user_id = str(ctx.event.data["user_id"])
+    run = await ctx.step.run(
+        "load-run",
+        lambda: asyncio.to_thread(get_run_for_execution, run_id, user_id),
+    )
+    await ctx.step.run("start-run", lambda: asyncio.to_thread(start_run, run_id))
+    result_status = "succeeded"
+    if run["command_type"] == "analysis.sql":
+        await ctx.step.run(
+            "execute-analysis",
+            lambda: asyncio.to_thread(execute_analysis_run, run, user_id),
+        )
+    elif run["command_type"] == "dataset.transform":
+        prepared = await ctx.step.run(
+            "prepare-transform",
+            lambda: asyncio.to_thread(prepare_transform_run, run_id),
+        )
+        result = await ctx.step.run(
+            "execute-transform", lambda: run_remote_transform(prepared)
+        )
+        await ctx.step.run(
+            "finalize-transform",
+            lambda: asyncio.to_thread(
+                finalize_transform_run,
+                run_id,
+                result["profile"],
+                result["preview"],
+            ),
+        )
+    else:
+        await ctx.step.run(
+            "reject-training",
+            lambda: asyncio.to_thread(
+                fail_run,
+                run_id,
+                "unsupported",
+                "Training execution is not available yet.",
+            ),
+        )
+        result_status = "failed"
+    return {"run_id": run_id, "status": result_status}
+
+
+async def _finalize_run_failure(ctx: inngest.Context) -> dict[str, str]:
+    failure = ctx.event.data
+    run_id = str(failure["event"]["data"]["run_id"])
+    error = failure.get("error", {})
+    logger.error(
+        "Durable run %s failed: %s",
+        run_id,
+        error.get("message", "Unknown run error"),
+    )
+    await asyncio.to_thread(fail_run, run_id, "internal", "Run execution failed.")
+    return {"run_id": run_id, "status": "failed"}
+
+
+finalize_run_failure = inngest_client.create_function(
+    fn_id="finalize-run-failure",
+    name="Finalize failed durable run",
+    trigger=inngest.TriggerEvent(
+        event="inngest/function.failed",
+        expression=f"event.data.function_id == '{process_run.id}'",
+    ),
+    idempotency="event.id",
+    retries=PROCESS_RETRIES,
+)(_finalize_run_failure)
+
+
 async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
     if INGESTION_BACKEND == "local":
         from kusama.modal_ingestion import execute_ingestion_stage
@@ -206,4 +373,10 @@ async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
     return await function.remote.aio(stage, version_id)
 
 
-functions = [process_dataset, finalize_dataset_failure]
+functions = [
+    process_dataset,
+    finalize_dataset_failure,
+    reconcile_run_dispatches,
+    process_run,
+    finalize_run_failure,
+]

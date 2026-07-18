@@ -59,11 +59,17 @@ function resumableUploadEndpoint() {
   return `${url.origin}/storage/v1/upload/resumable`
 }
 
-export function DatasetImport() {
+export function DatasetImport({
+  datasetId,
+  initialName = "",
+}: {
+  datasetId?: string
+  initialName?: string
+}) {
   const router = useRouter()
   const catalog = useProjectCatalog()
   const [file, setFile] = useState<File | null>(null)
-  const [name, setName] = useState("")
+  const [name, setName] = useState(initialName)
   const [error, setError] = useState("")
   const [submitting, setSubmitting] = useState(false)
   const [progress, setProgress] = useState(0)
@@ -121,6 +127,7 @@ export function DatasetImport() {
             name: datasetName,
             size_bytes: file.size,
             idempotency_key: idempotencyKey,
+            dataset_id: datasetId,
           }),
         }
       )
@@ -247,7 +254,9 @@ export function DatasetImport() {
           </span>
           <div>
             <p className="font-mono text-[9px] text-primary">DATA FOUNDATION</p>
-            <h1 className="text-xl font-medium">Import a dataset</h1>
+            <h1 className="text-xl font-medium">
+              {datasetId ? "Add a dataset version" : "Import a dataset"}
+            </h1>
           </div>
         </div>
 
@@ -260,7 +269,7 @@ export function DatasetImport() {
               value={name}
               onValueChange={setName}
               placeholder="Defaults to the file name"
-              disabled={submitting}
+              disabled={submitting || Boolean(datasetId)}
             />
           </label>
 
