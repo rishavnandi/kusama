@@ -211,15 +211,15 @@ def test_browse_dataset_bounds_rows_as_they_are_fetched(monkeypatch):
     connection.execute.side_effect = lambda sql, *_args: (
         count_result
         if sql.startswith("SELECT count")
-        else cursor if sql.startswith("SELECT ") else connection
+        else cursor
+        if sql.startswith("SELECT ")
+        else connection
     )
     monkeypatch.setattr("kusama.datasets.duckdb.connect", lambda: connection)
     monkeypatch.setattr("kusama.datasets.QUERY_MAX_RESULT_BYTES", 80)
 
     with pytest.raises(DatasetQueryError, match="payload is too large"):
-        browse_dataset(
-            Path("unused.parquet"), ["customer_id"], timeout_seconds=None
-        )
+        browse_dataset(Path("unused.parquet"), ["customer_id"], timeout_seconds=None)
 
     cursor.fetchall.assert_not_called()
     assert cursor.fetchone.call_count == 1

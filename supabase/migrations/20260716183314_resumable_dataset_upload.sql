@@ -5,7 +5,7 @@ alter table public.dataset_versions
   add column ingestion_claimed_at timestamptz,
   add column ingestion_dispatched_at timestamptz;
 
-create unique index concurrently dataset_versions_upload_key_idx
+create unique index dataset_versions_upload_key_idx
   on public.dataset_versions(upload_key)
   where upload_key is not null;
 

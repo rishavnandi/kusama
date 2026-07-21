@@ -59,13 +59,17 @@ def _upload_normalized(path: str, source: Path) -> None:
 
 def _upload_artifact(path: str, source: Path, content_type: str) -> None:
     retry_transient(
-        lambda: get_client().storage.from_(BUCKET).upload(
-            path,
-            source,
-            {
-                "content-type": content_type,
-                "upsert": "true",
-            },
+        lambda: (
+            get_client()
+            .storage.from_(BUCKET)
+            .upload(
+                path,
+                source,
+                {
+                    "content-type": content_type,
+                    "upsert": "true",
+                },
+            )
         )
     )
 

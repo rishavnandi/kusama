@@ -20,6 +20,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixe
 from kusama.resilience import retry_transient, with_transient_retries
 
 BUCKET = "datasets"
+ARTIFACT_BUCKET = "artifacts"
 MAX_DISTRIBUTION_BYTES = 2 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
@@ -475,10 +476,14 @@ def mark_dataset_ingestion_cancelled(version_id: str, user_id: str) -> None:
         raise ValueError("Dataset ingestion has already completed")
     if dataset.get("failure_category") == "cancelled":
         return
-    response = get_client().rpc(
-        "cancel_dataset_ingestion",
-        {"p_version_id": version_id},
-    ).execute()
+    response = (
+        get_client()
+        .rpc(
+            "cancel_dataset_ingestion",
+            {"p_version_id": version_id},
+        )
+        .execute()
+    )
     if response and response.data is True:
         return
     current = get_dataset(version_id, user_id, write=True)
@@ -584,12 +589,44 @@ def compare_dataset_versions(
                 ),
             }
             for name in sorted(shared)
-            if current_columns[name]["data_type"]
-            != other_columns[name]["data_type"]
+            if current_columns[name]["data_type"] != other_columns[name]["data_type"]
             or current_columns[name]["null_percentage"]
             != other_columns[name]["null_percentage"]
         ],
     }
+
+
+@with_transient_retries
+def create_analysis_plan(
+    version_id: str,
+    user_id: str,
+    name: str,
+    objective: str,
+    steps: list[dict],
+    expected_outputs: list[str],
+    risk_level: str,
+) -> dict:
+    dataset = get_dataset(version_id, user_id, write=True)
+    response = (
+        get_client()
+        .table("analysis_plans")
+        .insert(
+            {
+                "project_id": dataset["datasets"]["project_id"],
+                "dataset_version_id": version_id,
+                "name": name,
+                "objective": objective,
+                "steps": steps,
+                "expected_outputs": expected_outputs,
+                "risk_level": risk_level,
+                "created_by": user_id,
+            }
+        )
+        .execute()
+    )
+    if not response.data:
+        raise RuntimeError("Supabase did not return an analysis plan")
+    return response.data[0]
 
 
 def get_dataset_lineage(version_id: str, user_id: str) -> list[dict]:
@@ -603,9 +640,7 @@ def get_dataset_lineage(version_id: str, user_id: str) -> list[dict]:
                 "relationship,metadata,created_at"
             )
             .eq("project_id", dataset["datasets"]["project_id"])
-            .or_(
-                f"upstream_id.eq.{version_id},downstream_id.eq.{version_id}"
-            )
+            .or_(f"upstream_id.eq.{version_id},downstream_id.eq.{version_id}")
             .execute()
         )
     )
@@ -648,16 +683,25 @@ def submit_run(
     idempotency_key: str,
 ) -> dict:
     try:
-        response = get_client().rpc(
-            "submit_run",
-            {
-                "p_user_id": user_id,
-                "p_project_id": project_id,
-                "p_command_type": command_type,
-                "p_payload": payload,
-                "p_idempotency_key": idempotency_key,
-            },
-        ).execute()
+        rpc_name = (
+            "submit_run"
+            if command_type in {"analysis.sql", "dataset.transform"}
+            else "submit_product_run"
+        )
+        response = (
+            get_client()
+            .rpc(
+                rpc_name,
+                {
+                    "p_user_id": user_id,
+                    "p_project_id": project_id,
+                    "p_command_type": command_type,
+                    "p_payload": payload,
+                    "p_idempotency_key": idempotency_key,
+                },
+            )
+            .execute()
+        )
     except APIError as error:
         if error.code == "42501":
             raise WorkspacePermissionError(
@@ -672,12 +716,107 @@ def submit_run(
 
 
 @with_transient_retries
+def get_product_studio(user_id: str, project_id: str) -> dict:
+    UUID(project_id)
+    response = (
+        get_client()
+        .rpc(
+            "get_product_studio",
+            {"p_user_id": user_id, "p_project_id": project_id},
+        )
+        .execute()
+    )
+    if response is None or not response.data:
+        raise ProjectNotFoundError("Project not found")
+    return response.data
+
+
+@with_transient_retries
+def control_run(user_id: str, run_id: str, action: str, reason: str) -> dict:
+    UUID(run_id)
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "control_run",
+                {
+                    "p_user_id": user_id,
+                    "p_run_id": run_id,
+                    "p_action": action,
+                    "p_reason": reason,
+                },
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError("Run is not available") from error
+        if error.code in {"22023", "23514"}:
+            raise ValueError("Run cannot be controlled") from error
+        raise
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return a run")
+    return response.data
+
+
+@with_transient_retries
+def approve_run(user_id: str, run_id: str, reason: str) -> dict:
+    UUID(run_id)
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "approve_run",
+                {"p_user_id": user_id, "p_run_id": run_id, "p_reason": reason},
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError("Run is not available") from error
+        if error.code in {"22023", "23514"}:
+            raise ValueError("Run cannot be approved") from error
+        raise
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return an approved run")
+    return response.data
+
+
+@with_transient_retries
+def create_artifact_download(user_id: str, artifact_id: str) -> dict:
+    UUID(artifact_id)
+    artifact_response = (
+        get_client()
+        .rpc(
+            "get_artifact_for_user",
+            {"p_user_id": user_id, "p_artifact_id": artifact_id},
+        )
+        .execute()
+    )
+    if artifact_response is None or not artifact_response.data:
+        raise DatasetNotFoundError("Artifact not found")
+    artifact = artifact_response.data
+    signed = (
+        get_client()
+        .storage.from_(ARTIFACT_BUCKET)
+        .create_signed_url(artifact["storage_path"], 60)
+    )
+    if not signed or not signed.get("signedURL"):
+        raise RuntimeError("Supabase did not return an artifact URL")
+    return {**artifact, "download_url": signed["signedURL"], "expires_in": 60}
+
+
+@with_transient_retries
 def get_run_for_execution(run_id: str, user_id: str) -> dict:
     UUID(run_id)
-    response = get_client().rpc(
-        "get_run_for_execution",
-        {"p_run_id": run_id, "p_user_id": user_id},
-    ).execute()
+    response = (
+        get_client()
+        .rpc(
+            "get_run_for_execution",
+            {"p_run_id": run_id, "p_user_id": user_id},
+        )
+        .execute()
+    )
     if response is None or not response.data:
         raise DatasetNotFoundError("Run not found")
     return response.data
@@ -715,30 +854,46 @@ def start_run(run_id: str) -> None:
 
 
 @with_transient_retries
+def complete_product_run(run_id: str, result: dict) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "complete_product_run",
+            {"p_run_id": run_id, "p_result": result},
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Product run could not be completed")
+
+
+@with_transient_retries
 def complete_analysis_run(
     run_id: str,
     columns: list[str],
     rows: list[list],
     truncated: bool = False,
 ) -> None:
-    response = get_client().rpc(
-        "complete_analysis_run",
-        {
-            "p_run_id": run_id,
-            "p_columns": columns,
-            "p_rows": rows,
-            "p_truncated": truncated,
-        },
-    ).execute()
+    response = (
+        get_client()
+        .rpc(
+            "complete_analysis_run",
+            {
+                "p_run_id": run_id,
+                "p_columns": columns,
+                "p_rows": rows,
+                "p_truncated": truncated,
+            },
+        )
+        .execute()
+    )
     if response is None or response.data is not True:
         raise ValueError("Analysis run could not be completed")
 
 
 @with_transient_retries
 def prepare_transform_run(run_id: str) -> dict:
-    response = get_client().rpc(
-        "prepare_transform_run", {"p_run_id": run_id}
-    ).execute()
+    response = get_client().rpc("prepare_transform_run", {"p_run_id": run_id}).execute()
     if response is None or not response.data:
         raise ValueError("Dataset transformation could not be prepared")
     return response.data
@@ -746,19 +901,23 @@ def prepare_transform_run(run_id: str) -> dict:
 
 @with_transient_retries
 def complete_transform_run(run_id: str) -> None:
-    response = get_client().rpc(
-        "complete_transform_run", {"p_run_id": run_id}
-    ).execute()
+    response = (
+        get_client().rpc("complete_transform_run", {"p_run_id": run_id}).execute()
+    )
     if response is None or response.data is not True:
         raise ValueError("Dataset transformation could not be completed")
 
 
 @with_transient_retries
 def finalize_transform_run(run_id: str, profile: dict, preview: list[dict]) -> None:
-    response = get_client().rpc(
-        "finalize_transform_run",
-        {"p_run_id": run_id, "p_profile": profile, "p_preview": preview},
-    ).execute()
+    response = (
+        get_client()
+        .rpc(
+            "finalize_transform_run",
+            {"p_run_id": run_id, "p_profile": profile, "p_preview": preview},
+        )
+        .execute()
+    )
     if response is None or response.data is not True:
         raise ValueError("Dataset transformation could not be finalized")
 
@@ -945,12 +1104,18 @@ def download_normalized(version_id: str, user_id: str) -> NamedTemporaryFile:
         raise
 
 
-def get_normalized_signed_url(version_id: str, user_id: str) -> str:
+def get_normalized_signed_url(
+    version_id: str, user_id: str, expires_in: int = 60
+) -> str:
     dataset = get_dataset(version_id, user_id)
     if dataset["status"] != "ready":
         raise ValueError("Dataset ingestion is not complete")
-    signed = get_client().storage.from_(BUCKET).create_signed_url(
-        dataset["normalized_path"], 60
+    if not 1 <= expires_in <= 900:
+        raise ValueError("Signed URL lifetime is invalid")
+    signed = (
+        get_client()
+        .storage.from_(BUCKET)
+        .create_signed_url(dataset["normalized_path"], expires_in)
     )
     if not signed or not signed.get("signedURL"):
         raise RuntimeError("Supabase did not return a download URL")

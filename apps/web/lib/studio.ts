@@ -1,0 +1,76 @@
+import { apiUrl } from "@/lib/datasets"
+
+export type StudioRun = {
+  id: string
+  command_type: string
+  status:
+    | "queued"
+    | "waiting_approval"
+    | "running"
+    | "succeeded"
+    | "failed"
+    | "cancelled"
+  error_message: string | null
+  created_at: string
+  runtime_ms: number | null
+}
+
+export type StudioExperiment = {
+  id: string
+  dataset_version_id: string
+  name: string
+  task: string
+  target_column: string
+  primary_metric: string
+  status: string
+  config: Record<string, unknown>
+  created_at: string
+}
+
+export type StudioModel = {
+  id: string
+  name: string
+  version: number
+  task: string
+  created_at: string
+}
+
+export type StudioCandidate = {
+  id: string
+  experiment_id: string
+  rank: number
+  algorithm: string
+  metrics: Record<string, number | string | null>
+  runtime_ms: number | null
+}
+
+export type StudioDeployment = {
+  id: string
+  name: string
+  status: string
+  active_model_version_id: string | null
+  updated_at: string
+}
+
+export type ProductStudio = {
+  runs: StudioRun[]
+  plans: Array<Record<string, unknown>>
+  experiments: StudioExperiment[]
+  candidates: StudioCandidate[]
+  models: StudioModel[]
+  deployments: StudioDeployment[]
+  connections: Array<Record<string, unknown>>
+}
+
+export async function getProductStudio(
+  accessToken: string,
+  projectId: string
+): Promise<ProductStudio> {
+  const response = await fetch(`${apiUrl}/projects/${projectId}/studio`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(5_000),
+    headers: { authorization: `Bearer ${accessToken}` },
+  })
+  if (!response.ok) throw new Error("Product studio is unavailable")
+  return response.json() as Promise<ProductStudio>
+}

@@ -9,9 +9,13 @@ import inngest
 import modal
 
 from kusama.datasets import query_dataset
+from kusama.operations import deliver_pending_notifications
+from kusama.product_execution import execute_python_analysis, execute_remote_product
+from kusama.run_logs import append_run_log
 from kusama.resilience import with_transient_retries
 from kusama.store import (
     complete_analysis_run,
+    complete_product_run,
     download_normalized,
     fail_run,
     finalize_dataset_ingestion,
@@ -29,6 +33,7 @@ from kusama.store import (
 DATASET_UPLOADED_EVENT = "kusama/dataset.uploaded"
 DATASET_CANCELLED_EVENT = "kusama/dataset.cancelled"
 RUN_SUBMITTED_EVENT = "kusama/run.submitted"
+RUN_CANCELLED_EVENT = "kusama/run.cancelled"
 PROCESS_RETRIES = 3
 PROCESS_TIMEOUT = timedelta(minutes=20)
 RUN_TIMEOUT = timedelta(minutes=15)
@@ -214,6 +219,17 @@ async def enqueue_run(run_id: str, user_id: str, project_id: str) -> None:
     )
 
 
+@with_transient_retries
+async def enqueue_run_cancellation(run_id: str, user_id: str) -> None:
+    await inngest_client.send(
+        inngest.Event(
+            id=f"{run_id}:cancel",
+            name=RUN_CANCELLED_EVENT,
+            data={"run_id": run_id, "user_id": user_id},
+        )
+    )
+
+
 @inngest_client.create_function(
     fn_id="reconcile-run-dispatches",
     name="Reconcile pending run dispatches",
@@ -235,9 +251,7 @@ async def reconcile_run_dispatches(ctx: inngest.Context) -> dict[str, int]:
                 "Run actor is no longer available.",
             )
             return
-        await enqueue_run(
-            str(run["id"]), str(run["actor_id"]), str(run["project_id"])
-        )
+        await enqueue_run(str(run["id"]), str(run["actor_id"]), str(run["project_id"]))
         await asyncio.to_thread(mark_run_dispatched, str(run["id"]))
 
     for run in pending:
@@ -289,6 +303,12 @@ async def run_remote_transform(prepared: dict) -> dict:
     concurrency=[inngest.Concurrency(limit=4, key="event.data.project_id")],
     timeouts=inngest.Timeouts(finish=RUN_TIMEOUT),
     retries=PROCESS_RETRIES,
+    cancel=[
+        inngest.Cancel(
+            event=RUN_CANCELLED_EVENT,
+            if_exp="event.data.run_id == async.data.run_id",
+        )
+    ],
 )
 async def process_run(ctx: inngest.Context) -> dict[str, str]:
     run_id = str(ctx.event.data["run_id"])
@@ -297,7 +317,9 @@ async def process_run(ctx: inngest.Context) -> dict[str, str]:
         "load-run",
         lambda: asyncio.to_thread(get_run_for_execution, run_id, user_id),
     )
+    await asyncio.to_thread(append_run_log, run_id, "info", "Run accepted")
     await ctx.step.run("start-run", lambda: asyncio.to_thread(start_run, run_id))
+    await asyncio.to_thread(append_run_log, run_id, "info", "Execution started")
     result_status = "succeeded"
     if run["command_type"] == "analysis.sql":
         await ctx.step.run(
@@ -321,17 +343,41 @@ async def process_run(ctx: inngest.Context) -> dict[str, str]:
                 result["preview"],
             ),
         )
+    elif run["command_type"] == "analysis.python":
+        result = await ctx.step.run(
+            "execute-python-analysis",
+            lambda: asyncio.to_thread(execute_python_analysis, run, user_id),
+        )
+        await ctx.step.run(
+            "complete-python-analysis",
+            lambda: asyncio.to_thread(complete_product_run, run_id, result),
+        )
+    elif run["command_type"] in {
+        "training.start",
+        "model.register",
+        "deployment.promote",
+        "prediction.batch",
+        "connector.import",
+    }:
+        result = await ctx.step.run(
+            "execute-product-command", lambda: execute_remote_product(run)
+        )
+        await ctx.step.run(
+            "complete-product-command",
+            lambda: asyncio.to_thread(complete_product_run, run_id, result),
+        )
     else:
         await ctx.step.run(
-            "reject-training",
+            "reject-command",
             lambda: asyncio.to_thread(
                 fail_run,
                 run_id,
                 "unsupported",
-                "Training execution is not available yet.",
+                "Run command is not supported.",
             ),
         )
         result_status = "failed"
+    await asyncio.to_thread(append_run_log, run_id, "info", f"Run {result_status}")
     return {"run_id": run_id, "status": result_status}
 
 
@@ -360,6 +406,20 @@ finalize_run_failure = inngest_client.create_function(
 )(_finalize_run_failure)
 
 
+@inngest_client.create_function(
+    fn_id="deliver-run-notifications",
+    name="Deliver run notifications",
+    trigger=inngest.TriggerCron(cron="*/2 * * * *"),
+    retries=PROCESS_RETRIES,
+)
+async def deliver_run_notifications(ctx: inngest.Context) -> dict[str, int]:
+    delivered = await ctx.step.run(
+        "deliver-outbox",
+        lambda: asyncio.to_thread(deliver_pending_notifications),
+    )
+    return {"delivered": delivered}
+
+
 async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
     if INGESTION_BACKEND == "local":
         from kusama.modal_ingestion import execute_ingestion_stage
@@ -381,4 +441,5 @@ functions = [
     reconcile_run_dispatches,
     process_run,
     finalize_run_failure,
+    deliver_run_notifications,
 ]

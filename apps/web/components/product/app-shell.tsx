@@ -11,6 +11,8 @@ import {
   RiLogoutBoxRLine,
   RiMenuLine,
   RiRobot2Line,
+  RiRocket2Line,
+  RiSettings3Line,
 } from "@remixicon/react"
 
 import { logout } from "@/app/auth/actions"
@@ -44,14 +46,20 @@ const navigation: NavItem[] = [
   { label: "Overview", href: "/overview", icon: RiHome5Line },
   { label: "Datasets", href: "/overview#datasets", icon: RiDatabase2Line },
   { label: "Analysis", href: "/overview#analyses", icon: RiRobot2Line },
-  { label: "Experiments", icon: RiFlaskLine },
-  { label: "Models", icon: RiBox3Line },
+  { label: "Experiments", href: "/studio#experiments", icon: RiFlaskLine },
+  { label: "Models", href: "/studio#models", icon: RiBox3Line },
+  { label: "Deployments", href: "/studio#deployments", icon: RiRocket2Line },
+  { label: "Settings", href: "/settings", icon: RiSettings3Line },
 ]
 
 function isActive(pathname: string, item: NavItem) {
   if (item.label === "Overview") return pathname === "/overview"
   if (item.label === "Datasets") return pathname.startsWith("/datasets")
   if (item.label === "Analysis") return pathname.startsWith("/analysis")
+  if (["Experiments", "Models", "Deployments"].includes(item.label)) {
+    return pathname.startsWith("/studio")
+  }
+  if (item.label === "Settings") return pathname.startsWith("/settings")
   return false
 }
 
@@ -149,9 +157,24 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
             </Link>
           ))
         )}
-        <p className="mt-2 pl-3 text-muted-foreground/50">› Experiments</p>
-        <p className="pl-3 text-muted-foreground/50">› Models</p>
-        <p className="pl-3 text-muted-foreground/50">› Deployments</p>
+        <Link
+          href="/studio#experiments"
+          className="mt-2 pl-3 text-muted-foreground hover:text-foreground"
+        >
+          › Experiments
+        </Link>
+        <Link
+          href="/studio#models"
+          className="pl-3 text-muted-foreground hover:text-foreground"
+        >
+          › Models
+        </Link>
+        <Link
+          href="/studio#deployments"
+          className="pl-3 text-muted-foreground hover:text-foreground"
+        >
+          › Deployments
+        </Link>
       </div>
     </div>
   )

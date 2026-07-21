@@ -72,9 +72,7 @@ class DatasetRemoteAccessError(DatasetQueryError):
 
 MAX_DATASET_COLUMNS = 1_000
 QUERY_TIMEOUT_SECONDS = float(os.environ.get("KUSAMA_QUERY_TIMEOUT_SECONDS", "30"))
-PROFILE_TIMEOUT_SECONDS = float(
-    os.environ.get("KUSAMA_PROFILE_TIMEOUT_SECONDS", "300")
-)
+PROFILE_TIMEOUT_SECONDS = float(os.environ.get("KUSAMA_PROFILE_TIMEOUT_SECONDS", "300"))
 QUERY_MEMORY_LIMIT_MB = int(os.environ.get("KUSAMA_QUERY_MEMORY_LIMIT_MB", "256"))
 QUERY_TEMP_LIMIT_MB = int(os.environ.get("KUSAMA_QUERY_TEMP_LIMIT_MB", "512"))
 QUERY_MAX_RESULT_BYTES = int(
@@ -99,9 +97,7 @@ def _bounded_connection(timeout_seconds: float, timeout_message: str):
     timer.start()
     try:
         connection.execute(f"SET memory_limit = '{QUERY_MEMORY_LIMIT_MB}MB'")
-        connection.execute(
-            f"SET max_temp_directory_size = '{QUERY_TEMP_LIMIT_MB}MB'"
-        )
+        connection.execute(f"SET max_temp_directory_size = '{QUERY_TEMP_LIMIT_MB}MB'")
         yield connection
     except duckdb.Error as error:
         if timed_out.is_set():
@@ -303,8 +299,7 @@ def sample_dataset(normalized: Path, limit: int = 50) -> list[dict[str, Any]]:
         ]
         rows = connection.execute(f"SELECT * FROM dataset LIMIT {limit}").fetchall()
         return [
-            dict(zip(column_names, map(_json_value, row), strict=True))
-            for row in rows
+            dict(zip(column_names, map(_json_value, row), strict=True)) for row in rows
         ]
     finally:
         connection.close()
@@ -459,9 +454,7 @@ def transform_dataset(
         try:
             _validate_select(connection, sql)
             connection.execute(f"SET memory_limit = '{memory_limit_mb}MB'")
-            connection.execute(
-                f"SET max_temp_directory_size = '{temp_limit_mb}MB'"
-            )
+            connection.execute(f"SET max_temp_directory_size = '{temp_limit_mb}MB'")
             connection.execute(
                 "CREATE TABLE dataset AS SELECT * FROM "
                 f"read_parquet({_sql_string(normalized)})"
@@ -562,9 +555,7 @@ def browse_dataset(
         timer.start()
     try:
         connection.execute(f"SET memory_limit = '{QUERY_MEMORY_LIMIT_MB}MB'")
-        connection.execute(
-            f"SET max_temp_directory_size = '{QUERY_TEMP_LIMIT_MB}MB'"
-        )
+        connection.execute(f"SET max_temp_directory_size = '{QUERY_TEMP_LIMIT_MB}MB'")
         connection.execute("SET preserve_insertion_order = true")
         source = (
             _sql_string(normalized)

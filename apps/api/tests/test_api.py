@@ -29,6 +29,80 @@ def test_legacy_multipart_upload_is_not_available(client):
     assert response.status_code == 404
 
 
+def test_product_studio_uses_authorized_project_contract(monkeypatch, client):
+    monkeypatch.setattr(
+        api,
+        "get_product_studio",
+        lambda user_id, project_id: {
+            "user_id": user_id,
+            "project_id": project_id,
+            "runs": [],
+        },
+    )
+
+    response = client.get(f"/projects/{PROJECT_ID}/studio")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "user_id": USER_ID,
+        "project_id": PROJECT_ID,
+        "runs": [],
+    }
+
+
+def test_run_cancel_updates_ledger_and_propagates_event(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "control_run",
+        lambda user_id, run_id, action, reason: (
+            calls.append((user_id, run_id, action, reason))
+            or {"id": run_id, "status": "cancelled"}
+        ),
+    )
+
+    async def cancel(run_id, user_id):
+        calls.append(("event", run_id, user_id))
+
+    monkeypatch.setattr(api, "enqueue_run_cancellation", cancel)
+    response = client.post(
+        "/runs/60000000-0000-0000-0000-000000000001/cancel",
+        json={"reason": "No longer needed"},
+    )
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "cancelled"
+    assert calls[-1] == (
+        "event",
+        "60000000-0000-0000-0000-000000000001",
+        USER_ID,
+    )
+
+
+def test_run_retry_dispatches_a_new_attempt(monkeypatch, client):
+    calls = []
+    retried = {
+        "id": "60000000-0000-0000-0000-000000000002",
+        "project_id": PROJECT_ID,
+        "status": "queued",
+    }
+    monkeypatch.setattr(api, "control_run", lambda *_args: retried)
+
+    async def enqueue(run_id, user_id, project_id):
+        calls.append((run_id, user_id, project_id))
+
+    monkeypatch.setattr(api, "enqueue_run", enqueue)
+    monkeypatch.setattr(api, "mark_run_dispatched", lambda run_id: calls.append(run_id))
+    response = client.post(
+        "/runs/60000000-0000-0000-0000-000000000001/retry",
+        json={"reason": "Transient provider failure"},
+    )
+
+    assert response.status_code == 202
+    assert calls[0] == (retried["id"], USER_ID, PROJECT_ID)
+    assert calls[1] == retried["id"]
+
+
 @pytest.mark.parametrize(
     ("payload", "status_code"),
     [

@@ -197,9 +197,7 @@ def test_process_dataset_has_tenant_concurrency_cancellation_and_timeout():
     assert config.concurrency[0].limit == workflows.WORKSPACE_CONCURRENCY
     assert config.concurrency[0].key == "event.data.workspace_id"
     assert config.cancel[0].event == workflows.DATASET_CANCELLED_EVENT
-    assert config.cancel[0].if_exp == (
-        "event.data.version_id == async.data.version_id"
-    )
+    assert config.cancel[0].if_exp == ("event.data.version_id == async.data.version_id")
     assert config.timeouts.finish == workflows.PROCESS_TIMEOUT
 
 
@@ -222,9 +220,7 @@ async def test_process_failure_marks_dataset_failed(monkeypatch):
 
     await workflows._finalize_dataset_failure(ctx)
 
-    assert failed == [
-        ("version-1", workflows.DATASET_FAILURE_MESSAGE, "internal")
-    ]
+    assert failed == [("version-1", workflows.DATASET_FAILURE_MESSAGE, "internal")]
 
 
 @pytest.mark.anyio

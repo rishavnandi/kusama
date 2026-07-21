@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+import json
+import os
+from functools import lru_cache
+
+from redis import Redis
+
+STREAM_MAXLEN = 2000
+
+
+@lru_cache(maxsize=1)
+def _redis() -> Redis | None:
+    url = os.environ.get("REDIS_URL")
+    return Redis.from_url(url, decode_responses=True) if url else None
+
+
+def append_run_log(run_id: str, level: str, message: str, **metadata: object) -> None:
+    client = _redis()
+    if not client:
+        return
+    client.xadd(
+        f"kusama:run:{run_id}:logs",
+        {"level": level, "message": message, "metadata": json.dumps(metadata)},
+        maxlen=STREAM_MAXLEN,
+        approximate=True,
+    )
+
+
+def read_run_logs(run_id: str, after: str = "-", limit: int = 200) -> list[dict]:
+    client = _redis()
+    if not client:
+        return []
+    entries = client.xrange(
+        f"kusama:run:{run_id}:logs",
+        min=f"({after}" if after != "-" else "-",
+        count=min(max(limit, 1), 500),
+    )
+    return [
+        {
+            "id": entry_id,
+            "level": fields["level"],
+            "message": fields["message"],
+            "metadata": json.loads(fields.get("metadata", "{}")),
+        }
+        for entry_id, fields in entries
+    ]

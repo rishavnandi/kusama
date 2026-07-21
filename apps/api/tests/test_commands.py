@@ -17,6 +17,17 @@ def test_analysis_and_training_commands_share_idempotent_submission(monkeypatch)
             or {"id": "run-id", "status": "queued", "created": True}
         ),
     )
+    monkeypatch.setattr(
+        commands,
+        "get_dataset",
+        lambda *_args: {
+            "status": "ready",
+            "completeness": 100,
+            "dataset_columns": [
+                {"name": "churned", "data_type": "BOOLEAN", "unique_count": 2}
+            ],
+        },
+    )
 
     analysis = commands.submit_command(
         commands.RunSubmission(
@@ -34,7 +45,11 @@ def test_analysis_and_training_commands_share_idempotent_submission(monkeypatch)
         commands.RunSubmission(
             project_id=PROJECT_ID,
             idempotency_key="training-key-123456",
-            command=commands.TrainingStartCommand(config={"target": "churned"}),
+            command=commands.TrainingStartCommand(
+                dataset_version_id=VERSION_ID,
+                name="Churn model",
+                config={"target": "churned"},
+            ),
         ),
         "user-id",
     )
@@ -72,10 +87,27 @@ def test_uuid_strings_are_canonicalized():
 def test_training_configuration_is_typed_and_bounded(monkeypatch):
     with pytest.raises(ValidationError, match="extra_forbidden"):
         commands.TrainingStartCommand(
-            config={"target": "churned", "arbitrary": {"nested": True}}
+            dataset_version_id=VERSION_ID,
+            name="Invalid model",
+            config={"target": "churned", "arbitrary": {"nested": True}},
         )
 
-    command = commands.TrainingStartCommand(config={"target": "churned"})
+    command = commands.TrainingStartCommand(
+        dataset_version_id=VERSION_ID,
+        name="Bounded model",
+        config={"target": "churned"},
+    )
+    monkeypatch.setattr(
+        commands,
+        "get_dataset",
+        lambda *_args: {
+            "status": "ready",
+            "completeness": 100,
+            "dataset_columns": [
+                {"name": "churned", "data_type": "BOOLEAN", "unique_count": 2}
+            ],
+        },
+    )
     monkeypatch.setattr(commands, "MAX_TRAINING_CONFIG_BYTES", 8)
 
     with pytest.raises(ValueError, match="configuration is too large"):
@@ -87,3 +119,82 @@ def test_training_configuration_is_typed_and_bounded(monkeypatch):
             ),
             "user-id",
         )
+
+
+def test_training_config_rejects_ambiguous_columns_and_time_split():
+    with pytest.raises(ValidationError, match="Target cannot"):
+        commands.TrainingConfig(target="churned", feature_columns=["churned"])
+
+    with pytest.raises(ValidationError, match="time column"):
+        commands.TrainingConfig(
+            target="revenue",
+            task="regression",
+            primary_metric="rmse",
+            split={"strategy": "time"},
+        )
+
+
+def test_product_commands_are_discriminated_and_require_approval():
+    command = commands.RunSubmission.model_validate(
+        {
+            "project_id": PROJECT_ID,
+            "idempotency_key": "register-model-1234",
+            "command": {
+                "kind": "model.register",
+                "experiment_id": "60000000-0000-0000-0000-000000000001",
+                "candidate_id": "70000000-0000-0000-0000-000000000001",
+                "name": "Churn champion",
+                "approved": True,
+            },
+        }
+    )
+
+    assert isinstance(command.command, commands.ModelRegisterCommand)
+    with pytest.raises(ValidationError):
+        commands.RunSubmission.model_validate(
+            {
+                "project_id": PROJECT_ID,
+                "idempotency_key": "unknown-command-123",
+                "command": {"kind": "shell.exec", "command": "rm -rf /"},
+            }
+        )
+
+
+def test_training_submission_infers_task_and_rejects_incompatible_metric(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        commands,
+        "get_dataset",
+        lambda *_args: {
+            "status": "ready",
+            "completeness": 92,
+            "dataset_columns": [
+                {"name": "revenue", "data_type": "DOUBLE", "unique_count": 500}
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        commands,
+        "submit_run",
+        lambda *_args: calls.append(_args) or {"status": "queued"},
+    )
+    submission = commands.RunSubmission(
+        project_id=PROJECT_ID,
+        idempotency_key="regression-model-1234",
+        command={
+            "kind": "training.start",
+            "dataset_version_id": VERSION_ID,
+            "name": "Revenue model",
+            "config": {"target": "revenue", "primary_metric": "rmse"},
+        },
+    )
+
+    commands.submit_command(submission, "user-id")
+
+    assert calls[0][3]["config"]["task"] == "regression"
+    assert calls[0][3]["warnings"] == ["Dataset completeness is below 95%"]
+
+    submission.command.config.task = "regression"
+    submission.command.config.primary_metric = "accuracy"
+    with pytest.raises(ValueError, match="incompatible"):
+        commands.submit_command(submission, "user-id")

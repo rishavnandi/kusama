@@ -54,7 +54,7 @@ def is_transient_error(error: BaseException) -> bool:
         )
         try:
             status = int(status)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             status = None
         if status in _TRANSIENT_HTTP_STATUSES or (
             status is not None and 500 <= status < 600

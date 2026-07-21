@@ -757,9 +757,7 @@ def test_cancel_upload_resumes_cleanup_from_cancelling_state(monkeypatch):
 
 
 def test_records_durable_ingestion_progress_and_checksum(monkeypatch):
-    client = UploadLifecycleClient(
-        [[{"id": "version-id"}], [{"id": "version-id"}]]
-    )
+    client = UploadLifecycleClient([[{"id": "version-id"}], [{"id": "version-id"}]])
     monkeypatch.setattr(store, "get_client", lambda: client)
 
     store.record_dataset_ingestion_step(
@@ -880,9 +878,7 @@ def test_cancels_active_ingestion_after_authorization(monkeypatch):
     store.mark_dataset_ingestion_cancelled("version-id", "user-id")
 
     assert access == [("version-id", "user-id", {"write": True})]
-    assert calls == [
-        ("cancel_dataset_ingestion", {"p_version_id": "version-id"})
-    ]
+    assert calls == [("cancel_dataset_ingestion", {"p_version_id": "version-id"})]
 
 
 def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
