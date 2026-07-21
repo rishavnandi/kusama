@@ -1,0 +1,22 @@
+FROM ghcr.io/astral-sh/uv:0.11.30 AS uv
+FROM python:3.14-slim
+
+ENV PATH="/app/.venv/bin:$PATH" \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+RUN groupadd --system kusama && useradd --system --gid kusama --home /app kusama
+
+WORKDIR /app
+COPY --from=uv /uv /uvx /bin/
+COPY pyproject.toml uv.lock ./
+COPY apps/api/pyproject.toml apps/api/pyproject.toml
+COPY apps/api/src apps/api/src
+RUN uv sync --frozen --no-dev --package kusama-api && chown -R kusama:kusama /app
+
+USER kusama
+EXPOSE 8000
+
+CMD ["uvicorn", "kusama.api:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips", "*"]

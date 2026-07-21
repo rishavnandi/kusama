@@ -8,10 +8,13 @@ artifact, lineage, usage, and provenance trail for every operation.
 
 ## Local development
 
+For a clean-machine setup, cloud integration testing, and the complete
+production deployment procedure, see [docs/deployment.md](docs/deployment.md).
+
 Requirements: Bun, uv, Docker, and Chrome.
 
 ```bash
-bun --cwd apps/web install
+bun install --cwd apps/web
 uv sync --package kusama-api
 apps/web/node_modules/.bin/supabase start
 docker compose up -d redis
@@ -34,7 +37,7 @@ uv run --package kusama-api uvicorn kusama.api:app --reload
 Start the Inngest Dev Server in another terminal:
 
 ```bash
-bun --cwd apps/web run inngest
+bun run --cwd apps/web inngest
 ```
 
 Start the web app in another terminal:
@@ -43,7 +46,8 @@ Start the web app in another terminal:
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" \
-bun --cwd apps/web dev
+NEXT_PUBLIC_API_URL=http://localhost:8000 \
+bun run --cwd apps/web dev
 ```
 
 Open [http://localhost:3000/signup](http://localhost:3000/signup), create an
@@ -94,14 +98,14 @@ uv run --package kusama-api python -m kusama.mcp_server
 ```bash
 uv run --package kusama-api python -m pytest apps/api/tests
 apps/web/node_modules/.bin/supabase test db
-bun --cwd apps/web run typecheck
-bun --cwd apps/web run lint
-bun --cwd apps/web run test:e2e
+bun run --cwd apps/web typecheck
+bun run --cwd apps/web lint
+bun run --cwd apps/web test:e2e
 ```
 
 The live upload-to-chat test additionally requires the API, Supabase, Inngest,
 and a configured OpenAI key:
 
 ```bash
-KUSAMA_LIVE_E2E=1 bun --cwd apps/web run test:e2e -- --project=desktop tests/dataset-import.spec.ts
+KUSAMA_LIVE_E2E=1 bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
 ```

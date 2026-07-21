@@ -1,0 +1,13 @@
+.git
+.github
+.venv
+.env
+.env.*
+!.env.example
+.secrets
+**/__pycache__
+**/*.pyc
+apps/web
+docs
+references
+supabase

@@ -4,7 +4,7 @@ import { redirect } from "next/navigation"
 
 import { createClient } from "@/lib/supabase/server"
 
-export type AuthState = { error?: string } | undefined
+export type AuthState = { error?: string; message?: string } | undefined
 
 function credentials(formData: FormData) {
   const email = String(formData.get("email") ?? "")
@@ -44,7 +44,7 @@ export async function signup(
   const { data, error } = await supabase.auth.signUp(values)
   if (error) return { error: "Unable to create account. Please try again." }
   if (!data.session) {
-    return { error: "Email confirmations must be disabled for this auth flow." }
+    return { message: "Check your email to confirm your account." }
   }
   redirect("/overview")
 }

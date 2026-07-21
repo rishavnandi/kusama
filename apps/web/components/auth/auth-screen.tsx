@@ -32,7 +32,7 @@ export function AuthScreen({
           <p className="mt-2 mb-7 text-sm leading-6 text-muted-foreground">
             {isLogin
               ? "Continue to your private datasets and model workspace."
-              : "Use an email and password. No email verification is required."}
+              : "Use an email and password. Confirm your email before signing in."}
           </p>
           <AuthForm action={action} mode={mode} />
         </div>
