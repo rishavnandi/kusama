@@ -208,7 +208,6 @@ def execute_transform_run(
     secrets=[modal.Secret.from_name("kusama-supabase")],
     cpu=2.0,
     memory=2048,
-    ephemeral_disk=1024,
     timeout=600,
     max_containers=4,
 )
@@ -221,7 +220,6 @@ def run_ingestion_stage(stage: str, version_id: str) -> dict:
     secrets=[modal.Secret.from_name("kusama-supabase")],
     cpu=2.0,
     memory=2048,
-    ephemeral_disk=1024,
     timeout=600,
     max_containers=4,
 )

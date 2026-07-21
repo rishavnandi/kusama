@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import Link from "next/link"
 import { RiFlaskLine, RiPlayLine } from "@remixicon/react"
 
@@ -33,6 +33,38 @@ export function StudioDashboard({
   )
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const hasActiveRuns = studio.runs.some((run) =>
+    ["queued", "running"].includes(run.status)
+  )
+
+  useEffect(() => {
+    if (!hasActiveRuns) return
+    let cancelled = false
+    let timer: number
+    async function poll() {
+      try {
+        const { data } = await createClient().auth.getSession()
+        const token = data.session?.access_token
+        if (!token) return
+        const response = await fetch(
+          `${apiUrl}/projects/${catalog.active.project_id}/studio`,
+          { headers: { authorization: `Bearer ${token}` } }
+        )
+        if (response.ok && !cancelled) {
+          setStudio((await response.json()) as ProductStudio)
+        }
+      } catch {
+        // Preserve the last successful snapshot and retry while work is active.
+      } finally {
+        if (!cancelled) timer = window.setTimeout(poll, 1500)
+      }
+    }
+    timer = window.setTimeout(poll, 1500)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [catalog.active.project_id, hasActiveRuns])
 
   async function refresh() {
     const { data } = await createClient().auth.getSession()

@@ -50,6 +50,7 @@ def execute_python_analysis(run: dict, user_id: str) -> dict:
     image = modal.Image.debian_slim(python_version="3.14").uv_pip_install(
         "duckdb==1.5.4",
         "pandas==3.0.3",
+        "pyarrow==25.0.0",
         "plotly==6.9.0",
     )
     app = modal.App.lookup(PRODUCT_APP_NAME, create_if_missing=True)

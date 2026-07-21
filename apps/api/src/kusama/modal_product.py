@@ -22,7 +22,7 @@ image = modal.Image.debian_slim(python_version="3.12").uv_pip_install(
     "cryptography==46.0.5",
     "fastapi==0.139.0",
     "psycopg[binary]==3.3.3",
-    "pyarrow==25.0.0",
+    "pyarrow==20.0.0",
     "redis==8.0.1",
     "supabase==2.31.0",
 )
@@ -99,7 +99,6 @@ def _emit_log(run_id: str, message: str) -> None:
     ],
     cpu=4,
     memory=16384,
-    ephemeral_disk=20480,
     timeout=3600,
     max_containers=2,
 )
@@ -261,7 +260,6 @@ def _load_cached_deployment(deployment_id: str):
     secrets=[modal.Secret.from_name("kusama-supabase")],
     cpu=2,
     memory=8192,
-    ephemeral_disk=10240,
     timeout=1800,
     max_containers=4,
 )

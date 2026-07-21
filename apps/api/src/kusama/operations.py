@@ -358,7 +358,7 @@ def deployment_metrics(
     )
     rows = events.data or []
     latencies = [row["latency_ms"] for row in rows if row["latency_ms"] is not None]
-    midpoint = min(100, len(rows) // 2)
+    midpoint = min(100, max(1, (len(rows) + 1) // 2))
 
     def distribution(window: list[dict]) -> dict[str, float]:
         counts: dict[str, int] = {}
