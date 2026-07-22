@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from functools import lru_cache
 
 from redis import Redis
+from redis.exceptions import RedisError
 
 STREAM_MAXLEN = 2000
+logger = logging.getLogger("uvicorn.error")
 
 
 @lru_cache(maxsize=1)
@@ -19,23 +22,30 @@ def append_run_log(run_id: str, level: str, message: str, **metadata: object) ->
     client = _redis()
     if not client:
         return
-    client.xadd(
-        f"kusama:run:{run_id}:logs",
-        {"level": level, "message": message, "metadata": json.dumps(metadata)},
-        maxlen=STREAM_MAXLEN,
-        approximate=True,
-    )
+    try:
+        client.xadd(
+            f"kusama:run:{run_id}:logs",
+            {"level": level, "message": message, "metadata": json.dumps(metadata)},
+            maxlen=STREAM_MAXLEN,
+            approximate=True,
+        )
+    except RedisError:
+        logger.warning("Unable to append live logs for run %s", run_id, exc_info=True)
 
 
 def read_run_logs(run_id: str, after: str = "-", limit: int = 200) -> list[dict]:
     client = _redis()
     if not client:
         return []
-    entries = client.xrange(
-        f"kusama:run:{run_id}:logs",
-        min=f"({after}" if after != "-" else "-",
-        count=min(max(limit, 1), 500),
-    )
+    try:
+        entries = client.xrange(
+            f"kusama:run:{run_id}:logs",
+            min=f"({after}" if after != "-" else "-",
+            count=min(max(limit, 1), 500),
+        )
+    except RedisError:
+        logger.warning("Unable to read live logs for run %s", run_id, exc_info=True)
+        return []
     return [
         {
             "id": entry_id,

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tarfile
@@ -17,6 +18,7 @@ ARTIFACT_BUCKET = "artifacts"
 MAX_BATCH_ROWS = 1_000_000
 MAX_CONNECTOR_SOURCE_BYTES = 50 * 1024 * 1024
 _MODEL_CACHE: dict[str, object] = {}
+logger = logging.getLogger(__name__)
 
 image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -112,13 +114,17 @@ def _emit_log(run_id: str, message: str) -> None:
     if not os.environ.get("REDIS_URL"):
         return
     from redis import Redis
+    from redis.exceptions import RedisError
 
-    Redis.from_url(os.environ["REDIS_URL"], decode_responses=True).xadd(
-        f"kusama:run:{run_id}:logs",
-        {"level": "info", "message": message, "metadata": "{}"},
-        maxlen=2000,
-        approximate=True,
-    )
+    try:
+        Redis.from_url(os.environ["REDIS_URL"], decode_responses=True).xadd(
+            f"kusama:run:{run_id}:logs",
+            {"level": "info", "message": message, "metadata": "{}"},
+            maxlen=2000,
+            approximate=True,
+        )
+    except RedisError:
+        logger.warning("Unable to append live logs for run %s", run_id, exc_info=True)
 
 
 @app.function(
