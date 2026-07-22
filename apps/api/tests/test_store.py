@@ -7,6 +7,7 @@ import pytest
 from kusama import store
 from kusama.store import (
     DatasetNotFoundError,
+    PlanLimitError,
     ProjectContext,
     WorkspacePermissionError,
 )
@@ -193,6 +194,13 @@ def test_get_project_catalog_uses_authorized_service_rpc(monkeypatch):
         "datasets": [],
         "analyses": [],
         "activity": [],
+        "entitlement": {
+            "plan": "free",
+            "workspace_limit": 1,
+            "project_limit": 1,
+            "workspaces_used": 1,
+            "projects_used": 1,
+        },
     }
 
     class Rpc:
@@ -205,18 +213,53 @@ def test_get_project_catalog_uses_authorized_service_rpc(monkeypatch):
     class Client:
         def rpc(self, name, values):
             calls.append((name, values))
-            return Rpc(catalog if name == "get_project_catalog" else [])
+            if name == "get_project_catalog":
+                return Rpc(
+                    {
+                        key: value
+                        for key, value in catalog.items()
+                        if key != "entitlement"
+                    }
+                )
+            if name == "get_account_entitlement":
+                return Rpc(catalog["entitlement"])
+            return Rpc([])
 
     monkeypatch.setattr(store, "get_client", Client)
 
     assert store.get_project_catalog("user-id") == catalog
     assert calls == [
         ("get_project_catalog", {"p_user_id": "user-id"}),
+        ("get_account_entitlement", {"p_user_id": "user-id"}),
         (
             "list_project_saved_analyses",
             {"p_user_id": "user-id", "p_project_id": "project-id"},
         ),
     ]
+
+
+def test_project_mutations_map_plan_limit_errors(monkeypatch):
+    class Rpc:
+        def execute(self):
+            from postgrest.exceptions import APIError
+
+            raise APIError(
+                {
+                    "code": "P0001",
+                    "message": "Project plan limit reached",
+                    "hint": None,
+                    "details": None,
+                }
+            )
+
+    class Client:
+        def rpc(self, _name, _values):
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    with pytest.raises(PlanLimitError, match="Project plan limit reached"):
+        store.create_project("user-id", "workspace-id", "Second")
 
 
 def test_project_mutations_call_scoped_database_functions(monkeypatch):

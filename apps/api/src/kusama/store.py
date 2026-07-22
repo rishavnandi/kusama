@@ -41,6 +41,10 @@ class WorkspaceNotFoundError(Exception):
     pass
 
 
+class PlanLimitError(Exception):
+    pass
+
+
 class AgentThreadBusyError(Exception):
     pass
 
@@ -97,6 +101,12 @@ def get_project_catalog(user_id: str) -> dict:
     if response is None or not response.data:
         raise RuntimeError("Supabase did not return a project catalog")
     catalog = response.data
+    entitlement = (
+        get_client().rpc("get_account_entitlement", {"p_user_id": user_id}).execute()
+    )
+    if entitlement is None or not entitlement.data:
+        raise RuntimeError("Supabase did not return account entitlements")
+    catalog["entitlement"] = entitlement.data
     saved = (
         get_client()
         .rpc(
@@ -142,6 +152,11 @@ def _project_rpc(name: str, values: dict) -> object:
             raise WorkspacePermissionError(
                 "Workspace write access is required"
             ) from error
+        if error.code == "P0001" and error.message in {
+            "Workspace plan limit reached",
+            "Project plan limit reached",
+        }:
+            raise PlanLimitError(error.message) from error
         if error.code in {"22023", "22P02", "23514"}:
             raise ValueError("Invalid project request") from error
         raise

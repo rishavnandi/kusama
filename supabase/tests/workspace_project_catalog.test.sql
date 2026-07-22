@@ -27,6 +27,13 @@ select results_eq(
   'a new project catalog has a useful empty dataset collection'
 );
 
+insert into public.account_entitlements (user_id, plan, subscription_status)
+values (
+  '11000000-0000-0000-0000-000000000001',
+  'pro',
+  'active'
+);
+
 create temporary table created_workspace_project as
 select public.create_workspace_with_project(
   '11000000-0000-0000-0000-000000000001',

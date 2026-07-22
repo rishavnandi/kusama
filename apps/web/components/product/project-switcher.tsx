@@ -48,6 +48,14 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
     catalog.active.project_name
   )
   const canEdit = catalog.active.role !== "viewer"
+  const selectedWorkspace = writableWorkspaces.find(
+    (workspace) => workspace.id === projectWorkspaceId
+  )
+  const projectLimitReached =
+    selectedWorkspace?.role === "owner" &&
+    catalog.entitlement.projects_used >= catalog.entitlement.project_limit
+  const workspaceLimitReached =
+    catalog.entitlement.workspaces_used >= catalog.entitlement.workspace_limit
 
   async function run(
     action: () => Promise<void>,
@@ -161,6 +169,13 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                 <p className="mt-1 font-mono text-[9px] text-muted-foreground">
                   ROLE · {catalog.active.role.toUpperCase()}
                 </p>
+                <p className="mt-1 font-mono text-[9px] text-muted-foreground">
+                  {catalog.entitlement.plan.toUpperCase()} · PROJECTS{" "}
+                  {catalog.entitlement.projects_used}/
+                  {catalog.entitlement.project_limit} · WORKSPACES{" "}
+                  {catalog.entitlement.workspaces_used}/
+                  {catalog.entitlement.workspace_limit}
+                </p>
               </div>
               {canEdit && (
                 <form
@@ -201,6 +216,11 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                   <p className="mt-1 text-xs text-muted-foreground">
                     Add it to a writable workspace and switch to it.
                   </p>
+                  {projectLimitReached ? (
+                    <p className="mt-1 text-xs text-primary">
+                      Your account has reached its active-project limit.
+                    </p>
+                  ) : null}
                 </div>
                 <form className="flex flex-col gap-2" onSubmit={createProject}>
                   <select
@@ -224,13 +244,15 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                       placeholder="Project name"
                       value={projectName}
                       onValueChange={setProjectName}
-                      disabled={pending}
+                      disabled={pending || projectLimitReached}
                       required
                       maxLength={100}
                     />
                     <Button
                       type="submit"
-                      disabled={pending || !projectName.trim()}
+                      disabled={
+                        pending || projectLimitReached || !projectName.trim()
+                      }
                     >
                       <RiAddLine data-icon="inline-start" /> Create
                     </Button>
@@ -245,6 +267,11 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                 <p className="mt-1 text-xs text-muted-foreground">
                   Start a separate workspace with its first project.
                 </p>
+                {workspaceLimitReached ? (
+                  <p className="mt-1 text-xs text-primary">
+                    Your account has reached its workspace limit.
+                  </p>
+                ) : null}
               </div>
               <form className="flex flex-col gap-2" onSubmit={createWorkspace}>
                 <Input
@@ -252,7 +279,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                   placeholder="Workspace name"
                   value={workspaceName}
                   onValueChange={setWorkspaceName}
-                  disabled={pending}
+                  disabled={pending || workspaceLimitReached}
                   required
                   maxLength={100}
                 />
@@ -261,7 +288,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                   placeholder="First project name"
                   value={workspaceProjectName}
                   onValueChange={setWorkspaceProjectName}
-                  disabled={pending}
+                  disabled={pending || workspaceLimitReached}
                   required
                   maxLength={100}
                 />
@@ -269,6 +296,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                   type="submit"
                   disabled={
                     pending ||
+                    workspaceLimitReached ||
                     !workspaceName.trim() ||
                     !workspaceProjectName.trim()
                   }

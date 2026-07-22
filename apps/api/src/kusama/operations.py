@@ -443,8 +443,11 @@ def create_billing_checkout(
         line_items=[{"price": price, "quantity": 1}],
         success_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/studio?billing=success",
         cancel_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/studio?billing=cancelled",
-        client_reference_id=context.workspace_id,
-        metadata={"workspace_id": context.workspace_id},
+        client_reference_id=user_id,
+        metadata={"user_id": user_id, "workspace_id": context.workspace_id},
+        subscription_data={
+            "metadata": {"user_id": user_id, "workspace_id": context.workspace_id}
+        },
     )
     return {"url": session.url}
 
@@ -463,11 +466,39 @@ async def stripe_webhook(
         )
     except (ValueError, stripe.SignatureVerificationError) as error:
         raise HTTPException(400, "Invalid Stripe webhook") from error
-    if event["type"] in {"checkout.session.completed", "customer.subscription.updated"}:
+    if event["type"] in {
+        "checkout.session.completed",
+        "customer.subscription.created",
+        "customer.subscription.updated",
+        "customer.subscription.deleted",
+        "customer.subscription.paused",
+        "customer.subscription.resumed",
+    }:
         data = event["data"]["object"]
-        workspace_id = data.get("metadata", {}).get("workspace_id") or data.get(
-            "client_reference_id"
+        metadata = data.get("metadata") or {}
+        user_id = metadata.get("user_id") or data.get("client_reference_id")
+        workspace_id = metadata.get("workspace_id")
+        subscription_event = event["type"].startswith("customer.subscription.")
+        subscription_status = (
+            data.get("status", "inactive") if subscription_event else "active"
         )
+        subscription_id = (
+            data.get("id") if subscription_event else data.get("subscription")
+        )
+        if subscription_event and user_id:
+            get_client().table("account_entitlements").upsert(
+                {
+                    "user_id": user_id,
+                    "plan": (
+                        "pro"
+                        if subscription_status in {"active", "trialing"}
+                        else "free"
+                    ),
+                    "subscription_status": subscription_status,
+                    "stripe_customer_id": data.get("customer"),
+                    "stripe_subscription_id": subscription_id,
+                }
+            ).execute()
         if workspace_id:
             get_client().table("workspace_budgets").upsert(
                 {

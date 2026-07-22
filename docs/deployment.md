@@ -44,6 +44,7 @@ for previews rather than pointing arbitrary preview deployments at production.
 - Bun 1.3 or newer.
 - uv 0.11 or newer.
 - Git and a browser.
+- PostgreSQL client tools (`psql`) for direct local entitlement inspection.
 - An OpenAI API key for dataset chat.
 
 Install dependencies from the repository root:
@@ -119,6 +120,25 @@ bun run --cwd apps/web dev
 Open `http://localhost:3000/signup`. Local Supabase disables email confirmation
 for a faster development loop; production should keep it enabled.
 
+New accounts use the Free entitlement: one owned workspace and one active
+project. All analysis, training, registry, deployment, and connector features
+remain available. To exercise Pro capacity locally, update only the disposable
+local account after it has signed up:
+
+```bash
+eval "$(apps/web/node_modules/.bin/supabase status -o env)"
+psql "$DB_URL" -c "
+insert into public.account_entitlements (user_id, plan, subscription_status)
+select id, 'pro', 'active' from auth.users where email = 'YOUR_LOCAL_EMAIL'
+on conflict (user_id) do update
+set plan = excluded.plan, subscription_status = excluded.subscription_status;"
+```
+
+Pro permits five owned workspaces and five active projects in total. Archiving
+a project releases one project slot. Shared workspaces remain governed by their
+billing owner, so adding another owner or editor does not bypass resource
+limits.
+
 ### Local checks
 
 ```bash
@@ -191,6 +211,11 @@ production delivery.
 Before real data, enable database backups, review Storage limits, and run the
 Supabase security/performance advisors. Applied migrations are forward-only;
 fix production schema mistakes with a new migration.
+
+The account-plan migration adds `workspaces.billing_owner_id`, backfills it
+from the earliest owner membership, and installs atomic quota checks in the
+service-only creation RPCs. Do not recreate workspace or project insertion in
+frontend code or a second API route; those RPCs are the enforcement boundary.
 
 References: [database migrations](https://supabase.com/docs/guides/deployment/database-migrations),
 [redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls), and
@@ -487,7 +512,63 @@ redeploy after changing any `NEXT_PUBLIC_` value because it is embedded at build
 time. See [Vercel monorepos](https://vercel.com/docs/monorepos) and
 [environment variables](https://vercel.com/docs/environment-variables).
 
-## 9. GitHub production deployment
+## 9. Plan entitlements and Stripe
+
+Free and Pro have the same product capabilities. The database enforces only
+these account-level active-resource limits:
+
+| Plan | Monthly fee | Owned workspaces | Active projects |
+| --- | ---: | ---: | ---: |
+| Free | $0 | 1 | 1 |
+| Pro | $20 | 5 | 5 |
+
+To enable upgrades, create a Stripe product named `Kusama Pro` with one
+recurring USD price of `$20 / month`. Put its Price ID in `STRIPE_PRICE_ID`,
+the restricted production secret key in `STRIPE_SECRET_KEY`, and the webhook
+signing secret in `STRIPE_WEBHOOK_SECRET` on the VPS.
+
+Create a Stripe webhook destination at:
+
+```text
+https://api.example.com/billing/webhooks/stripe
+```
+
+Subscribe it to:
+
+```text
+checkout.session.completed
+customer.subscription.created
+customer.subscription.updated
+customer.subscription.deleted
+customer.subscription.paused
+customer.subscription.resumed
+```
+
+The API verifies the raw request and `Stripe-Signature`, stores account and
+subscription identifiers, and treats only `active` or `trialing` subscriptions
+as Pro. Cancellation, delinquency, incomplete checkout, and paused billing
+fall back to Free limits. Checkout copies the user/workspace identifiers to
+both Session and Subscription metadata so later subscription events update the
+same account.
+
+After configuration, use Stripe test mode first: complete Checkout, confirm
+`public.account_entitlements` changes to `pro`/`active`, create up to five
+resources, cancel the subscription, and confirm the next webhook restores Free
+limits. Existing resources are not deleted on downgrade; creation is blocked
+until usage is back within the active plan limit.
+
+Automated pass-through invoicing for per-second compute is **not implemented**.
+`usage_ledger` records application usage and the pricing page remains marked as
+a preview, but Kusama does not yet submit metered usage to Stripe or reconcile
+it against provider invoices. Keep production billing disabled, or invoice
+compute externally, until reconciliation exists and has financial tests. Do
+not represent the displayed compute table as an automated invoice contract.
+
+References: [Stripe subscription webhooks](https://docs.stripe.com/billing/subscriptions/webhooks),
+[metadata propagation](https://docs.stripe.com/metadata), and
+[webhook signature verification](https://docs.stripe.com/webhooks/signature).
+
+## 10. GitHub production deployment
 
 `.github/workflows/deploy-production.yml` runs after a successful `ci` workflow
 on `main`, or manually. It applies Supabase migrations, deploys both Modal apps,
@@ -537,13 +618,14 @@ For Modal automation, create a token restricted to the production environment
 when supported. For Supabase, create a personal access token with the minimum
 project access needed. Rotate deployment credentials after suspected exposure.
 
-## 10. Production smoke test and rollback
+## 11. Production smoke test and rollback
 
 After first deployment:
 
 1. `curl https://api.example.com/health` returns 200.
 2. Inngest shows the `kusama` app and all functions.
-3. Create an account, follow the confirmation email, and create a workspace.
+3. Create an account and confirm the default Free entitlement reports one
+   workspace and one active project; attempts to create another return 409.
 4. Upload a small CSV; it progresses from `processing` to `ready` without a
    refresh and the Inngest run succeeds.
 5. Open dataset chat, ask a dataset-related question, and verify streamed tool
@@ -552,6 +634,8 @@ After first deployment:
 7. Train a tiny model; verify Modal execution, Upstash live logs, artifacts,
    registry entry, and prediction.
 8. Archive a disposable project and verify it disappears from the catalog.
+9. In Stripe test mode, complete a Pro Checkout and verify the same account can
+   create up to five owned workspaces and five active projects total.
 
 If a release fails, redeploy the previous Git commit for the API and Modal.
 Use a new compensating Supabase migration; never edit an already-applied

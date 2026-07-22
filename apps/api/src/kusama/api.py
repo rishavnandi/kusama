@@ -28,6 +28,7 @@ from kusama.operations import initialize_observability, router as operations_rou
 from kusama.run_logs import read_run_logs
 from kusama.store import (
     DatasetNotFoundError,
+    PlanLimitError,
     ProjectNotFoundError,
     WorkspacePermissionError,
     WorkspaceNotFoundError,
@@ -274,6 +275,8 @@ def _project_http_error(error: Exception) -> HTTPException:
         return HTTPException(404, "Project not found")
     if isinstance(error, WorkspacePermissionError):
         return HTTPException(403, "Workspace write access is required")
+    if isinstance(error, PlanLimitError):
+        return HTTPException(409, str(error))
     if isinstance(error, ValueError):
         return HTTPException(400, "Invalid project request")
     raise error
@@ -300,7 +303,12 @@ def create_user_workspace(
         project_id = create_workspace(
             user_id, request.workspace_name.strip(), request.project_name.strip()
         )
-    except (ProjectNotFoundError, WorkspacePermissionError, ValueError) as error:
+    except (
+        PlanLimitError,
+        ProjectNotFoundError,
+        WorkspacePermissionError,
+        ValueError,
+    ) as error:
         raise _project_http_error(error) from error
     return ProjectCreated(project_id=project_id)
 
@@ -314,6 +322,7 @@ def create_user_project(
         project_id = create_project(user_id, request.workspace_id, request.name.strip())
     except (
         ProjectNotFoundError,
+        PlanLimitError,
         WorkspaceNotFoundError,
         WorkspacePermissionError,
         ValueError,

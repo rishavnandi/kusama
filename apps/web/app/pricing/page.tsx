@@ -22,33 +22,34 @@ const plans = [
   {
     key: "starter",
     name: "Starter",
-    description: "For individual exploration and learning.",
+    description: "The complete product for a focused project.",
     price: "$0",
     cadence: "/ month",
     cta: "GET STARTED",
     recommended: false,
     features: [
       "1 workspace",
-      "3 active projects",
-      "Dataset profiling",
-      "Agent analysis",
+      "1 active project",
+      "Full data & model workflow",
+      "Agent analysis & training",
+      "Model registry & deployment",
       "Community support",
     ],
   },
   {
     key: "pro",
     name: "Pro",
-    description: "For teams shipping reliable models, plus compute usage.",
+    description: "The same complete product with more room to build.",
     price: "$20",
     cadence: "/ month",
     cta: "START PRO",
     recommended: true,
     features: [
-      "Team workspace",
-      "Unlimited projects",
-      "Managed training runs",
-      "Model registry & lineage",
-      "Modal compute cost + 5%",
+      "5 workspaces",
+      "5 active projects",
+      "Full data & model workflow",
+      "Agent analysis & training",
+      "Model registry & deployment",
     ],
   },
   {
@@ -60,21 +61,21 @@ const plans = [
     cta: "CONTACT SALES",
     recommended: false,
     features: [
-      "Everything in Pro",
-      "Advanced governance",
-      "Extended audit retention",
-      "Deployment controls",
+      "Custom workspaces & projects",
+      "Full data & model workflow",
+      "Agent analysis & training",
+      "Model registry & deployment",
       "Dedicated support",
     ],
   },
 ] as const
 
 const comparison = [
-  ["Projects", "3", "Unlimited", "Unlimited"],
-  ["Workspaces", "Personal", "Team", "Organization"],
-  ["Analysis & training", "Core", "Managed", "Managed + custom"],
-  ["Compute billing", "Local only", "Modal cost + 5%", "Volume agreement"],
-  ["Governance", "—", "Standard", "Advanced"],
+  ["Projects", "1", "5", "Custom"],
+  ["Workspaces", "1", "5", "Custom"],
+  ["Data analysis", "Full", "Full", "Full"],
+  ["Model building", "Full", "Full", "Full"],
+  ["Registry & deployment", "Full", "Full", "Full"],
   ["Support", "Community", "Priority", "Dedicated"],
 ] as const
 
@@ -84,8 +85,8 @@ const questions = [
     "Yes. Plan changes will take effect at the next billing boundary once billing is enabled.",
   ],
   [
-    "Is there a trial for Pro?",
-    "We plan to offer a Pro evaluation period before the first paid subscription starts.",
+    "What changes between Starter and Pro?",
+    "Only capacity. Both plans include the complete analysis and model-building workflow; Pro raises workspace and active-project limits from one to five.",
   ],
   [
     "Where is my data hosted?",
@@ -107,8 +108,9 @@ export default function PricingPage() {
             </h1>
             <div className="max-w-lg lg:justify-self-end">
               <p className="text-base leading-7 text-muted-foreground">
-                Start with exploration, then add collaboration, governed runs,
-                and production controls as your team grows.
+                Every plan includes the complete analysis and model-building
+                workflow. Upgrade only when you need more workspaces and
+                projects.
               </p>
               <p className="mt-4 font-mono text-[9px] tracking-[0.1em] text-primary">
                 PRICING PREVIEW · BILLING IS NOT ENABLED YET
@@ -196,8 +198,8 @@ export default function PricingPage() {
             ))}
           </div>
           <p className="relative z-10 mt-4 max-w-3xl font-mono text-[9px] leading-5 text-muted-foreground">
-            PRO COMPUTE IS BILLED AT MODAL&apos;S CURRENT PUBLISHED RESOURCE
-            COST + 5% SERVICE BUFFER. VIEW{" "}
+            COMPUTE USAGE ON EVERY PLAN IS BILLED AT MODAL&apos;S CURRENT
+            PUBLISHED RESOURCE COST + 5% SERVICE BUFFER. VIEW{" "}
             <a
               href="https://modal.com/pricing"
               target="_blank"
@@ -250,9 +252,7 @@ export default function PricingPage() {
                           key={`${capability}-${plans[index].key}`}
                           className="border-l p-3 text-center"
                         >
-                          {value === "—" ? (
-                            value
-                          ) : index === 0 ? (
+                          {index === 0 ? (
                             value
                           ) : (
                             <span className="text-success">{value}</span>

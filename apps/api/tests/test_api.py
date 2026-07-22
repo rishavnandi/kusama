@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from kusama import api
+from kusama import api, operations
 from kusama.auth import authenticated_user_id
 from kusama.store import (
     DatasetNotFoundError,
@@ -494,6 +494,110 @@ def test_create_project_preserves_workspace_not_found_message(monkeypatch, clien
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Workspace not found"}
+
+
+def test_create_project_returns_conflict_when_plan_limit_is_reached(
+    monkeypatch, client
+):
+    monkeypatch.setattr(
+        api,
+        "create_project",
+        lambda *_args: (_ for _ in ()).throw(
+            api.PlanLimitError("Project plan limit reached")
+        ),
+    )
+
+    response = client.post(
+        "/projects", json={"workspace_id": "workspace-1", "name": "Project"}
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Project plan limit reached"}
+
+
+def test_billing_checkout_links_subscription_to_account(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        operations,
+        "get_active_project",
+        lambda _user_id: SimpleNamespace(workspace_id="workspace-1", role="owner"),
+    )
+    monkeypatch.setenv("STRIPE_PRICE_ID", "price-pro")
+    monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
+    monkeypatch.setattr(
+        operations.stripe.checkout.Session,
+        "create",
+        lambda **values: (
+            calls.append(values) or SimpleNamespace(url="https://checkout")
+        ),
+    )
+
+    response = client.post("/billing/checkout")
+
+    assert response.json() == {"url": "https://checkout"}
+    assert calls[0]["client_reference_id"] == USER_ID
+    assert calls[0]["subscription_data"]["metadata"] == {
+        "user_id": USER_ID,
+        "workspace_id": "workspace-1",
+    }
+
+
+def test_billing_webhook_downgrades_cancelled_subscription(monkeypatch, client):
+    writes = []
+
+    class Query:
+        def __init__(self, table):
+            self.table = table
+
+        def upsert(self, values):
+            writes.append((self.table, values))
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[])
+
+    class Client:
+        def table(self, name):
+            return Query(name)
+
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    monkeypatch.setattr(operations, "get_client", Client)
+    monkeypatch.setattr(
+        operations.stripe.Webhook,
+        "construct_event",
+        lambda *_args: {
+            "type": "customer.subscription.deleted",
+            "data": {
+                "object": {
+                    "id": "sub-1",
+                    "customer": "cus-1",
+                    "status": "canceled",
+                    "metadata": {
+                        "user_id": USER_ID,
+                        "workspace_id": "workspace-1",
+                    },
+                }
+            },
+        },
+    )
+
+    response = client.post(
+        "/billing/webhooks/stripe",
+        content=b"{}",
+        headers={"stripe-signature": "signature"},
+    )
+
+    assert response.json() == {"received": True}
+    assert writes[0] == (
+        "account_entitlements",
+        {
+            "user_id": USER_ID,
+            "plan": "free",
+            "subscription_status": "canceled",
+            "stripe_customer_id": "cus-1",
+            "stripe_subscription_id": "sub-1",
+        },
+    )
 
 
 def test_read_dataset_only_maps_missing_versions_to_not_found(monkeypatch, client):
