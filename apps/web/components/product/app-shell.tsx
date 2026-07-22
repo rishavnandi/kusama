@@ -1,6 +1,6 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { RiLogoutBoxRLine, RiMenuLine } from "@remixicon/react"
@@ -35,28 +35,39 @@ type NavItem = {
 }
 
 const navigation: NavItem[] = [
-  { label: "Overview", href: "/overview", icon: "overview" },
-  { label: "Datasets", href: "/overview#datasets", icon: "database" },
-  { label: "Analysis", href: "/overview#analyses", icon: "agent" },
-  { label: "Experiments", href: "/studio#experiments", icon: "experiment" },
+  { label: "Home", href: "/overview", icon: "home" },
+  { label: "Data", href: "/overview#datasets", icon: "database" },
+  { label: "Analyses", href: "/overview#analyses", icon: "agent" },
   { label: "Models", href: "/studio#models", icon: "model" },
-  { label: "Deployments", href: "/studio#deployments", icon: "deploy" },
+  { label: "Runs", href: "/studio#runs", icon: "runs" },
+  { label: "Connections", href: "/settings#connections", icon: "connections" },
   { label: "Settings", href: "/settings", icon: "settings" },
 ]
 
-function isActive(pathname: string, item: NavItem) {
-  if (item.label === "Overview") return pathname === "/overview"
-  if (item.label === "Datasets") return pathname.startsWith("/datasets")
-  if (item.label === "Analysis") return pathname.startsWith("/analysis")
-  if (["Experiments", "Models", "Deployments"].includes(item.label)) {
+function isActive(pathname: string, hash: string, item: NavItem) {
+  if (item.label === "Home") return pathname === "/overview"
+  if (item.label === "Data") return pathname.startsWith("/datasets")
+  if (item.label === "Analyses") return pathname.startsWith("/analysis")
+  if (["Models", "Runs"].includes(item.label)) {
     return pathname.startsWith("/studio")
   }
-  if (item.label === "Settings") return pathname.startsWith("/settings")
+  if (item.label === "Connections")
+    return pathname.startsWith("/settings") && hash === "#connections"
+  if (item.label === "Settings")
+    return pathname.startsWith("/settings") && hash !== "#connections"
   return false
 }
 
 function Navigation({ compact = false }: { compact?: boolean }) {
   const pathname = usePathname()
+  const [hash, setHash] = useState("")
+
+  useEffect(() => {
+    const updateHash = () => setHash(window.location.hash)
+    updateHash()
+    window.addEventListener("hashchange", updateHash)
+    return () => window.removeEventListener("hashchange", updateHash)
+  }, [])
 
   return (
     <nav
@@ -64,7 +75,7 @@ function Navigation({ compact = false }: { compact?: boolean }) {
       aria-label="Studio navigation"
     >
       {navigation.map((item) => {
-        const active = isActive(pathname, item)
+        const active = isActive(pathname, hash, item)
         const className = cn(
           "flex h-9 items-center gap-3 border-l border-transparent px-3 font-mono text-[11px] text-muted-foreground transition-colors",
           compact && "size-10 justify-center border-l-0 px-0",

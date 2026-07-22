@@ -19,6 +19,16 @@ def agent_thread_lease(monkeypatch):
         "release_agent_thread",
         lambda _thread_id, _lock_token: None,
     )
+    monkeypatch.setattr(
+        agent,
+        "reserve_agent_usage",
+        lambda _user_id, _project_id, _version_id: {
+            "id": "reservation-1",
+            "max_seconds": 30,
+            "remaining_tokens": 50_000,
+        },
+    )
+    monkeypatch.setattr(agent, "settle_agent_usage", lambda *_args: None)
 
 
 def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
@@ -81,7 +91,8 @@ async def test_stream_dataset_chat_persists_messages_and_history(monkeypatch):
         lambda _thread_id, _lock_token, messages: stored_history.extend(messages),
     )
 
-    async def in_scope(_prompt):
+    async def in_scope(_prompt, _token_budget, usage):
+        usage.update(input_tokens=3, output_tokens=1)
         return True
 
     monkeypatch.setattr(agent, "request_is_in_scope", in_scope)
@@ -95,7 +106,7 @@ async def test_stream_dataset_chat_persists_messages_and_history(monkeypatch):
         events = [
             event
             async for event in agent.stream_dataset_chat(
-                "version-1", "user-1", "Summarize this dataset"
+                "version-1", "user-1", "project-1", "Summarize this dataset"
             )
         ]
 
@@ -127,7 +138,8 @@ async def test_stream_dataset_chat_refuses_unrelated_programming_requests(monkey
         stored_messages.append(message)
         return message
 
-    async def out_of_scope(_prompt):
+    async def out_of_scope(_prompt, _token_budget, usage):
+        usage.update(input_tokens=3, output_tokens=1)
         return False
 
     monkeypatch.setattr(agent, "append_agent_message", append)
@@ -138,6 +150,7 @@ async def test_stream_dataset_chat_refuses_unrelated_programming_requests(monkey
         async for event in agent.stream_dataset_chat(
             "version-1",
             "user-1",
+            "project-1",
             "Give me a Bash script to check whether a string is a palindrome",
         )
     ]
@@ -187,7 +200,8 @@ async def test_stream_dataset_chat_claims_thread_before_appending(monkeypatch):
         assert claimed
         return {"id": 1, "role": role, "content": content}
 
-    async def out_of_scope(_prompt):
+    async def out_of_scope(_prompt, _token_budget, usage):
+        usage.update(input_tokens=3, output_tokens=1)
         return False
 
     monkeypatch.setattr(agent, "get_or_create_agent_thread", get_thread)
@@ -198,7 +212,7 @@ async def test_stream_dataset_chat_claims_thread_before_appending(monkeypatch):
     events = [
         event
         async for event in agent.stream_dataset_chat(
-            "version-1", "user-1", "Write a shell script"
+            "version-1", "user-1", "project-1", "Write a shell script"
         )
     ]
 
@@ -233,7 +247,8 @@ async def test_stream_dataset_chat_runs_bounded_dataset_tool(monkeypatch):
         stored_messages.append(message)
         return message
 
-    async def in_scope(_prompt):
+    async def in_scope(_prompt, _token_budget, usage):
+        usage.update(input_tokens=3, output_tokens=1)
         return True
 
     monkeypatch.setattr(agent, "append_agent_message", append)
@@ -244,7 +259,7 @@ async def test_stream_dataset_chat_runs_bounded_dataset_tool(monkeypatch):
         events = [
             event
             async for event in agent.stream_dataset_chat(
-                "version-1", "user-1", "Summarize this dataset"
+                "version-1", "user-1", "project-1", "Summarize this dataset"
             )
         ]
 
@@ -274,14 +289,14 @@ async def test_stream_dataset_chat_releases_database_lease_on_error(monkeypatch)
         lambda _thread_id, role, content: {"role": role, "content": content},
     )
 
-    async def fail_scope_check(_prompt):
+    async def fail_scope_check(_prompt, _token_budget, _usage):
         raise RuntimeError("provider unavailable")
 
     monkeypatch.setattr(agent, "request_is_in_scope", fail_scope_check)
 
     with pytest.raises(RuntimeError, match="provider unavailable"):
         async for _event in agent.stream_dataset_chat(
-            "version-1", "user-1", "Summarize the dataset"
+            "version-1", "user-1", "project-1", "Summarize the dataset"
         ):
             pass
 

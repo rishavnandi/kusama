@@ -1,6 +1,6 @@
 "use client"
 
-import { FormEvent, useEffect, useRef, useState } from "react"
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
@@ -149,7 +149,13 @@ function AgentWorkSummary({ message }: { message: ChatMessage }) {
   )
 }
 
-export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
+export function AgentChat({
+  dataset,
+  initialPrompt = "",
+}: {
+  dataset: DatasetVersion
+  initialPrompt?: string
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState("")
   const [loading, setLoading] = useState(true)
@@ -157,6 +163,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
   const [error, setError] = useState("")
   const [deleting, setDeleting] = useState(false)
   const streamController = useRef<AbortController | null>(null)
+  const initialPromptSent = useRef(false)
 
   useEffect(
     () => () => {
@@ -227,7 +234,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     }
   }
 
-  function applyStreamEvent(event: StreamEvent, assistantId: string) {
+  const applyStreamEvent = useCallback((event: StreamEvent, assistantId: string) => {
     if (event.type === "delta") {
       setMessages((current) =>
         current.map((message) =>
@@ -284,11 +291,10 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     } else if (event.type === "error") {
       throw new Error(event.message)
     }
-  }
+  }, [])
 
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const prompt = input.trim()
+  const sendPrompt = useCallback(async (promptValue: string) => {
+    const prompt = promptValue.trim()
     if (!prompt || running) return
 
     const stamp = Date.now()
@@ -354,7 +360,20 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
       }
       setRunning(false)
     }
+  }, [applyStreamEvent, dataset.id, running])
+
+  function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void sendPrompt(input)
   }
+
+  useEffect(() => {
+    if (loading || running || !initialPrompt.trim() || initialPromptSent.current) {
+      return
+    }
+    initialPromptSent.current = true
+    void sendPrompt(initialPrompt)
+  }, [initialPrompt, loading, running, sendPrompt])
 
   return (
     <div className="mx-auto flex min-h-[calc(100svh-52px)] max-w-5xl flex-col p-3 sm:p-4">

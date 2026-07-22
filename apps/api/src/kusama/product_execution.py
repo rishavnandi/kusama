@@ -1,13 +1,18 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import os
 from hashlib import sha256
 from urllib.parse import urlparse
 
 import modal
 
-from kusama.store import get_client, get_normalized_signed_url
+from kusama.store import (
+    get_client,
+    get_normalized_signed_url,
+    mark_run_external_execution,
+)
 
 MAX_SANDBOX_OUTPUT_BYTES = 1024 * 1024
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
@@ -63,6 +68,8 @@ urllib.request.urlretrieve(os.environ["KUSAMA_DATASET_URL"], dataset_path)
 os.environ["KUSAMA_DATASET_PATH"] = dataset_path
 exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {})
 """
+    compute = run.get("compute_profile") or {}
+    gpu = compute.get("gpu", "none")
     sandbox = modal.Sandbox.create(
         "python",
         "-c",
@@ -73,16 +80,25 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
             "KUSAMA_DATASET_URL": dataset_url,
             "KUSAMA_ANALYSIS_CODE": payload["code"],
         },
-        timeout=300,
-        cpu=(1.0, 2.0),
-        memory=(1024, 2048),
+        timeout=int(compute.get("timeout_seconds", 120)),
+        cpu=float(compute.get("cpu", 1)),
+        memory=int(compute.get("memory_mb", 2048)),
+        gpu=None if gpu == "none" else gpu,
         outbound_domain_allowlist=[host],
     )
-    sandbox.wait()
-    stdout = sandbox.stdout.read()
-    stderr = sandbox.stderr.read()
-    if sandbox.returncode != 0:
-        raise RuntimeError(f"Python analysis failed: {stderr[-2000:]}")
+    try:
+        mark_run_external_execution(run["id"], sandbox.object_id, "sandbox")
+    except BaseException:
+        sandbox.terminate()
+        raise
+    try:
+        sandbox.wait()
+        stdout = sandbox.stdout.read()
+        stderr = sandbox.stderr.read()
+        if sandbox.returncode != 0:
+            raise RuntimeError(f"Python analysis failed: {stderr[-2000:]}")
+    finally:
+        sandbox.terminate()
     if len(stdout.encode()) > MAX_SANDBOX_OUTPUT_BYTES:
         raise ValueError("Python analysis output is too large")
     outputs = [
@@ -105,8 +121,25 @@ async def execute_remote_product(run: dict) -> dict:
     function_name = {
         "training.start": "train_model",
         "prediction.batch": "run_batch_prediction",
-        "connector.import": "import_postgres_resource",
+        "connector.action": "run_composio_command",
     }.get(command_type)
+    if command_type == "connector.import":
+        connection = (
+            get_client()
+            .table("connections")
+            .select("provider")
+            .eq("id", run["command_payload"]["connection_id"])
+            .eq("project_id", run["project_id"])
+            .single()
+            .execute()
+        )
+        if not connection.data:
+            raise ValueError("Connection is not available")
+        function_name = (
+            "run_composio_command"
+            if connection.data["provider"] == "composio"
+            else "import_postgres_resource"
+        )
     if not function_name:
         result: dict = {"artifacts": [], "outputs": []}
         if command_type == "model.register":
@@ -147,6 +180,32 @@ async def execute_remote_product(run: dict) -> dict:
         function_name,
         environment_name=MODAL_ENVIRONMENT,
     )
-    result = await function.remote.aio(run)
+    compute = run.get("compute_profile") or {}
+    gpu = compute.get("gpu", "none")
+    function = function.with_options(
+        cpu=float(compute.get("cpu", 1)),
+        memory=int(compute.get("memory_mb", 2048)),
+        gpu=None if gpu == "none" else gpu,
+        timeout=int(compute.get("timeout_seconds", 120)),
+    )
+    call = await function.spawn.aio(run)
+    try:
+        await asyncio.to_thread(
+            mark_run_external_execution, run["id"], call.object_id, "function_call"
+        )
+    except BaseException:
+        await asyncio.to_thread(call.cancel, terminate_containers=True)
+        raise
+    result = await call.get.aio()
     result["provenance"] = _provenance(run, result.get("artifacts", []))
     return result
+
+
+def cancel_remote_execution(run: dict) -> None:
+    execution_id = run.get("external_execution_id")
+    if not execution_id:
+        return
+    if run.get("external_execution_kind") == "function_call":
+        modal.FunctionCall.from_id(execution_id).cancel(terminate_containers=True)
+    elif run.get("external_execution_kind") == "sandbox":
+        modal.Sandbox.from_id(execution_id).terminate()

@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Kusama dataset ingestion and query API"
 requires-python = ">=3.14"
 dependencies = [
+    "composio>=0.8,<1",
     "cryptography>=46.0.5",
     "duckdb>=1.5.4",
     "fastapi>=0.139.0",

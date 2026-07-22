@@ -15,16 +15,24 @@ import modal
 APP_NAME = "kusama-product"
 ARTIFACT_BUCKET = "artifacts"
 MAX_BATCH_ROWS = 1_000_000
+MAX_CONNECTOR_SOURCE_BYTES = 50 * 1024 * 1024
 _MODEL_CACHE: dict[str, object] = {}
 
-image = modal.Image.debian_slim(python_version="3.12").uv_pip_install(
-    "autogluon.tabular==1.5.0",
-    "cryptography==46.0.5",
-    "fastapi==0.139.0",
-    "psycopg[binary]==3.3.3",
-    "pyarrow==20.0.0",
-    "redis==8.0.1",
-    "supabase==2.31.0",
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .uv_pip_install(
+        "autogluon.tabular==1.5.0",
+        "cryptography==46.0.5",
+        "composio==0.18.0",
+        "duckdb==1.5.4",
+        "fastapi==0.139.0",
+        "openpyxl==3.1.5",
+        "psycopg[binary]==3.3.3",
+        "pyarrow==20.0.0",
+        "redis==8.0.1",
+        "supabase==2.31.0",
+    )
+    .add_local_python_source("kusama")
 )
 app = modal.App(APP_NAME)
 
@@ -76,6 +84,28 @@ def _dataset_path(version_id: str) -> str:
 
 def _artifact(path: str, source: Path, kind: str, media_type: str) -> dict:
     return {**_upload(path, source, media_type), "kind": kind, "metadata": {}}
+
+
+def _dataset_metadata(source: Path, dataset_path: str) -> dict:
+    from kusama.datasets import (
+        build_dataset_distributions,
+        profile_normalized_dataset,
+        sample_dataset,
+    )
+
+    profile = profile_normalized_dataset(source).model_dump(mode="json")
+    distributions = build_dataset_distributions(source)
+    distribution_path = dataset_path.rsplit("/", 1)[0] + "/distributions.json"
+    distribution_file = source.with_name("distributions.json")
+    distribution_file.write_text(
+        json.dumps(distributions, separators=(",", ":")), encoding="utf-8"
+    )
+    _upload_to("datasets", distribution_path, distribution_file, "application/json")
+    profile.update(
+        distribution_path=distribution_path,
+        distribution_status=distributions["status"],
+    )
+    return {"profile": profile, "preview": sample_dataset(source)}
 
 
 def _emit_log(run_id: str, message: str) -> None:
@@ -300,6 +330,7 @@ def run_batch_prediction(run: dict) -> dict:
             "column_count": len(result.columns),
             "size_bytes": output.stat().st_size,
             "dataset_storage_path": dataset_path,
+            **_dataset_metadata(output, dataset_path),
             "cost_usd": 0,
         }
 
@@ -343,7 +374,8 @@ def import_postgres_resource(run: dict) -> dict:
     with TemporaryDirectory() as directory, psycopg.connect(dsn) as connection:
         output = Path(directory) / "connector.parquet"
         frame = pd.read_sql_query(
-            f'SELECT * FROM "{resource.split(".")[0]}"."{resource.split(".")[1]}"',
+            f'SELECT * FROM "{resource.split(".")[0]}"."{resource.split(".")[1]}" '
+            f"LIMIT {MAX_BATCH_ROWS + 1}",
             connection,
         )
         if len(frame) > MAX_BATCH_ROWS:
@@ -362,6 +394,169 @@ def import_postgres_resource(run: dict) -> dict:
             "column_count": len(frame.columns),
             "size_bytes": output.stat().st_size,
             "dataset_storage_path": dataset_path,
+            **_dataset_metadata(output, dataset_path),
+            "cost_usd": 0,
+        }
+
+
+def _find_downloaded_path(value: object) -> Path | None:
+    if isinstance(value, str):
+        candidate = Path(value)
+        try:
+            return candidate if candidate.is_file() else None
+        except OSError:
+            return None
+    if isinstance(value, dict):
+        for key in ("file_path", "path", "local_path"):
+            path = value.get(key)
+            if isinstance(path, str):
+                try:
+                    if Path(path).is_file():
+                        return Path(path)
+                except OSError:
+                    pass
+        for nested in value.values():
+            if found := _find_downloaded_path(nested):
+                return found
+    if isinstance(value, list):
+        for nested in value:
+            if found := _find_downloaded_path(nested):
+                return found
+    return None
+
+
+def _validate_connector_source(source: Path) -> None:
+    if source.stat().st_size > MAX_CONNECTOR_SOURCE_BYTES:
+        raise ValueError("Connector source exceeds the 50 MB import limit")
+    suffix = source.suffix.lower()
+    if suffix == ".csv":
+        with source.open("rb") as stream:
+            rows = sum(
+                chunk.count(b"\n")
+                for chunk in iter(lambda: stream.read(1024 * 1024), b"")
+            )
+        if rows > MAX_BATCH_ROWS + 1:
+            raise ValueError("Connector import row limit exceeded")
+    elif suffix in {".parquet", ".pq"}:
+        import pyarrow.parquet as parquet
+
+        if parquet.ParquetFile(source).metadata.num_rows > MAX_BATCH_ROWS:
+            raise ValueError("Connector import row limit exceeded")
+    elif suffix == ".xlsx":
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(source, read_only=True, data_only=True)
+        try:
+            if any(sheet.max_row > MAX_BATCH_ROWS + 1 for sheet in workbook.worksheets):
+                raise ValueError("Connector import row limit exceeded")
+        finally:
+            workbook.close()
+
+
+@app.function(
+    image=image,
+    secrets=[
+        modal.Secret.from_name("kusama-supabase"),
+        modal.Secret.from_name("kusama-composio"),
+    ],
+    cpu=2,
+    memory=4096,
+    timeout=900,
+    max_containers=2,
+)
+def run_composio_command(run: dict) -> dict:
+    os.environ.setdefault("COMPOSIO_CACHE_DIR", "/tmp/kusama-composio-cache")
+    import pandas as pd
+    from composio import Composio
+
+    payload = run["command_payload"]
+    connection = (
+        _client()
+        .table("connections")
+        .select("external_account_id,toolkit,status")
+        .eq("id", payload["connection_id"])
+        .eq("project_id", run["project_id"])
+        .eq("provider", "composio")
+        .single()
+        .execute()
+    )
+    if not connection.data or connection.data["status"] != "active":
+        raise ValueError("Composio connection is not active")
+    account_id = connection.data["external_account_id"]
+    with TemporaryDirectory() as directory:
+        composio = Composio(
+            api_key=os.environ["COMPOSIO_API_KEY"],
+            dangerously_allow_auto_upload_download_files=True,
+            file_download_dir=directory,
+        )
+        if run["command_type"] == "connector.action":
+            if payload.get("action") != "email_analysis":
+                raise ValueError("Unsupported connector action")
+            result = composio.tools.execute(
+                "GMAIL_SEND_EMAIL",
+                connected_account_id=account_id,
+                arguments={
+                    "recipient_email": payload["recipient_email"],
+                    "subject": payload["subject"],
+                    "body": payload["body"],
+                    "is_html": False,
+                },
+            )
+            if not result.get("successful"):
+                raise RuntimeError("Email delivery failed")
+            return {
+                "artifacts": [],
+                "outputs": [
+                    {
+                        "position": 0,
+                        "output_type": "markdown",
+                        "payload": {"content": "Analysis email sent."},
+                    }
+                ],
+                "cost_usd": 0,
+            }
+
+        result = composio.tools.execute(
+            "GOOGLEDRIVE_DOWNLOAD_FILE",
+            connected_account_id=account_id,
+            arguments={"file_id": payload["resource"]},
+        )
+        if not result.get("successful"):
+            raise RuntimeError("Google Drive download failed")
+        source = _find_downloaded_path(result.get("data"))
+        if source is None:
+            raise RuntimeError("Google Drive did not return a downloaded file")
+        _validate_connector_source(source)
+        suffix = source.suffix.lower()
+        if suffix == ".csv":
+            frame = pd.read_csv(source)
+        elif suffix in {".parquet", ".pq"}:
+            frame = pd.read_parquet(source)
+        elif suffix == ".xlsx":
+            frame = pd.read_excel(source)
+        else:
+            raise ValueError("Drive import supports CSV, Parquet, and Excel files")
+        if len(frame) > MAX_BATCH_ROWS:
+            raise ValueError("Connector import row limit exceeded")
+        output = Path(directory) / "connector.parquet"
+        frame.to_parquet(output, index=False)
+        artifact_path = f"{run['project_id']}/{run['id']}/connector.parquet"
+        dataset_path = f"{run['project_id']}/connector/{run['id']}/normalized.parquet"
+        _upload_to("datasets", dataset_path, output, "application/vnd.apache.parquet")
+        return {
+            "artifacts": [
+                _artifact(
+                    artifact_path,
+                    output,
+                    "analysis_result",
+                    "application/vnd.apache.parquet",
+                )
+            ],
+            "row_count": len(frame),
+            "column_count": len(frame.columns),
+            "size_bytes": output.stat().st_size,
+            "dataset_storage_path": dataset_path,
+            **_dataset_metadata(output, dataset_path),
             "cost_usd": 0,
         }
 

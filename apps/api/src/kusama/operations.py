@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from postgrest.exceptions import APIError
 
 from kusama.auth import authenticated_user_id
+from kusama.connectors import create_connect_link, read_connection_status
 from kusama.store import get_active_project, get_client, get_product_studio
 
 router = APIRouter()
@@ -80,6 +81,10 @@ class ConnectionRequest(BaseModel):
     dsn: str = Field(min_length=10, max_length=4000)
 
 
+class ComposioConnectionRequest(BaseModel):
+    toolkit: str = Field(pattern="^(gmail|googledrive)$")
+
+
 class ApiKeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     rate_limit_per_minute: int = Field(default=60, ge=1, le=10_000)
@@ -129,10 +134,19 @@ def read_workspace_operations(
         .limit(100)
         .execute()
     )
+    connections = (
+        get_client()
+        .table("connections")
+        .select("id,name,provider,toolkit,status,created_at")
+        .eq("project_id", context.project_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
     return {
         "budget": budget.data,
         "usage": usage.data or [],
         "invitations": invitations.data or [],
+        "connections": connections.data or [],
     }
 
 
@@ -250,6 +264,74 @@ def create_connection(
         for key, value in response.data[0].items()
         if key != "encrypted_credentials"
     }
+
+
+@router.post("/projects/{project_id}/connections/composio", status_code=201)
+def connect_composio_account(
+    project_id: str,
+    request: ComposioConnectionRequest,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    _active_project(user_id, project_id)
+    callback = (
+        f"{os.environ.get('WEB_URL', 'http://localhost:3000')}"
+        "/settings?connection=complete"
+    )
+    try:
+        link = create_connect_link(user_id, request.toolkit, callback)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except Exception as error:
+        raise HTTPException(503, "Connector authorization is unavailable") from error
+    response = (
+        get_client()
+        .table("connections")
+        .insert(
+            {
+                "project_id": project_id,
+                "provider": "composio",
+                "name": request.toolkit.replace("google", "Google ").title(),
+                "external_account_id": link["connected_account_id"],
+                "toolkit": request.toolkit,
+                "status": "pending",
+                "created_by": user_id,
+            }
+        )
+        .execute()
+    )
+    if not response.data:
+        raise HTTPException(503, "Connection could not be created")
+    return {**response.data[0], "redirect_url": link["redirect_url"]}
+
+
+@router.post("/connections/{connection_id}/refresh")
+def refresh_composio_connection(
+    connection_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    connection = (
+        get_client()
+        .table("connections")
+        .select("id,project_id,provider,external_account_id")
+        .eq("id", connection_id)
+        .single()
+        .execute()
+    )
+    if not connection.data or connection.data["provider"] != "composio":
+        raise HTTPException(404, "Connection not found")
+    _active_project(user_id, connection.data["project_id"])
+    try:
+        status_value = read_connection_status(connection.data["external_account_id"])
+    except Exception as error:
+        raise HTTPException(503, "Connection status is unavailable") from error
+    updated = (
+        get_client()
+        .table("connections")
+        .update({"status": status_value})
+        .eq("id", connection_id)
+        .execute()
+    )
+    return updated.data[0]
 
 
 @router.post("/deployments/{deployment_id}/keys", status_code=201)

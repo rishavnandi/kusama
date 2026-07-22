@@ -62,7 +62,9 @@ deployed Modal applications. Create a Modal secret
 named `kusama-supabase` containing the hosted `SUPABASE_URL` and
 `SUPABASE_SERVICE_ROLE_KEY`. For Postgres connectors, create
 `kusama-connectors` with `KUSAMA_CREDENTIAL_KEY`; create `kusama-redis` with the
-production `REDIS_URL` for live training logs. Then deploy from `apps/api`:
+production `REDIS_URL` for live training logs; and create `kusama-composio` with
+`COMPOSIO_API_KEY` for approved Drive imports and Gmail delivery. Then deploy
+from `apps/api`:
 
 ```bash
 uv run modal deploy -m kusama.modal_ingestion

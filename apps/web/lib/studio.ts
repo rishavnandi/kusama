@@ -13,6 +13,26 @@ export type StudioRun = {
   error_message: string | null
   created_at: string
   runtime_ms: number | null
+  compute_profile?: {
+    cpu?: number
+    memory_mb?: number
+    gpu?: string
+    timeout_seconds?: number
+  }
+}
+
+export type ExecutionPolicy = {
+  plan: "free" | "pro"
+  daily_runs: number
+  concurrent_runs: number
+  max_runtime_seconds: number
+  max_cpu: number
+  max_memory_mb: number
+  allowed_gpus: string[]
+  runs_used_today: number
+  active_runs: number
+  daily_chat_turns: number
+  chat_turns_used_today: number
 }
 
 export type StudioExperiment = {
@@ -52,6 +72,14 @@ export type StudioDeployment = {
   updated_at: string
 }
 
+export type StudioConnection = {
+  id: string
+  name: string
+  provider: "postgres" | "composio"
+  toolkit: string | null
+  status: string
+}
+
 export type ProductStudio = {
   runs: StudioRun[]
   plans: Array<Record<string, unknown>>
@@ -59,7 +87,7 @@ export type ProductStudio = {
   candidates: StudioCandidate[]
   models: StudioModel[]
   deployments: StudioDeployment[]
-  connections: Array<Record<string, unknown>>
+  connections: StudioConnection[]
 }
 
 export async function getProductStudio(

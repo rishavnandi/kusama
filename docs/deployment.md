@@ -258,6 +258,9 @@ If `production` already exists, keep it. Create three untracked dotenv files:
 
 .secrets/modal-connectors.env
   KUSAMA_CREDENTIAL_KEY=...
+
+.secrets/modal-composio.env
+  COMPOSIO_API_KEY=...
 ```
 
 Generate the connector encryption key once:
@@ -273,6 +276,7 @@ previously stored connector credentials unreadable. Publish the secrets:
 uv run --package kusama-api modal secret create kusama-supabase --env production --from-dotenv .secrets/modal-supabase.env --force
 uv run --package kusama-api modal secret create kusama-redis --env production --from-dotenv .secrets/modal-redis.env --force
 uv run --package kusama-api modal secret create kusama-connectors --env production --from-dotenv .secrets/modal-connectors.env --force
+uv run --package kusama-api modal secret create kusama-composio --env production --from-dotenv .secrets/modal-composio.env --force
 ```
 
 Deploy both applications:
@@ -293,6 +297,22 @@ service user when the Modal plan supports it.
 References: [Modal environments](https://modal.com/docs/guide/environments),
 [secrets](https://modal.com/docs/guide/secrets), and
 [service users](https://modal.com/docs/guide/service-users).
+
+### Composio connectors
+
+Create a Composio project and put its project API key in the VPS environment
+and the `kusama-composio` Modal secret. Create a Google Drive OAuth auth config
+in that project and set `COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID`; Google Drive does
+not currently offer a Composio managed app. Gmail can use managed auth, or set
+`COMPOSIO_GMAIL_AUTH_CONFIG_ID` to use your own OAuth app and scopes.
+
+Users connect from Settings. The API generates a user-scoped hosted Connect
+Link and stores only the Composio connected-account ID. Approved connector runs
+execute in Modal: Drive downloads become immutable Parquet dataset versions;
+Gmail delivery is an explicit audited `connector.action`, never an automatic
+side effect of model output. Add the Vercel URL as the auth callback allowed by
+your OAuth apps. See [Composio authentication](https://docs.composio.dev/docs/authentication)
+and [direct tool execution](https://docs.composio.dev/docs/tools-direct/executing-tools).
 
 ## 6. Oracle VPS
 
@@ -515,12 +535,20 @@ time. See [Vercel monorepos](https://vercel.com/docs/monorepos) and
 ## 9. Plan entitlements and Stripe
 
 Free and Pro have the same product capabilities. The database enforces only
-these account-level active-resource limits:
+capacity and abuse-protection limits:
 
 | Plan | Monthly fee | Owned workspaces | Active projects |
 | --- | ---: | ---: | ---: |
 | Free | $0 | 1 | 1 |
 | Pro | $20 | 5 | 5 |
+
+Free additionally permits 5 compute runs/day, one active run, CPU-only compute
+up to 1 core/2 GiB/120 seconds, and 20 agent turns/day with a 45-second turn
+timeout. Pro permits 100 runs/day, three active runs, the published CPU/GPU
+catalog up to 3,600 seconds, and 250 agent turns/day. Postgres enforces these
+actor-scoped limits atomically; Modal enforces the selected hard runtime and
+the API records external execution IDs so cancellation terminates containers.
+Redis is used for live logs, not as the durable quota authority.
 
 To enable upgrades, create a Stripe product named `Kusama Pro` with one
 recurring USD price of `$20 / month`. Put its Price ID in `STRIPE_PRICE_ID`,
@@ -633,8 +661,12 @@ After first deployment:
 6. Run SQL preview and a small transform.
 7. Train a tiny model; verify Modal execution, Upstash live logs, artifacts,
    registry entry, and prediction.
-8. Archive a disposable project and verify it disappears from the catalog.
-9. In Stripe test mode, complete a Pro Checkout and verify the same account can
+8. Select/register/promote/rollback and verify queued/running/terminal statuses
+   update without refreshing the browser.
+9. Connect a disposable Drive/Gmail account, import a tiny CSV, send a test
+   analysis email, then revoke and delete those Composio connected accounts.
+10. Archive a disposable project and verify it disappears from the catalog.
+11. In Stripe test mode, complete a Pro Checkout and verify the same account can
    create up to five owned workspaces and five active projects total.
 
 If a release fails, redeploy the previous Git commit for the API and Modal.
@@ -644,7 +676,3 @@ production** workflow, choose **Run workflow**, and enter the full SHA of an
 earlier commit on `main` in `revision`. The workflow rejects revisions that are
 not ancestors of `main`. See [operations.md](operations.md) for incident and
 data rollback rules.
-
-Composio is not currently a Kusama dependency. The implemented connector path
-is an encrypted, project-scoped PostgreSQL connector executed in Modal, so no
-Composio API key is required.

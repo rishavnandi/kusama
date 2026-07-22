@@ -45,6 +45,10 @@ class PlanLimitError(Exception):
     pass
 
 
+class ExecutionLimitError(Exception):
+    pass
+
+
 class AgentThreadBusyError(Exception):
     pass
 
@@ -722,6 +726,12 @@ def submit_run(
             raise WorkspacePermissionError(
                 "Workspace write access is required"
             ) from error
+        if error.code == "P0001" and error.message in {
+            "Compute selection exceeds the account plan",
+            "Daily compute run limit reached",
+            "Concurrent compute run limit reached",
+        }:
+            raise ExecutionLimitError(error.message) from error
         if error.code in {"22023", "23503", "23514"}:
             raise ValueError("Invalid run command") from error
         raise
@@ -847,6 +857,78 @@ def mark_run_dispatched(run_id: str) -> None:
 
 
 @with_transient_retries
+def get_execution_policy(user_id: str) -> dict:
+    response = (
+        get_client().rpc("get_execution_policy", {"p_user_id": user_id}).execute()
+    )
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return an execution policy")
+    return response.data
+
+
+@with_transient_retries
+def mark_run_external_execution(run_id: str, execution_id: str, kind: str) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "mark_run_external_execution",
+            {
+                "p_run_id": run_id,
+                "p_execution_id": execution_id,
+                "p_execution_kind": kind,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Run is no longer executing")
+
+
+@with_transient_retries
+def reserve_agent_usage(user_id: str, project_id: str, dataset_version_id: str) -> dict:
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "reserve_agent_usage",
+                {
+                    "p_user_id": user_id,
+                    "p_project_id": project_id,
+                    "p_dataset_version_id": dataset_version_id,
+                },
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "P0001":
+            raise ExecutionLimitError(error.message) from error
+        raise
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not reserve agent usage")
+    return response.data
+
+
+@with_transient_retries
+def settle_agent_usage(
+    reservation_id: str,
+    status: str,
+    input_tokens: int,
+    output_tokens: int,
+    runtime_ms: int,
+) -> None:
+    get_client().rpc(
+        "settle_agent_usage",
+        {
+            "p_id": reservation_id,
+            "p_status": status,
+            "p_input_tokens": input_tokens,
+            "p_output_tokens": output_tokens,
+            "p_runtime_ms": runtime_ms,
+        },
+    ).execute()
+
+
+@with_transient_retries
 def list_pending_run_dispatches(limit: int = 100) -> list[dict]:
     response = (
         get_client()
@@ -873,7 +955,7 @@ def complete_product_run(run_id: str, result: dict) -> None:
     response = (
         get_client()
         .rpc(
-            "complete_product_run",
+            "complete_product_run_v2",
             {"p_run_id": run_id, "p_result": result},
         )
         .execute()

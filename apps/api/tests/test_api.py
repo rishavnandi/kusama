@@ -753,11 +753,15 @@ def test_agent_chat_streams_ndjson(monkeypatch, client):
         api,
         "get_dataset",
         lambda _version_id, _user_id, **options: (
-            access.append(options) or {"status": "ready"}
+            access.append(options)
+            or {
+                "status": "ready",
+                "datasets": {"project_id": "project-1"},
+            }
         ),
     )
 
-    async def stream(_version_id, _user_id, _prompt):
+    async def stream(_version_id, _user_id, _project_id, _prompt):
         yield {"type": "thread", "thread_id": "thread-1"}
         yield {"type": "delta", "content": "Hello"}
         yield {

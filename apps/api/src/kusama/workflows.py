@@ -10,7 +10,11 @@ import modal
 
 from kusama.datasets import query_dataset
 from kusama.operations import deliver_pending_notifications
-from kusama.product_execution import execute_python_analysis, execute_remote_product
+from kusama.product_execution import (
+    cancel_remote_execution,
+    execute_python_analysis,
+    execute_remote_product,
+)
 from kusama.run_logs import append_run_log
 from kusama.resilience import with_transient_retries
 from kusama.store import (
@@ -36,7 +40,9 @@ RUN_SUBMITTED_EVENT = "kusama/run.submitted"
 RUN_CANCELLED_EVENT = "kusama/run.cancelled"
 PROCESS_RETRIES = 3
 PROCESS_TIMEOUT = timedelta(minutes=20)
-RUN_TIMEOUT = timedelta(minutes=15)
+# Modal enforces each account-selected runtime. The durable workflow gets a
+# small cleanup margin beyond the longest supported run.
+RUN_TIMEOUT = timedelta(minutes=65)
 WORKSPACE_CONCURRENCY = int(os.environ.get("KUSAMA_INGESTION_CONCURRENCY", "2"))
 MODAL_APP_NAME = os.environ.get("KUSAMA_MODAL_APP_NAME", "kusama-ingestion")
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
@@ -358,6 +364,7 @@ async def process_run(ctx: inngest.Context) -> dict[str, str]:
         "deployment.promote",
         "prediction.batch",
         "connector.import",
+        "connector.action",
     }:
         result = await ctx.step.run(
             "execute-product-command", lambda: execute_remote_product(run)
@@ -406,6 +413,29 @@ finalize_run_failure = inngest_client.create_function(
 )(_finalize_run_failure)
 
 
+async def _cleanup_cancelled_run(ctx: inngest.Context) -> dict[str, str]:
+    original = ctx.event.data.get("event", {})
+    run_id = str(original.get("data", {}).get("run_id", ""))
+    user_id = str(original.get("data", {}).get("user_id", ""))
+    if not run_id or not user_id:
+        return {"run_id": run_id, "status": "ignored"}
+    run = await asyncio.to_thread(get_run_for_execution, run_id, user_id)
+    await asyncio.to_thread(cancel_remote_execution, run)
+    return {"run_id": run_id, "status": "cancelled"}
+
+
+cleanup_cancelled_run = inngest_client.create_function(
+    fn_id="cleanup-cancelled-run",
+    name="Terminate cancelled run compute",
+    trigger=inngest.TriggerEvent(
+        event="inngest/function.cancelled",
+        expression=f"event.data.function_id == '{process_run.id}'",
+    ),
+    idempotency="event.id",
+    retries=PROCESS_RETRIES,
+)(_cleanup_cancelled_run)
+
+
 @inngest_client.create_function(
     fn_id="deliver-run-notifications",
     name="Deliver run notifications",
@@ -441,5 +471,6 @@ functions = [
     reconcile_run_dispatches,
     process_run,
     finalize_run_failure,
+    cleanup_cancelled_run,
     deliver_run_notifications,
 ]
