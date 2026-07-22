@@ -21,5 +21,8 @@
   },
   "menuColor": "inverted-translucent",
   "menuAccent": "subtle",
-  "registries": {}
+  "registries": {
+    "@beui": "https://beui.dev/r/{name}.json",
+    "@dotmatrix": "https://dotmatrix.zzzzshawn.cloud/r/{name}.json"
+  }
 }

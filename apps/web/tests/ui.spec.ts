@@ -9,10 +9,12 @@ test("landing routes unauthenticated users to sign in", async ({ page }) => {
   await page.goto("/")
   await expect(page).toHaveTitle(/Kusama/)
   await expect(
-    page.getByRole("heading", { name: "From raw data to a deployed model." })
+    page.getByRole("heading", {
+      name: "Build models with an agent you can audit.",
+    })
   ).toBeVisible()
 
-  await page.getByRole("link", { name: "Explore the interface" }).click()
+  await page.getByRole("link", { name: "OPEN STUDIO" }).first().click()
   await expect(page).toHaveURL(/\/login$/)
   await expect(
     page.getByRole("heading", { name: "Sign in to your workspace" })

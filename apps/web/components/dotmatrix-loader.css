@@ -1,0 +1,50 @@
+/* Adapted from the open-source @dotmatrix/dotm-square-3 registry component. */
+.dmx-square {
+  display: inline-grid;
+  flex: none;
+  grid-template-columns: repeat(5, 1fr);
+  grid-template-rows: repeat(5, 1fr);
+  place-items: center;
+  vertical-align: middle;
+}
+
+.dmx-square-dot {
+  width: var(--dmx-dot-size, 4px);
+  height: var(--dmx-dot-size, 4px);
+  background: currentColor;
+  opacity: 0.18;
+}
+
+.dmx-square-dot-round {
+  border-radius: 999px;
+}
+
+.dmx-square-dot-hidden {
+  visibility: hidden;
+}
+
+.dmx-square-active .dmx-square-dot:not(.dmx-square-dot-hidden) {
+  animation: dmx-square-spiral 1.5s linear infinite;
+  animation-delay: calc(var(--dmx-order) * -42ms);
+}
+
+@keyframes dmx-square-spiral {
+  0%,
+  72%,
+  100% {
+    opacity: 0.14;
+  }
+  18% {
+    opacity: 1;
+  }
+  34% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dmx-square-active .dmx-square-dot:not(.dmx-square-dot-hidden) {
+    animation: none;
+    opacity: 0.58;
+  }
+}
