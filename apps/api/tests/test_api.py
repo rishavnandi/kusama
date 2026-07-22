@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from kusama import api
+from kusama import api, operations
 from kusama.auth import authenticated_user_id
 from kusama.store import (
     DatasetNotFoundError,
@@ -12,6 +12,8 @@ from kusama.store import (
 )
 
 USER_ID = "10000000-0000-0000-0000-000000000001"
+PROJECT_ID = "30000000-0000-0000-0000-000000000001"
+VERSION_ID = "50000000-0000-0000-0000-000000000001"
 
 
 @pytest.fixture
@@ -25,6 +27,80 @@ def test_legacy_multipart_upload_is_not_available(client):
     response = client.post("/datasets")
 
     assert response.status_code == 404
+
+
+def test_product_studio_uses_authorized_project_contract(monkeypatch, client):
+    monkeypatch.setattr(
+        api,
+        "get_product_studio",
+        lambda user_id, project_id: {
+            "user_id": user_id,
+            "project_id": project_id,
+            "runs": [],
+        },
+    )
+
+    response = client.get(f"/projects/{PROJECT_ID}/studio")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "user_id": USER_ID,
+        "project_id": PROJECT_ID,
+        "runs": [],
+    }
+
+
+def test_run_cancel_updates_ledger_and_propagates_event(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "control_run",
+        lambda user_id, run_id, action, reason: (
+            calls.append((user_id, run_id, action, reason))
+            or {"id": run_id, "status": "cancelled"}
+        ),
+    )
+
+    async def cancel(run_id, user_id):
+        calls.append(("event", run_id, user_id))
+
+    monkeypatch.setattr(api, "enqueue_run_cancellation", cancel)
+    response = client.post(
+        "/runs/60000000-0000-0000-0000-000000000001/cancel",
+        json={"reason": "No longer needed"},
+    )
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "cancelled"
+    assert calls[-1] == (
+        "event",
+        "60000000-0000-0000-0000-000000000001",
+        USER_ID,
+    )
+
+
+def test_run_retry_dispatches_a_new_attempt(monkeypatch, client):
+    calls = []
+    retried = {
+        "id": "60000000-0000-0000-0000-000000000002",
+        "project_id": PROJECT_ID,
+        "status": "queued",
+    }
+    monkeypatch.setattr(api, "control_run", lambda *_args: retried)
+
+    async def enqueue(run_id, user_id, project_id):
+        calls.append((run_id, user_id, project_id))
+
+    monkeypatch.setattr(api, "enqueue_run", enqueue)
+    monkeypatch.setattr(api, "mark_run_dispatched", lambda run_id: calls.append(run_id))
+    response = client.post(
+        "/runs/60000000-0000-0000-0000-000000000001/retry",
+        json={"reason": "Transient provider failure"},
+    )
+
+    assert response.status_code == 202
+    assert calls[0] == (retried["id"], USER_ID, PROJECT_ID)
+    assert calls[1] == retried["id"]
 
 
 @pytest.mark.parametrize(
@@ -67,9 +143,14 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
     monkeypatch.setattr(
         api,
         "create_dataset_upload_intent",
-        lambda name, filename, size, user_id, key: (
+        lambda name, filename, size, user_id, key, dataset_id: (
             captured.update(
-                name=name, filename=filename, size=size, user_id=user_id, key=key
+                name=name,
+                filename=filename,
+                size=size,
+                user_id=user_id,
+                key=key,
+                dataset_id=dataset_id,
             )
             or SimpleNamespace(
                 version_id="1f4cd7c5-34b8-4b27-98b5-71133ec69f1f",
@@ -111,6 +192,7 @@ def test_direct_upload_intent_and_completion(monkeypatch, client):
     assert intent.json()["upload_path"].endswith("original.csv")
     assert complete.status_code == 202
     assert captured["key"] == "upload-key-123456789"
+    assert captured["dataset_id"] is None
     assert captured["user_id"] == USER_ID
     assert captured["finalized_user_id"] == USER_ID
     assert captured["enqueued_version_id"] == intent.json()["version_id"]
@@ -156,13 +238,31 @@ def test_complete_upload_does_not_mark_unauthorized_version_failed(monkeypatch, 
     assert response.status_code == 404
 
 
-def test_cancel_upload_reports_when_completion_already_won(monkeypatch, client):
+def test_cancel_upload_cancels_dispatched_ingestion(monkeypatch, client):
+    calls = []
     monkeypatch.setattr(api, "cancel_dataset_upload", lambda *_args: False)
+
+    async def enqueue_cancel(version_id, user_id):
+        calls.append(("enqueue", version_id, user_id))
+
+    monkeypatch.setattr(api, "enqueue_dataset_cancellation", enqueue_cancel)
+    monkeypatch.setattr(
+        api,
+        "mark_dataset_ingestion_cancelled",
+        lambda version_id, user_id: calls.append(("mark", version_id, user_id)),
+    )
 
     response = client.delete("/datasets/20000000-0000-0000-0000-000000000001/upload")
 
-    assert response.status_code == 409
-    assert response.json() == {"detail": "Dataset upload is already being processed"}
+    assert response.status_code == 204
+    assert calls == [
+        ("mark", "20000000-0000-0000-0000-000000000001", USER_ID),
+        (
+            "enqueue",
+            "20000000-0000-0000-0000-000000000001",
+            USER_ID,
+        ),
+    ]
 
 
 def test_upload_requires_workspace_write_access(monkeypatch, client):
@@ -212,6 +312,84 @@ def test_reads_project_context(monkeypatch, client):
 
     assert response.status_code == 200
     assert response.json() == catalog
+
+
+def test_submit_run_uses_shared_command_interface_and_dispatches_once(
+    monkeypatch, client
+):
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "submit_command",
+        lambda submission, user_id: (
+            calls.append(("submit", submission.command.kind, user_id))
+            or {"id": "run-id", "status": "queued", "created": True}
+        ),
+    )
+
+    async def enqueue(run_id, user_id, project_id):
+        calls.append(("enqueue", run_id, user_id, project_id))
+
+    monkeypatch.setattr(api, "enqueue_run", enqueue)
+    monkeypatch.setattr(
+        api,
+        "mark_run_dispatched",
+        lambda run_id: calls.append(("dispatched", run_id)),
+    )
+
+    response = client.post(
+        "/runs",
+        json={
+            "project_id": PROJECT_ID,
+            "idempotency_key": "analysis-key-123456",
+            "command": {
+                "kind": "analysis.sql",
+                "dataset_version_id": VERSION_ID,
+                "name": "Churn summary",
+                "sql": "SELECT count(*) FROM dataset",
+            },
+        },
+    )
+
+    assert response.status_code == 202
+    assert response.json()["id"] == "run-id"
+    assert calls == [
+        ("submit", "analysis.sql", USER_ID),
+        ("enqueue", "run-id", USER_ID, PROJECT_ID),
+        ("dispatched", "run-id"),
+    ]
+
+
+def test_reads_version_history_comparison_lineage_and_distributions(
+    monkeypatch, client
+):
+    monkeypatch.setattr(api, "list_dataset_versions", lambda *_args: [{"id": "v1"}])
+    monkeypatch.setattr(
+        api,
+        "compare_dataset_versions",
+        lambda *_args: {"base_version": 1, "target_version": 2},
+    )
+    monkeypatch.setattr(
+        api, "get_dataset_lineage", lambda *_args: [{"relationship": "imported"}]
+    )
+    monkeypatch.setattr(
+        api,
+        "get_dataset_distributions",
+        lambda *_args: {"status": "complete", "columns": []},
+    )
+
+    assert client.get("/datasets/version-id/versions").json() == [{"id": "v1"}]
+    assert client.get("/datasets/version-id/compare/other-id").json() == {
+        "base_version": 1,
+        "target_version": 2,
+    }
+    assert client.get("/datasets/version-id/lineage").json() == [
+        {"relationship": "imported"}
+    ]
+    assert client.get("/datasets/version-id/distributions").json() == {
+        "status": "complete",
+        "columns": [],
+    }
 
 
 def test_creates_and_activates_projects(monkeypatch, client):
@@ -318,6 +496,110 @@ def test_create_project_preserves_workspace_not_found_message(monkeypatch, clien
     assert response.json() == {"detail": "Workspace not found"}
 
 
+def test_create_project_returns_conflict_when_plan_limit_is_reached(
+    monkeypatch, client
+):
+    monkeypatch.setattr(
+        api,
+        "create_project",
+        lambda *_args: (_ for _ in ()).throw(
+            api.PlanLimitError("Project plan limit reached")
+        ),
+    )
+
+    response = client.post(
+        "/projects", json={"workspace_id": "workspace-1", "name": "Project"}
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Project plan limit reached"}
+
+
+def test_billing_checkout_links_subscription_to_account(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        operations,
+        "get_active_project",
+        lambda _user_id: SimpleNamespace(workspace_id="workspace-1", role="owner"),
+    )
+    monkeypatch.setenv("STRIPE_PRICE_ID", "price-pro")
+    monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
+    monkeypatch.setattr(
+        operations.stripe.checkout.Session,
+        "create",
+        lambda **values: (
+            calls.append(values) or SimpleNamespace(url="https://checkout")
+        ),
+    )
+
+    response = client.post("/billing/checkout")
+
+    assert response.json() == {"url": "https://checkout"}
+    assert calls[0]["client_reference_id"] == USER_ID
+    assert calls[0]["subscription_data"]["metadata"] == {
+        "user_id": USER_ID,
+        "workspace_id": "workspace-1",
+    }
+
+
+def test_billing_webhook_downgrades_cancelled_subscription(monkeypatch, client):
+    writes = []
+
+    class Query:
+        def __init__(self, table):
+            self.table = table
+
+        def upsert(self, values):
+            writes.append((self.table, values))
+            return self
+
+        def execute(self):
+            return SimpleNamespace(data=[])
+
+    class Client:
+        def table(self, name):
+            return Query(name)
+
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    monkeypatch.setattr(operations, "get_client", Client)
+    monkeypatch.setattr(
+        operations.stripe.Webhook,
+        "construct_event",
+        lambda *_args: {
+            "type": "customer.subscription.deleted",
+            "data": {
+                "object": {
+                    "id": "sub-1",
+                    "customer": "cus-1",
+                    "status": "canceled",
+                    "metadata": {
+                        "user_id": USER_ID,
+                        "workspace_id": "workspace-1",
+                    },
+                }
+            },
+        },
+    )
+
+    response = client.post(
+        "/billing/webhooks/stripe",
+        content=b"{}",
+        headers={"stripe-signature": "signature"},
+    )
+
+    assert response.json() == {"received": True}
+    assert writes[0] == (
+        "account_entitlements",
+        {
+            "user_id": USER_ID,
+            "plan": "free",
+            "subscription_status": "canceled",
+            "stripe_customer_id": "cus-1",
+            "stripe_subscription_id": "sub-1",
+        },
+    )
+
+
 def test_read_dataset_only_maps_missing_versions_to_not_found(monkeypatch, client):
     def missing(_version_id, _user_id):
         raise DatasetNotFoundError("missing")
@@ -351,6 +633,105 @@ def test_run_query_only_maps_missing_versions_to_not_found(monkeypatch, client):
     )
 
     assert response.status_code == 404
+
+
+def test_browse_dataset_forwards_bounded_server_side_controls(monkeypatch, client):
+    captured = {}
+    monkeypatch.setattr(
+        api,
+        "get_dataset",
+        lambda *_args: {
+            "status": "ready",
+            "dataset_columns": [{"name": "segment"}, {"name": "revenue"}],
+        },
+    )
+    monkeypatch.setattr(
+        api,
+        "get_normalized_signed_url",
+        lambda *_args: "https://storage.test/dataset.parquet?token=signed",
+    )
+    monkeypatch.setattr(
+        api,
+        "browse_dataset",
+        lambda path, columns, **controls: (
+            captured.update(path=str(path), columns=columns, **controls)
+            or {
+                "total_rows": 1,
+                "offset": controls["offset"],
+                "limit": controls["limit"],
+                "rows": [{"segment": "enterprise", "revenue": 42}],
+            }
+        ),
+    )
+
+    response = client.get(
+        "/datasets/20000000-0000-0000-0000-000000000001/rows",
+        params={
+            "offset": 20,
+            "limit": 20,
+            "sort_by": "revenue",
+            "sort_order": "desc",
+            "filter_column": "segment",
+            "filter_value": "enterprise",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [{"segment": "enterprise", "revenue": 42}]
+    assert captured == {
+        "path": "https://storage.test/dataset.parquet?token=signed",
+        "columns": ["segment", "revenue"],
+        "offset": 20,
+        "limit": 20,
+        "sort_by": "revenue",
+        "sort_order": "desc",
+        "filter_column": "segment",
+        "filter_value": "enterprise",
+    }
+
+
+def test_browse_dataset_falls_back_when_remote_parquet_is_unavailable(
+    monkeypatch, client, tmp_path
+):
+    local = tmp_path / "dataset.parquet"
+    local.write_bytes(b"parquet")
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "get_dataset",
+        lambda *_args: {
+            "status": "ready",
+            "dataset_columns": [{"name": "id"}],
+        },
+    )
+    monkeypatch.setattr(
+        api, "get_normalized_signed_url", lambda *_args: "https://storage.test/file"
+    )
+
+    class Download:
+        name = str(local)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    monkeypatch.setattr(api, "download_normalized", lambda *_args: Download())
+
+    def browse(path, _columns, **_controls):
+        calls.append(str(path))
+        if str(path).startswith("https://"):
+            raise api.DatasetRemoteAccessError("httpfs unavailable")
+        return {"total_rows": 1, "offset": 0, "limit": 100, "rows": [{"id": 1}]}
+
+    monkeypatch.setattr(api, "browse_dataset", browse)
+
+    response = client.get("/datasets/20000000-0000-0000-0000-000000000001/rows")
+
+    assert response.status_code == 200
+    assert response.json()["rows"] == [{"id": 1}]
+    assert calls == ["https://storage.test/file", str(local)]
 
 
 def test_run_query_surfaces_backend_failures(monkeypatch, client):

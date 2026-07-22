@@ -1,0 +1,151 @@
+name: deploy production
+
+on:
+  workflow_run:
+    workflows: [ci]
+    branches: [main]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      revision:
+        description: Full commit SHA from main; defaults to the current main revision
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      sha: ${{ steps.revision.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: revision
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REF: ${{ github.ref }}
+          REQUESTED_SHA: ${{ inputs.revision || github.event.workflow_run.head_sha || github.sha }}
+        run: |
+          DEPLOY_SHA=$(git rev-parse --verify "$REQUESTED_SHA^{commit}")
+          if [ "$EVENT_NAME" = "workflow_run" ]; then
+            test "$DEPLOY_SHA" = "$(git rev-parse origin/main)"
+          else
+            test "$EVENT_REF" = "refs/heads/main"
+            git merge-base --is-ancestor "$DEPLOY_SHA" origin/main
+          fi
+          echo "sha=$DEPLOY_SHA" >> "$GITHUB_OUTPUT"
+
+  database:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+        working-directory: apps/web
+      - name: Link production Supabase project
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+        run: >-
+          apps/web/node_modules/.bin/supabase link
+          --project-ref "$SUPABASE_PROJECT_ID"
+          --password "$SUPABASE_DB_PASSWORD"
+          --yes
+      - name: Apply pending migrations
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: >-
+          apps/web/node_modules/.bin/supabase db push
+          --linked
+          --password "$SUPABASE_DB_PASSWORD"
+          --yes
+
+  modal:
+    needs: [prepare, database]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - run: uv sync --locked
+        working-directory: apps/api
+      - run: uv run modal deploy -m kusama.modal_ingestion --env production
+        working-directory: apps/api
+      - run: uv run modal deploy -m kusama.modal_product --env production
+        working-directory: apps/api
+
+  api:
+    needs: [prepare, modal]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    steps:
+      - name: Configure VPS SSH
+        env:
+          VPS_SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          VPS_SSH_KNOWN_HOSTS: ${{ secrets.VPS_SSH_KNOWN_HOSTS }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$VPS_SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$VPS_SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/id_ed25519 ~/.ssh/known_hosts
+      - name: Deploy API and Caddy
+        env:
+          DEPLOY_SHA: ${{ needs.prepare.outputs.sha }}
+          VPS_SSH_HOST: ${{ secrets.VPS_SSH_HOST }}
+          VPS_SSH_USER: ${{ secrets.VPS_SSH_USER }}
+        run: |
+          ssh -o BatchMode=yes -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            "$VPS_SSH_USER@$VPS_SSH_HOST" \
+            "cd /opt/kusama/repo && \
+             git fetch origin main && \
+             git checkout --detach '$DEPLOY_SHA' && \
+             docker compose --env-file /opt/kusama/.env -f deploy/compose.production.yaml up -d --build --remove-orphans && \
+             docker image prune -f"
+      - name: Verify public health endpoint
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+        run: curl --fail --show-error --retry 12 --retry-all-errors --retry-delay 5 "$API_BASE_URL/health"
+      - name: Sync Inngest functions
+        env:
+          API_BASE_URL: ${{ vars.API_BASE_URL }}
+          INNGEST_API_KEY: ${{ secrets.INNGEST_API_KEY }}
+        run: |
+          curl --fail --show-error \
+            --request POST \
+            --header "Authorization: Bearer $INNGEST_API_KEY" \
+            --header "Content-Type: application/json" \
+            --data "$(jq -nc --arg url "$API_BASE_URL/api/inngest" '{url: $url}')" \
+            https://api.inngest.com/v2/apps/kusama/syncs

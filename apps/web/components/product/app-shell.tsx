@@ -1,23 +1,17 @@
 "use client"
 
-import type { ComponentType, ReactNode } from "react"
+import type { ReactNode } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import {
-  RiBox3Line,
-  RiDatabase2Line,
-  RiFlaskLine,
-  RiHome5Line,
-  RiLogoutBoxRLine,
-  RiMenuLine,
-  RiRobot2Line,
-} from "@remixicon/react"
+import { RiLogoutBoxRLine, RiMenuLine } from "@remixicon/react"
 
 import { logout } from "@/app/auth/actions"
 import { BrandMark } from "@/components/brand-mark"
 import { ProjectCatalogProvider } from "@/components/product/project-catalog-context"
 import { ProjectSwitcher } from "@/components/product/project-switcher"
 import { buttonVariants } from "@/components/ui/button"
+import type { MatrixGlyphName } from "@/components/ui/matrix-glyph"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import {
   Sheet,
   SheetContent,
@@ -37,21 +31,27 @@ import { cn } from "@/lib/utils"
 type NavItem = {
   label: string
   href?: string
-  icon: ComponentType<{ className?: string }>
+  icon: MatrixGlyphName
 }
 
 const navigation: NavItem[] = [
-  { label: "Overview", href: "/overview", icon: RiHome5Line },
-  { label: "Datasets", href: "/overview#datasets", icon: RiDatabase2Line },
-  { label: "Analysis", href: "/overview#analyses", icon: RiRobot2Line },
-  { label: "Experiments", icon: RiFlaskLine },
-  { label: "Models", icon: RiBox3Line },
+  { label: "Overview", href: "/overview", icon: "overview" },
+  { label: "Datasets", href: "/overview#datasets", icon: "database" },
+  { label: "Analysis", href: "/overview#analyses", icon: "agent" },
+  { label: "Experiments", href: "/studio#experiments", icon: "experiment" },
+  { label: "Models", href: "/studio#models", icon: "model" },
+  { label: "Deployments", href: "/studio#deployments", icon: "deploy" },
+  { label: "Settings", href: "/settings", icon: "settings" },
 ]
 
 function isActive(pathname: string, item: NavItem) {
   if (item.label === "Overview") return pathname === "/overview"
   if (item.label === "Datasets") return pathname.startsWith("/datasets")
   if (item.label === "Analysis") return pathname.startsWith("/analysis")
+  if (["Experiments", "Models", "Deployments"].includes(item.label)) {
+    return pathname.startsWith("/studio")
+  }
+  if (item.label === "Settings") return pathname.startsWith("/settings")
   return false
 }
 
@@ -64,7 +64,6 @@ function Navigation({ compact = false }: { compact?: boolean }) {
       aria-label="Studio navigation"
     >
       {navigation.map((item) => {
-        const Icon = item.icon
         const active = isActive(pathname, item)
         const className = cn(
           "flex h-9 items-center gap-3 border-l border-transparent px-3 font-mono text-[11px] text-muted-foreground transition-colors",
@@ -74,7 +73,12 @@ function Navigation({ compact = false }: { compact?: boolean }) {
         )
         const content = (
           <>
-            <Icon />
+            <MatrixGlyph
+              name={item.icon}
+              size={18}
+              dotSize={1.5}
+              animated={active}
+            />
             {!compact && <span>{item.label}</span>}
           </>
         )
@@ -149,9 +153,24 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
             </Link>
           ))
         )}
-        <p className="mt-2 pl-3 text-muted-foreground/50">› Experiments</p>
-        <p className="pl-3 text-muted-foreground/50">› Models</p>
-        <p className="pl-3 text-muted-foreground/50">› Deployments</p>
+        <Link
+          href="/studio#experiments"
+          className="mt-2 pl-3 text-muted-foreground hover:text-foreground"
+        >
+          › Experiments
+        </Link>
+        <Link
+          href="/studio#models"
+          className="pl-3 text-muted-foreground hover:text-foreground"
+        >
+          › Models
+        </Link>
+        <Link
+          href="/studio#deployments"
+          className="pl-3 text-muted-foreground hover:text-foreground"
+        >
+          › Deployments
+        </Link>
       </div>
     </div>
   )

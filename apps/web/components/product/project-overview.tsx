@@ -3,16 +3,12 @@
 import Link from "next/link"
 import { useEffect } from "react"
 import { useRouter } from "next/navigation"
-import {
-  RiArrowRightLine,
-  RiDatabase2Line,
-  RiHistoryLine,
-  RiRobot2Line,
-} from "@remixicon/react"
+import { RiArrowRightLine } from "@remixicon/react"
 
 import { useProjectCatalog } from "@/components/product/project-catalog-context"
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { createClient } from "@/lib/supabase/client"
 
 function formatTimestamp(value: string) {
@@ -110,7 +106,12 @@ export function ProjectOverview() {
         <div className="min-w-0">
           <section id="datasets" className="border-b p-5 sm:p-8">
             <div className="mb-5 flex items-center gap-3">
-              <RiDatabase2Line className="text-primary" />
+              <MatrixGlyph
+                name="database"
+                size={22}
+                dotSize={2}
+                className="text-primary"
+              />
               <div>
                 <h2 className="text-lg font-medium">Datasets</h2>
                 <p className="font-mono text-[9px] text-muted-foreground">
@@ -174,7 +175,13 @@ export function ProjectOverview() {
 
           <section id="analyses" className="p-5 sm:p-8">
             <div className="mb-5 flex items-center gap-3">
-              <RiRobot2Line className="text-primary" />
+              <MatrixGlyph
+                name="agent"
+                size={22}
+                dotSize={2}
+                animated
+                className="text-primary"
+              />
               <div>
                 <h2 className="text-lg font-medium">Analyses</h2>
                 <p className="font-mono text-[9px] text-muted-foreground">
@@ -213,7 +220,12 @@ export function ProjectOverview() {
 
         <aside className="border-t p-5 sm:p-8 xl:border-t-0 xl:border-l">
           <div className="mb-5 flex items-center gap-3">
-            <RiHistoryLine className="text-primary" />
+            <MatrixGlyph
+              name="history"
+              size={22}
+              dotSize={2}
+              className="text-primary"
+            />
             <div>
               <h2 className="text-lg font-medium">Recent activity</h2>
               <p className="font-mono text-[9px] text-muted-foreground">

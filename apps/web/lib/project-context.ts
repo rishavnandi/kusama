@@ -48,6 +48,13 @@ export type ProjectCatalog = {
   datasets: DatasetResource[]
   analyses: AnalysisResource[]
   activity: ActivityResource[]
+  entitlement: {
+    plan: "free" | "pro"
+    workspace_limit: number
+    project_limit: number
+    workspaces_used: number
+    projects_used: number
+  }
 }
 
 export async function getProjectCatalog(

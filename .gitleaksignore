@@ -1,0 +1,2 @@
+# Test-only idempotency key fixture; not a credential.
+f56fda0a8e83be776ac2ca996db5a77381c95586:apps/api/tests/test_commands.py:generic-api-key:60

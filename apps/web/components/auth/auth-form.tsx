@@ -29,7 +29,7 @@ export function AuthForm({
           type="email"
           autoComplete="email"
           required
-          disabled={pending}
+          disabled={pending || Boolean(state?.message)}
           placeholder="you@example.com"
         />
       </label>
@@ -43,7 +43,7 @@ export function AuthForm({
           autoComplete={isLogin ? "current-password" : "new-password"}
           minLength={6}
           required
-          disabled={pending}
+          disabled={pending || Boolean(state?.message)}
         />
       </label>
       {state?.error && (
@@ -54,13 +54,32 @@ export function AuthForm({
           {state.error}
         </p>
       )}
-      <Button type="submit" className="w-full" disabled={pending}>
+      {state?.message && (
+        <p
+          role="status"
+          aria-live="polite"
+          className="border border-primary/40 p-3 text-xs text-primary"
+        >
+          {state.message}
+        </p>
+      )}
+      <Button
+        type="submit"
+        className="w-full"
+        disabled={pending || Boolean(state?.message)}
+      >
         {pending ? (
           <RiLoader4Line className="animate-spin" data-icon="inline-start" />
         ) : (
           <RiArrowRightLine data-icon="inline-start" />
         )}
-        {pending ? "Working…" : isLogin ? "Sign in" : "Create account"}
+        {pending
+          ? "Working…"
+          : state?.message
+            ? "Confirmation sent"
+            : isLogin
+              ? "Sign in"
+              : "Create account"}
       </Button>
       <p className="text-center text-xs text-muted-foreground">
         {isLogin ? "New to Kusama?" : "Already have an account?"}{" "}

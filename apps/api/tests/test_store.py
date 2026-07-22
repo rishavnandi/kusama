@@ -7,6 +7,7 @@ import pytest
 from kusama import store
 from kusama.store import (
     DatasetNotFoundError,
+    PlanLimitError,
     ProjectContext,
     WorkspacePermissionError,
 )
@@ -193,23 +194,72 @@ def test_get_project_catalog_uses_authorized_service_rpc(monkeypatch):
         "datasets": [],
         "analyses": [],
         "activity": [],
+        "entitlement": {
+            "plan": "free",
+            "workspace_limit": 1,
+            "project_limit": 1,
+            "workspaces_used": 1,
+            "projects_used": 1,
+        },
     }
 
     class Rpc:
+        def __init__(self, data):
+            self.data = data
+
         def execute(self):
-            return SimpleNamespace(data=catalog)
+            return SimpleNamespace(data=self.data)
 
     class Client:
         def rpc(self, name, values):
             calls.append((name, values))
-            return Rpc()
+            if name == "get_project_catalog":
+                return Rpc(
+                    {
+                        key: value
+                        for key, value in catalog.items()
+                        if key != "entitlement"
+                    }
+                )
+            if name == "get_account_entitlement":
+                return Rpc(catalog["entitlement"])
+            return Rpc([])
 
     monkeypatch.setattr(store, "get_client", Client)
 
     assert store.get_project_catalog("user-id") == catalog
     assert calls == [
         ("get_project_catalog", {"p_user_id": "user-id"}),
+        ("get_account_entitlement", {"p_user_id": "user-id"}),
+        (
+            "list_project_saved_analyses",
+            {"p_user_id": "user-id", "p_project_id": "project-id"},
+        ),
     ]
+
+
+def test_project_mutations_map_plan_limit_errors(monkeypatch):
+    class Rpc:
+        def execute(self):
+            from postgrest.exceptions import APIError
+
+            raise APIError(
+                {
+                    "code": "P0001",
+                    "message": "Project plan limit reached",
+                    "hint": None,
+                    "details": None,
+                }
+            )
+
+    class Client:
+        def rpc(self, _name, _values):
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    with pytest.raises(PlanLimitError, match="Project plan limit reached"):
+        store.create_project("user-id", "workspace-id", "Second")
 
 
 def test_project_mutations_call_scoped_database_functions(monkeypatch):
@@ -749,6 +799,131 @@ def test_cancel_upload_resumes_cleanup_from_cancelling_state(monkeypatch):
     assert client.events[1][1]["upload_status"] == "cancelled"
 
 
+def test_records_durable_ingestion_progress_and_checksum(monkeypatch):
+    client = UploadLifecycleClient([[{"id": "version-id"}], [{"id": "version-id"}]])
+    monkeypatch.setattr(store, "get_client", lambda: client)
+
+    store.record_dataset_ingestion_step(
+        "version-id",
+        "validating",
+        20,
+        run_id="run-id",
+        source_checksum="a" * 64,
+    )
+
+    assert client.updates[0][0].keys() == {"ingestion_started_at"}
+    assert client.updates[1][0] == {
+        "ingestion_step": "validating",
+        "ingestion_progress": 20,
+        "ingestion_run_id": "run-id",
+        "source_checksum": "a" * 64,
+    }
+
+
+def test_finalizes_ingestion_through_transactional_rpc(monkeypatch):
+    calls = []
+
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(data=True)
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    store.finalize_dataset_ingestion(
+        "version-id",
+        {"row_count": 1, "columns": []},
+        [{"id": 1}],
+    )
+
+    assert calls == [
+        (
+            "finalize_dataset_ingestion",
+            {
+                "p_version_id": "version-id",
+                "p_profile": {"row_count": 1, "columns": []},
+                "p_preview": [{"id": 1}],
+            },
+        )
+    ]
+
+
+def test_version_upload_intent_targets_existing_dataset(monkeypatch):
+    calls = []
+
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(
+                data=[
+                    {
+                        "version_id": "version-2",
+                        "dataset_id": "dataset-id",
+                        "upload_path": "workspace/dataset-id/version-2/original.csv",
+                        "source_format": "csv",
+                        "status": "processing",
+                    }
+                ]
+            )
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+    monkeypatch.setattr(
+        store,
+        "get_active_project",
+        lambda _user_id: pytest.fail("version uploads authorize through their dataset"),
+    )
+
+    intent = store.create_dataset_upload_intent(
+        "Customers",
+        "customers.csv",
+        128,
+        "user-id",
+        "upload-key-123456789",
+        dataset_id="dataset-id",
+    )
+
+    assert intent.version_id == "version-2"
+    assert calls[0][0] == "create_dataset_version_upload_intent"
+    assert calls[0][1]["p_dataset_id"] == "dataset-id"
+
+
+def test_cancels_active_ingestion_after_authorization(monkeypatch):
+    calls = []
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=True))
+
+    client = Client()
+    access = []
+    monkeypatch.setattr(store, "get_client", lambda: client)
+    monkeypatch.setattr(
+        store,
+        "get_dataset",
+        lambda version_id, user_id, **options: (
+            access.append((version_id, user_id, options))
+            or upload_dataset(
+                failure_category=None,
+                ingestion_started_at="2026-07-18T10:00:00+00:00",
+            )
+        ),
+    )
+
+    store.mark_dataset_ingestion_cancelled("version-id", "user-id")
+
+    assert access == [("version-id", "user-id", {"write": True})]
+    assert calls == [("cancel_dataset_ingestion", {"p_version_id": "version-id"})]
+
+
 def test_download_normalized_streams_signed_url_to_temporary_file(monkeypatch):
     events: list[tuple] = []
     client = PersistenceClient(events)
@@ -790,7 +965,7 @@ def test_download_normalized_rejects_non_ready_dataset_without_download(
     )
     monkeypatch.setattr(
         store,
-        "_download_storage_object",
+        "download_storage_object",
         lambda *args: downloads.append(args),
     )
 
@@ -798,78 +973,3 @@ def test_download_normalized_rejects_non_ready_dataset_without_download(
         store.download_normalized("version-id", "user-id")
 
     assert downloads == []
-
-
-def test_process_dataset_version_profiles_and_marks_ready(monkeypatch):
-    events = []
-    access = []
-
-    class Bucket:
-        def upload(self, path, source, options):
-            events.append(("upload", path, source.exists(), options["upsert"]))
-
-    class Table:
-        def __init__(self, name):
-            self.name = name
-
-        def delete(self):
-            events.append(("delete", self.name))
-            return self
-
-        def insert(self, values):
-            events.append(("insert", self.name, values))
-            return self
-
-        def update(self, values):
-            events.append(("update", self.name, values))
-            return self
-
-        def eq(self, *_args):
-            return self
-
-        def execute(self):
-            return SimpleNamespace(data=[])
-
-    class Client:
-        class Storage:
-            def from_(self, _bucket):
-                return Bucket()
-
-        storage = Storage()
-
-        def table(self, name):
-            return Table(name)
-
-    monkeypatch.setattr(
-        store,
-        "get_dataset",
-        lambda _version_id, _user_id, **options: (
-            access.append(options)
-            or {
-                "status": "processing",
-                "source_format": "csv",
-                "source_path": "source.csv",
-                "normalized_path": "normalized.parquet",
-            }
-        ),
-    )
-    monkeypatch.setattr(
-        store,
-        "_download_storage_object",
-        lambda _path, destination: destination.write_text("id\n1\n"),
-    )
-    monkeypatch.setattr(store, "get_client", lambda: Client())
-
-    result = store.process_dataset_version("version-id", "user-id")
-
-    assert result == "version-id"
-    assert access == [{"write": True}]
-    assert ("upload", "normalized.parquet", True, "true") in events
-    ready = next(
-        event[2]
-        for event in events
-        if event[0] == "update" and event[1] == "dataset_versions"
-    )
-    assert ready["status"] == "ready"
-    assert ready["row_count"] == 1
-    assert ready["updated_at"]

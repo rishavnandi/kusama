@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 from hashlib import sha256
@@ -8,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import NamedTemporaryFile
 from urllib.request import urlopen
 from uuid import UUID
 
@@ -16,10 +17,11 @@ from postgrest.exceptions import APIError
 from supabase import Client, create_client
 from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixed
 
-from kusama.datasets import profile_dataset
 from kusama.resilience import retry_transient, with_transient_retries
 
 BUCKET = "datasets"
+ARTIFACT_BUCKET = "artifacts"
+MAX_DISTRIBUTION_BYTES = 2 * 1024 * 1024
 logger = logging.getLogger(__name__)
 
 
@@ -36,6 +38,10 @@ class ProjectNotFoundError(Exception):
 
 
 class WorkspaceNotFoundError(Exception):
+    pass
+
+
+class PlanLimitError(Exception):
     pass
 
 
@@ -94,7 +100,27 @@ def get_project_catalog(user_id: str) -> dict:
     response = get_client().rpc("get_project_catalog", {"p_user_id": user_id}).execute()
     if response is None or not response.data:
         raise RuntimeError("Supabase did not return a project catalog")
-    return response.data
+    catalog = response.data
+    entitlement = (
+        get_client().rpc("get_account_entitlement", {"p_user_id": user_id}).execute()
+    )
+    if entitlement is None or not entitlement.data:
+        raise RuntimeError("Supabase did not return account entitlements")
+    catalog["entitlement"] = entitlement.data
+    saved = (
+        get_client()
+        .rpc(
+            "list_project_saved_analyses",
+            {
+                "p_user_id": user_id,
+                "p_project_id": catalog["active"]["project_id"],
+            },
+        )
+        .execute()
+    )
+    if saved and saved.data:
+        catalog["analyses"] = [*saved.data, *catalog["analyses"]]
+    return catalog
 
 
 @with_transient_retries
@@ -126,6 +152,11 @@ def _project_rpc(name: str, values: dict) -> object:
             raise WorkspacePermissionError(
                 "Workspace write access is required"
             ) from error
+        if error.code == "P0001" and error.message in {
+            "Workspace plan limit reached",
+            "Project plan limit reached",
+        }:
+            raise PlanLimitError(error.message) from error
         if error.code in {"22023", "22P02", "23514"}:
             raise ValueError("Invalid project request") from error
         raise
@@ -188,32 +219,40 @@ def create_dataset_upload_intent(
     size_bytes: int,
     user_id: str,
     idempotency_key: str,
+    dataset_id: str | None = None,
 ) -> DatasetUploadIntent:
-    project = get_active_project(user_id)
-    if project.role not in {"owner", "editor"}:
-        raise WorkspacePermissionError("Workspace write access is required")
+    project = None
+    scope = dataset_id
+    if dataset_id is None:
+        project = get_active_project(user_id)
+        if project.role not in {"owner", "editor"}:
+            raise WorkspacePermissionError("Workspace write access is required")
+        scope = project.project_id
     extension = Path(source_filename).suffix.lower()
-    scoped_key = sha256(
-        f"{user_id}:{project.project_id}:{idempotency_key}".encode()
-    ).hexdigest()
+    scoped_key = sha256(f"{user_id}:{scope}:{idempotency_key}".encode()).hexdigest()
     try:
-        response = (
-            get_client()
-            .rpc(
-                "create_dataset_upload_intent",
-                {
-                    "p_user_id": user_id,
-                    "p_workspace_id": project.workspace_id,
-                    "p_project_id": project.project_id,
-                    "p_name": name,
-                    "p_source_filename": source_filename,
-                    "p_source_format": extension.removeprefix("."),
-                    "p_size_bytes": size_bytes,
-                    "p_upload_key": scoped_key,
-                },
-            )
-            .execute()
+        rpc_name = (
+            "create_dataset_version_upload_intent"
+            if dataset_id
+            else "create_dataset_upload_intent"
         )
+        values = {
+            "p_user_id": user_id,
+            "p_name": name,
+            "p_source_filename": source_filename,
+            "p_source_format": extension.removeprefix("."),
+            "p_size_bytes": size_bytes,
+            "p_upload_key": scoped_key,
+        }
+        if dataset_id:
+            values["p_dataset_id"] = dataset_id
+        else:
+            assert project is not None
+            values.update(
+                p_workspace_id=project.workspace_id,
+                p_project_id=project.project_id,
+            )
+        response = get_client().rpc(rpc_name, values).execute()
     except APIError as error:
         if error.code == "42501":
             raise WorkspacePermissionError(
@@ -229,6 +268,10 @@ def create_dataset_upload_intent(
     )
     if not data:
         raise RuntimeError("Supabase did not return a dataset upload intent")
+    get_client().rpc(
+        "claim_dataset_version_creator",
+        {"p_version_id": data["version_id"], "p_user_id": user_id},
+    ).execute()
     return DatasetUploadIntent(
         version_id=str(data["version_id"]),
         dataset_id=str(data["dataset_id"]),
@@ -368,73 +411,99 @@ def mark_dataset_failed(version_id: str, message: str) -> None:
     ).eq("id", version_id).execute()
 
 
-def process_dataset_version(version_id: str, user_id: str) -> str:
+@with_transient_retries
+def record_dataset_ingestion_step(
+    version_id: str,
+    step: str,
+    percentage: int,
+    *,
+    run_id: str | None = None,
+    source_checksum: str | None = None,
+) -> None:
+    values: dict[str, object] = {
+        "ingestion_step": step,
+        "ingestion_progress": percentage,
+    }
+    if run_id is not None:
+        values["ingestion_run_id"] = run_id
+        get_client().table("dataset_versions").update(
+            {"ingestion_started_at": datetime.now(timezone.utc).isoformat()}
+        ).eq("id", version_id).eq("status", "processing").is_(
+            "ingestion_started_at", "null"
+        ).execute()
+    if source_checksum is not None:
+        values["source_checksum"] = source_checksum
+    response = (
+        get_client()
+        .table("dataset_versions")
+        .update(values)
+        .eq("id", version_id)
+        .eq("status", "processing")
+        .select("id")
+        .execute()
+    )
+    if not response or not response.data:
+        raise ValueError("Dataset ingestion is not active")
+
+
+@with_transient_retries
+def finalize_dataset_ingestion(
+    version_id: str,
+    profile: dict,
+    preview: list[dict],
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "finalize_dataset_ingestion",
+            {
+                "p_version_id": version_id,
+                "p_profile": profile,
+                "p_preview": preview,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Dataset ingestion is not active")
+
+
+@with_transient_retries
+def mark_dataset_ingestion_failed(
+    version_id: str,
+    message: str,
+    failure_code: str = "internal",
+) -> None:
+    get_client().rpc(
+        "fail_dataset_ingestion",
+        {
+            "p_version_id": version_id,
+            "p_error_message": message,
+            "p_failure_code": failure_code,
+        },
+    ).execute()
+
+
+@with_transient_retries
+def mark_dataset_ingestion_cancelled(version_id: str, user_id: str) -> None:
     dataset = get_dataset(version_id, user_id, write=True)
     if dataset["status"] == "ready":
-        return version_id
-
-    extension = f".{dataset['source_format']}"
-    with TemporaryDirectory() as directory:
-        source = Path(directory) / f"source{extension}"
-        normalized = Path(directory) / "normalized.parquet"
-        _download_storage_object(dataset["source_path"], source)
-        profile = profile_dataset(source, normalized)
-
-        client = get_client()
-        retry_transient(
-            lambda: client.storage.from_(BUCKET).upload(
-                dataset["normalized_path"],
-                normalized,
-                {
-                    "content-type": "application/vnd.apache.parquet",
-                    "upsert": "true",
-                },
-            )
+        raise ValueError("Dataset ingestion has already completed")
+    if dataset.get("failure_category") == "cancelled":
+        return
+    response = (
+        get_client()
+        .rpc(
+            "cancel_dataset_ingestion",
+            {"p_version_id": version_id},
         )
-        retry_transient(
-            lambda: (
-                client.table("dataset_columns")
-                .delete()
-                .eq("dataset_version_id", version_id)
-                .execute()
-            )
-        )
-        if profile.columns:
-            client.table("dataset_columns").insert(
-                [
-                    {
-                        "dataset_version_id": version_id,
-                        "position": position,
-                        "name": column.name,
-                        "data_type": column.type,
-                        "null_percentage": column.null_percentage,
-                        "unique_count": column.unique_count,
-                        "sample": column.sample,
-                    }
-                    for position, column in enumerate(profile.columns)
-                ]
-            ).execute()
-        retry_transient(
-            lambda: (
-                client.table("dataset_versions")
-                .update(
-                    {
-                        "status": "ready",
-                        "error_message": None,
-                        "updated_at": datetime.now(timezone.utc).isoformat(),
-                        "row_count": profile.row_count,
-                        "column_count": profile.column_count,
-                        "size_bytes": profile.size_bytes,
-                        "completeness": profile.completeness,
-                        "duplicate_percentage": profile.duplicate_percentage,
-                        "preview": profile.preview,
-                    }
-                )
-                .eq("id", version_id)
-                .execute()
-            )
-        )
-    return version_id
+        .execute()
+    )
+    if response and response.data is True:
+        return
+    current = get_dataset(version_id, user_id, write=True)
+    if current.get("failure_category") != "cancelled":
+        raise ValueError("Dataset ingestion has already completed")
 
 
 def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
@@ -444,7 +513,7 @@ def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
             get_client()
             .table("dataset_versions")
             .select(
-                "*,datasets!inner(name,slug,projects!inner(workspace_id,archived_at)),"
+                "*,datasets!inner(name,slug,project_id,projects!inner(workspace_id,archived_at)),"
                 "dataset_columns(*)"
             )
             .eq("id", version_id)
@@ -488,13 +557,396 @@ def list_dataset_versions(version_id: str, user_id: str) -> list[dict]:
             .table("dataset_versions")
             .select(
                 "id,version_number,status,row_count,column_count,completeness,"
-                "duplicate_percentage,created_at"
+                "duplicate_percentage,health_status,source_filename,source_format,"
+                "size_bytes,created_by,parent_version_id,created_at"
             )
             .eq("dataset_id", dataset["dataset_id"])
             .execute()
         )
     )
     return sorted(response.data, key=lambda version: version["version_number"])
+
+
+def compare_dataset_versions(
+    version_id: str, other_version_id: str, user_id: str
+) -> dict:
+    current = get_dataset(version_id, user_id)
+    other = get_dataset(other_version_id, user_id)
+    if current["dataset_id"] != other["dataset_id"]:
+        raise ValueError("Dataset versions must belong to the same dataset")
+
+    current_columns = {column["name"]: column for column in current["dataset_columns"]}
+    other_columns = {column["name"]: column for column in other["dataset_columns"]}
+    shared = current_columns.keys() & other_columns.keys()
+    return {
+        "base_version": other["version_number"],
+        "target_version": current["version_number"],
+        "row_count_delta": current["row_count"] - other["row_count"],
+        "completeness_delta": round(
+            float(current["completeness"]) - float(other["completeness"]), 2
+        ),
+        "duplicate_percentage_delta": round(
+            float(current["duplicate_percentage"])
+            - float(other["duplicate_percentage"]),
+            2,
+        ),
+        "added_columns": sorted(current_columns.keys() - other_columns.keys()),
+        "removed_columns": sorted(other_columns.keys() - current_columns.keys()),
+        "changed_columns": [
+            {
+                "name": name,
+                "before_type": other_columns[name]["data_type"],
+                "after_type": current_columns[name]["data_type"],
+                "null_percentage_delta": round(
+                    float(current_columns[name]["null_percentage"])
+                    - float(other_columns[name]["null_percentage"]),
+                    2,
+                ),
+            }
+            for name in sorted(shared)
+            if current_columns[name]["data_type"] != other_columns[name]["data_type"]
+            or current_columns[name]["null_percentage"]
+            != other_columns[name]["null_percentage"]
+        ],
+    }
+
+
+@with_transient_retries
+def create_analysis_plan(
+    version_id: str,
+    user_id: str,
+    name: str,
+    objective: str,
+    steps: list[dict],
+    expected_outputs: list[str],
+    risk_level: str,
+) -> dict:
+    dataset = get_dataset(version_id, user_id, write=True)
+    response = (
+        get_client()
+        .table("analysis_plans")
+        .insert(
+            {
+                "project_id": dataset["datasets"]["project_id"],
+                "dataset_version_id": version_id,
+                "name": name,
+                "objective": objective,
+                "steps": steps,
+                "expected_outputs": expected_outputs,
+                "risk_level": risk_level,
+                "created_by": user_id,
+            }
+        )
+        .execute()
+    )
+    if not response.data:
+        raise RuntimeError("Supabase did not return an analysis plan")
+    return response.data[0]
+
+
+def get_dataset_lineage(version_id: str, user_id: str) -> list[dict]:
+    dataset = get_dataset(version_id, user_id)
+    response = retry_transient(
+        lambda: (
+            get_client()
+            .table("resource_lineage")
+            .select(
+                "upstream_type,upstream_id,downstream_type,downstream_id,"
+                "relationship,metadata,created_at"
+            )
+            .eq("project_id", dataset["datasets"]["project_id"])
+            .or_(f"upstream_id.eq.{version_id},downstream_id.eq.{version_id}")
+            .execute()
+        )
+    )
+    return response.data if response and response.data else []
+
+
+def get_dataset_distributions(version_id: str, user_id: str) -> dict:
+    dataset = get_dataset(version_id, user_id)
+    path = dataset.get("distribution_path")
+    if not path:
+        return {"status": "unavailable", "columns": []}
+    signed_url = get_client().storage.from_(BUCKET).create_signed_url(path, 60)
+    if not signed_url or not signed_url.get("signedURL"):
+        raise RuntimeError("Supabase did not return a download URL")
+    with urlopen(signed_url["signedURL"], timeout=60) as response:
+        raw = response.read(MAX_DISTRIBUTION_BYTES + 1)
+    if len(raw) > MAX_DISTRIBUTION_BYTES:
+        raise ValueError("Dataset distribution artifact is too large")
+    payload = json.loads(raw)
+    columns = payload.get("columns")
+    if not isinstance(columns, list) or len(columns) > 100:
+        raise ValueError("Dataset distribution artifact is invalid")
+    if any(
+        not isinstance(column, dict)
+        or not isinstance(column.get("values"), list)
+        or len(column["values"]) > 10
+        for column in columns
+    ):
+        raise ValueError("Dataset distribution artifact is invalid")
+    payload["status"] = dataset.get("distribution_status") or "complete"
+    return payload
+
+
+@with_transient_retries
+def submit_run(
+    user_id: str,
+    project_id: str,
+    command_type: str,
+    payload: dict,
+    idempotency_key: str,
+) -> dict:
+    try:
+        rpc_name = (
+            "submit_run"
+            if command_type in {"analysis.sql", "dataset.transform"}
+            else "submit_product_run"
+        )
+        response = (
+            get_client()
+            .rpc(
+                rpc_name,
+                {
+                    "p_user_id": user_id,
+                    "p_project_id": project_id,
+                    "p_command_type": command_type,
+                    "p_payload": payload,
+                    "p_idempotency_key": idempotency_key,
+                },
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError(
+                "Workspace write access is required"
+            ) from error
+        if error.code in {"22023", "23503", "23514"}:
+            raise ValueError("Invalid run command") from error
+        raise
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return a run")
+    return response.data
+
+
+@with_transient_retries
+def get_product_studio(user_id: str, project_id: str) -> dict:
+    UUID(project_id)
+    response = (
+        get_client()
+        .rpc(
+            "get_product_studio",
+            {"p_user_id": user_id, "p_project_id": project_id},
+        )
+        .execute()
+    )
+    if response is None or not response.data:
+        raise ProjectNotFoundError("Project not found")
+    return response.data
+
+
+@with_transient_retries
+def control_run(user_id: str, run_id: str, action: str, reason: str) -> dict:
+    UUID(run_id)
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "control_run",
+                {
+                    "p_user_id": user_id,
+                    "p_run_id": run_id,
+                    "p_action": action,
+                    "p_reason": reason,
+                },
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError("Run is not available") from error
+        if error.code in {"22023", "23514"}:
+            raise ValueError("Run cannot be controlled") from error
+        raise
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return a run")
+    return response.data
+
+
+@with_transient_retries
+def approve_run(user_id: str, run_id: str, reason: str) -> dict:
+    UUID(run_id)
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "approve_run",
+                {"p_user_id": user_id, "p_run_id": run_id, "p_reason": reason},
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError("Run is not available") from error
+        if error.code in {"22023", "23514"}:
+            raise ValueError("Run cannot be approved") from error
+        raise
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return an approved run")
+    return response.data
+
+
+@with_transient_retries
+def create_artifact_download(user_id: str, artifact_id: str) -> dict:
+    UUID(artifact_id)
+    artifact_response = (
+        get_client()
+        .rpc(
+            "get_artifact_for_user",
+            {"p_user_id": user_id, "p_artifact_id": artifact_id},
+        )
+        .execute()
+    )
+    if artifact_response is None or not artifact_response.data:
+        raise DatasetNotFoundError("Artifact not found")
+    artifact = artifact_response.data
+    signed = (
+        get_client()
+        .storage.from_(ARTIFACT_BUCKET)
+        .create_signed_url(artifact["storage_path"], 60)
+    )
+    if not signed or not signed.get("signedURL"):
+        raise RuntimeError("Supabase did not return an artifact URL")
+    return {**artifact, "download_url": signed["signedURL"], "expires_in": 60}
+
+
+@with_transient_retries
+def get_run_for_execution(run_id: str, user_id: str) -> dict:
+    UUID(run_id)
+    response = (
+        get_client()
+        .rpc(
+            "get_run_for_execution",
+            {"p_run_id": run_id, "p_user_id": user_id},
+        )
+        .execute()
+    )
+    if response is None or not response.data:
+        raise DatasetNotFoundError("Run not found")
+    return response.data
+
+
+def get_run(run_id: str, user_id: str) -> dict:
+    return get_run_for_execution(run_id, user_id)
+
+
+@with_transient_retries
+def mark_run_dispatched(run_id: str) -> None:
+    get_client().rpc("mark_run_dispatched", {"p_run_id": run_id}).execute()
+
+
+@with_transient_retries
+def list_pending_run_dispatches(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .table("runs")
+        .select("id,actor_id,project_id")
+        .eq("status", "queued")
+        .is_("dispatched_at", "null")
+        .order("created_at")
+        .limit(limit)
+        .execute()
+    )
+    return response.data if response and response.data else []
+
+
+@with_transient_retries
+def start_run(run_id: str) -> None:
+    response = get_client().rpc("start_run", {"p_run_id": run_id}).execute()
+    if response is None or response.data is not True:
+        raise ValueError("Run is not queued")
+
+
+@with_transient_retries
+def complete_product_run(run_id: str, result: dict) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "complete_product_run",
+            {"p_run_id": run_id, "p_result": result},
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Product run could not be completed")
+
+
+@with_transient_retries
+def complete_analysis_run(
+    run_id: str,
+    columns: list[str],
+    rows: list[list],
+    truncated: bool = False,
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "complete_analysis_run",
+            {
+                "p_run_id": run_id,
+                "p_columns": columns,
+                "p_rows": rows,
+                "p_truncated": truncated,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Analysis run could not be completed")
+
+
+@with_transient_retries
+def prepare_transform_run(run_id: str) -> dict:
+    response = get_client().rpc("prepare_transform_run", {"p_run_id": run_id}).execute()
+    if response is None or not response.data:
+        raise ValueError("Dataset transformation could not be prepared")
+    return response.data
+
+
+@with_transient_retries
+def complete_transform_run(run_id: str) -> None:
+    response = (
+        get_client().rpc("complete_transform_run", {"p_run_id": run_id}).execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Dataset transformation could not be completed")
+
+
+@with_transient_retries
+def finalize_transform_run(run_id: str, profile: dict, preview: list[dict]) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "finalize_transform_run",
+            {"p_run_id": run_id, "p_profile": profile, "p_preview": preview},
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Dataset transformation could not be finalized")
+
+
+@with_transient_retries
+def fail_run(run_id: str, category: str, message: str) -> None:
+    get_client().rpc(
+        "fail_run",
+        {
+            "p_run_id": run_id,
+            "p_failure_category": category,
+            "p_error_message": message,
+        },
+    ).execute()
 
 
 @with_transient_retries
@@ -643,7 +1095,7 @@ def update_agent_history(
 
 
 @with_transient_retries
-def _download_storage_object(path: str, destination: Path) -> None:
+def download_storage_object(path: str, destination: Path) -> None:
     signed_url = (
         get_client().storage.from_(BUCKET).create_signed_url(path, 60)["signedURL"]
     )
@@ -659,9 +1111,27 @@ def download_normalized(version_id: str, user_id: str) -> NamedTemporaryFile:
         raise ValueError("Dataset ingestion is not complete")
     temporary = NamedTemporaryFile(suffix=".parquet")
     try:
-        _download_storage_object(dataset["normalized_path"], Path(temporary.name))
+        download_storage_object(dataset["normalized_path"], Path(temporary.name))
         temporary.flush()
         return temporary
     except Exception:
         temporary.close()
         raise
+
+
+def get_normalized_signed_url(
+    version_id: str, user_id: str, expires_in: int = 60
+) -> str:
+    dataset = get_dataset(version_id, user_id)
+    if dataset["status"] != "ready":
+        raise ValueError("Dataset ingestion is not complete")
+    if not 1 <= expires_in <= 900:
+        raise ValueError("Signed URL lifetime is invalid")
+    signed = (
+        get_client()
+        .storage.from_(BUCKET)
+        .create_signed_url(dataset["normalized_path"], expires_in)
+    )
+    if not signed or not signed.get("signedURL"):
+        raise RuntimeError("Supabase did not return a download URL")
+    return signed["signedURL"]

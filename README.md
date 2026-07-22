@@ -1,17 +1,23 @@
 # Kusama
 
-Kusama is an agent-native data and machine-learning studio. The first working
-slice imports CSV or Parquet files, normalizes them to immutable Parquet,
-profiles their schema and health with DuckDB, and exposes a read-only SQL view.
+Kusama is an agent-native data and machine-learning studio. It imports immutable
+datasets, profiles and analyzes them, executes isolated Python, trains and
+compares classification or regression models, registers immutable model
+versions, serves online and batch predictions, and preserves a durable run,
+artifact, lineage, usage, and provenance trail for every operation.
 
 ## Local development
+
+For a clean-machine setup, cloud integration testing, and the complete
+production deployment procedure, see [docs/deployment.md](docs/deployment.md).
 
 Requirements: Bun, uv, Docker, and Chrome.
 
 ```bash
-bun --cwd apps/web install
+bun install --cwd apps/web
 uv sync --package kusama-api
 apps/web/node_modules/.bin/supabase start
+docker compose up -d redis
 ```
 
 Start the API from the repository root:
@@ -22,14 +28,16 @@ SUPABASE_URL="$API_URL" \
 SUPABASE_SERVICE_ROLE_KEY="$SERVICE_ROLE_KEY" \
 SUPABASE_ANON_KEY="$ANON_KEY" \
 INNGEST_DEV=1 \
+KUSAMA_INGESTION_BACKEND=local \
 OPENAI_API_KEY="$OPENAI_API_KEY" \
+REDIS_URL=redis://localhost:6379/0 \
 uv run --package kusama-api uvicorn kusama.api:app --reload
 ```
 
 Start the Inngest Dev Server in another terminal:
 
 ```bash
-bun --cwd apps/web run inngest
+bun run --cwd apps/web inngest
 ```
 
 Start the web app in another terminal:
@@ -38,7 +46,8 @@ Start the web app in another terminal:
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" \
-bun --cwd apps/web dev
+NEXT_PUBLIC_API_URL=http://localhost:8000 \
+bun run --cwd apps/web dev
 ```
 
 Open [http://localhost:3000/signup](http://localhost:3000/signup), create an
@@ -48,18 +57,55 @@ Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
 `KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
 
+Production ingestion, isolated Python, training, connectors, and inference use
+deployed Modal applications. Create a Modal secret
+named `kusama-supabase` containing the hosted `SUPABASE_URL` and
+`SUPABASE_SERVICE_ROLE_KEY`. For Postgres connectors, create
+`kusama-connectors` with `KUSAMA_CREDENTIAL_KEY`; create `kusama-redis` with the
+production `REDIS_URL` for live training logs. Then deploy from `apps/api`:
+
+```bash
+uv run modal deploy -m kusama.modal_ingestion
+uv run modal deploy -m kusama.modal_product
+```
+
+`KUSAMA_INGESTION_BACKEND=local` is the development fallback for local
+Supabase, which cannot be reached from Modal's cloud workers.
+
+Generate the connector encryption key once and keep it in the API and Modal
+secret environments:
+
+```bash
+uv run --package kusama-api python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
+```
+
+Optional production integrations are configured with `RESEND_API_KEY`, Stripe
+keys, `SENTRY_DSN`, and `POSTHOG_API_KEY`; see `.env.example`.
+
+## MCP
+
+Kusama ships a deliberately narrow MCP server: dataset inspection, durable SQL,
+training, model registration, promotion, and run status. It exposes no shell,
+raw database, or storage tools. Give it a short-lived user access token:
+
+```bash
+KUSAMA_MCP_ACCESS_TOKEN="user-access-token" \
+uv run --package kusama-api python -m kusama.mcp_server
+```
+
 ## Checks
 
 ```bash
 uv run --package kusama-api python -m pytest apps/api/tests
-bun --cwd apps/web run typecheck
-bun --cwd apps/web run lint
-bun --cwd apps/web run test:e2e
+apps/web/node_modules/.bin/supabase test db
+bun run --cwd apps/web typecheck
+bun run --cwd apps/web lint
+bun run --cwd apps/web test:e2e
 ```
 
 The live upload-to-chat test additionally requires the API, Supabase, Inngest,
 and a configured OpenAI key:
 
 ```bash
-KUSAMA_LIVE_E2E=1 bun --cwd apps/web run test:e2e -- --project=desktop tests/dataset-import.spec.ts
+KUSAMA_LIVE_E2E=1 bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
 ```

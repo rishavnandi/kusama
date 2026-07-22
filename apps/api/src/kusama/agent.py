@@ -23,6 +23,7 @@ from kusama.resilience import with_transient_retries
 from kusama.store import (
     append_agent_message,
     claim_agent_thread,
+    create_analysis_plan,
     download_normalized,
     get_dataset,
     get_or_create_agent_thread,
@@ -77,7 +78,9 @@ dataset_agent = Agent(
         "The SQL tool exposes exactly one table named `dataset`; always use FROM dataset "
         "and never infer a table name from the file name. If a SQL tool error is returned, "
         "correct the query and retry. Explain findings plainly, mention important caveats, "
-        "and never invent rows, columns, or statistics."
+        "and never invent rows, columns, or statistics. When the user asks for "
+        "a multi-step analysis plan, use save_analysis_plan; saving a plan must "
+        "never execute it."
     ),
 )
 
@@ -127,6 +130,29 @@ def run_dataset_sql(ctx: RunContext[DatasetAgentDeps], sql: str) -> dict:
 def compare_dataset_versions(ctx: RunContext[DatasetAgentDeps]) -> list[dict]:
     """Return profile summaries for every version of the selected dataset."""
     return list_dataset_versions(ctx.deps.version_id, ctx.deps.user_id)
+
+
+@dataset_agent.tool
+def save_analysis_plan(
+    ctx: RunContext[DatasetAgentDeps],
+    name: str,
+    objective: str,
+    steps: list[dict],
+    expected_outputs: list[str],
+    risk_level: str = "low",
+) -> dict:
+    """Save a reviewable analysis plan without executing any plan steps."""
+    if risk_level not in {"low", "medium", "high"}:
+        raise ValueError("Invalid analysis risk level")
+    return create_analysis_plan(
+        ctx.deps.version_id,
+        ctx.deps.user_id,
+        name,
+        objective,
+        steps,
+        expected_outputs,
+        risk_level,
+    )
 
 
 async def stream_dataset_chat(

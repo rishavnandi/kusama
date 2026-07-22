@@ -1,3 +1,4 @@
+import inspect
 from types import SimpleNamespace
 
 import pytest
@@ -5,13 +6,208 @@ import pytest
 from kusama import workflows
 
 
+class RecordingStep:
+    def __init__(self):
+        self.names = []
+
+    async def run(self, name, operation):
+        self.names.append(name)
+        result = operation()
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+
+@pytest.mark.anyio
+async def test_process_dataset_runs_distinct_retryable_stages(monkeypatch):
+    remote_calls = []
+    progress = []
+    finalized = []
+
+    async def run_remote(stage, version_id):
+        remote_calls.append((stage, version_id))
+        return {
+            "validate": {"source_checksum": "a" * 64},
+            "normalize": {},
+            "profile": {
+                "row_count": 1,
+                "column_count": 1,
+                "size_bytes": 100,
+                "completeness": 100.0,
+                "duplicate_percentage": 0.0,
+                "health_status": "healthy",
+                "distribution_status": "complete",
+                "columns": [
+                    {
+                        "name": "id",
+                        "type": "BIGINT",
+                        "null_percentage": 0,
+                        "unique_count": 1,
+                        "sample": 1,
+                    }
+                ],
+            },
+            "sample": {"preview": [{"id": 1}]},
+        }[stage]
+
+    monkeypatch.setattr(workflows, "run_remote_ingestion_stage", run_remote)
+    monkeypatch.setattr(
+        workflows,
+        "record_dataset_ingestion_step",
+        lambda version_id, step, percentage, **details: progress.append(
+            (version_id, step, percentage, details)
+        ),
+    )
+    monkeypatch.setattr(
+        workflows,
+        "finalize_dataset_ingestion",
+        lambda version_id, profile, preview: finalized.append(
+            (version_id, profile, preview)
+        ),
+    )
+    step = RecordingStep()
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(
+            data={
+                "version_id": "version-1",
+                "user_id": "user-1",
+                "workspace_id": "workspace-1",
+            }
+        ),
+        step=step,
+        run_id="run-1",
+    )
+
+    result = await workflows.process_dataset._handler(ctx)
+
+    assert result == {"version_id": "version-1", "status": "ready"}
+    assert step.names == [
+        "validate-source",
+        "normalize-source",
+        "profile-dataset",
+        "sample-dataset",
+        "finalize-dataset",
+    ]
+    assert remote_calls == [
+        ("validate", "version-1"),
+        ("normalize", "version-1"),
+        ("profile", "version-1"),
+        ("sample", "version-1"),
+    ]
+    assert progress[0] == (
+        "version-1",
+        "validating",
+        10,
+        {"run_id": "run-1"},
+    )
+    assert progress[1][-1] == {"source_checksum": "a" * 64}
+    assert finalized == [
+        (
+            "version-1",
+            {
+                "row_count": 1,
+                "column_count": 1,
+                "size_bytes": 100,
+                "completeness": 100.0,
+                "duplicate_percentage": 0.0,
+                "health_status": "healthy",
+                "distribution_status": "complete",
+                "columns": [
+                    {
+                        "name": "id",
+                        "type": "BIGINT",
+                        "null_percentage": 0,
+                        "unique_count": 1,
+                        "sample": 1,
+                    }
+                ],
+            },
+            [{"id": 1}],
+        )
+    ]
+
+
+@pytest.mark.anyio
+async def test_remote_transform_rejects_unknown_backend_before_modal(monkeypatch):
+    monkeypatch.setattr(workflows, "INGESTION_BACKEND", "unknown")
+    monkeypatch.setattr(
+        workflows.modal.Function,
+        "from_name",
+        lambda *_args, **_kwargs: pytest.fail("Modal must not be called"),
+    )
+
+    with pytest.raises(ValueError, match="Unsupported ingestion backend"):
+        await workflows.run_remote_transform(
+            {
+                "source_version_id": "source",
+                "output_version_id": "output",
+                "sql": "SELECT 1",
+            }
+        )
+
+
+@pytest.mark.anyio
+async def test_finalization_replay_reaches_idempotent_rpc_when_already_ready(
+    monkeypatch,
+):
+    async def run_remote(stage, _version_id):
+        return {
+            "validate": {"source_checksum": "a" * 64},
+            "normalize": {},
+            "profile": {
+                "row_count": 0,
+                "column_count": 0,
+                "size_bytes": 0,
+                "completeness": 100.0,
+                "duplicate_percentage": 0.0,
+                "health_status": "healthy",
+                "distribution_status": "complete",
+                "columns": [],
+            },
+            "sample": {"preview": []},
+        }[stage]
+
+    finalized = []
+
+    def record(_version_id, step, _percentage, **_details):
+        if step == "finalizing":
+            raise ValueError("Dataset ingestion is not active")
+
+    monkeypatch.setattr(workflows, "run_remote_ingestion_stage", run_remote)
+    monkeypatch.setattr(workflows, "record_dataset_ingestion_step", record)
+    monkeypatch.setattr(
+        workflows,
+        "finalize_dataset_ingestion",
+        lambda *args: finalized.append(args),
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(data={"version_id": "version-1"}),
+        step=RecordingStep(),
+        run_id="run-1",
+    )
+
+    await workflows.process_dataset._handler(ctx)
+
+    assert len(finalized) == 1
+
+
+def test_process_dataset_has_tenant_concurrency_cancellation_and_timeout():
+    config = workflows.process_dataset.get_config("http://localhost/api/inngest").main
+
+    assert config.concurrency[0].limit == workflows.WORKSPACE_CONCURRENCY
+    assert config.concurrency[0].key == "event.data.workspace_id"
+    assert config.cancel[0].event == workflows.DATASET_CANCELLED_EVENT
+    assert config.cancel[0].if_exp == ("event.data.version_id == async.data.version_id")
+    assert config.timeouts.finish == workflows.PROCESS_TIMEOUT
+
+
 @pytest.mark.anyio
 async def test_process_failure_marks_dataset_failed(monkeypatch):
     failed = []
     monkeypatch.setattr(
         workflows,
-        "mark_dataset_failed",
-        lambda version_id, message: failed.append((version_id, message)),
+        "mark_dataset_ingestion_failed",
+        lambda version_id, message, code: failed.append((version_id, message, code)),
     )
     ctx = SimpleNamespace(
         event=SimpleNamespace(
@@ -24,7 +220,35 @@ async def test_process_failure_marks_dataset_failed(monkeypatch):
 
     await workflows._finalize_dataset_failure(ctx)
 
-    assert failed == [("version-1", workflows.DATASET_FAILURE_MESSAGE)]
+    assert failed == [("version-1", workflows.DATASET_FAILURE_MESSAGE, "internal")]
+
+
+@pytest.mark.anyio
+async def test_process_failure_maps_known_integrity_error_to_safe_code(monkeypatch):
+    failed = []
+    monkeypatch.setattr(
+        workflows,
+        "mark_dataset_ingestion_failed",
+        lambda version_id, message, code: failed.append((version_id, message, code)),
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(
+            data={
+                "error": {"message": "Dataset source changed after validation"},
+                "event": {"data": {"version_id": "version-1"}},
+            }
+        )
+    )
+
+    await workflows._finalize_dataset_failure(ctx)
+
+    assert failed == [
+        (
+            "version-1",
+            workflows.FAILURE_MESSAGES["source_changed"],
+            "source_changed",
+        )
+    ]
 
 
 @pytest.mark.anyio
@@ -32,7 +256,7 @@ async def test_process_failure_propagates_finalization_errors(monkeypatch):
     def fail(*_args):
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr(workflows, "mark_dataset_failed", fail)
+    monkeypatch.setattr(workflows, "mark_dataset_ingestion_failed", fail)
     ctx = SimpleNamespace(
         event=SimpleNamespace(data={"event": {"data": {"version_id": "version-1"}}})
     )
@@ -50,3 +274,74 @@ def test_failure_finalizer_is_a_retryable_inngest_function():
     assert config.main.steps["step"].retries.attempts == workflows.PROCESS_RETRIES
     assert config.main.triggers[0].event == "inngest/function.failed"
     assert workflows.process_dataset.id in config.main.triggers[0].expression
+
+
+@pytest.mark.anyio
+async def test_analysis_run_executes_through_durable_run_lifecycle(monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        workflows,
+        "get_run_for_execution",
+        lambda *_args: {
+            "id": "run-1",
+            "command_type": "analysis.sql",
+            "command_payload": {
+                "dataset_version_id": "version-1",
+                "sql": "SELECT count(*) FROM dataset",
+            },
+        },
+    )
+    monkeypatch.setattr(
+        workflows, "start_run", lambda run_id: events.append(("start", run_id))
+    )
+    monkeypatch.setattr(
+        workflows,
+        "execute_analysis_run",
+        lambda run, user_id: events.append(("execute", run["id"], user_id)),
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(data={"run_id": "run-1", "user_id": "user-1"}),
+        step=RecordingStep(),
+    )
+
+    result = await workflows.process_run._handler(ctx)
+
+    assert result == {"run_id": "run-1", "status": "succeeded"}
+    assert events == [("start", "run-1"), ("execute", "run-1", "user-1")]
+
+
+@pytest.mark.anyio
+async def test_reconciles_persisted_runs_that_missed_initial_dispatch(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        workflows,
+        "list_pending_run_dispatches",
+        lambda: [
+            {
+                "id": "run-1",
+                "actor_id": "user-1",
+                "project_id": "project-1",
+            }
+        ],
+    )
+
+    async def enqueue(run_id, user_id, project_id):
+        calls.append(("enqueue", run_id, user_id, project_id))
+
+    monkeypatch.setattr(workflows, "enqueue_run", enqueue)
+    monkeypatch.setattr(
+        workflows,
+        "mark_run_dispatched",
+        lambda run_id: calls.append(("mark", run_id)),
+    )
+    step = RecordingStep()
+
+    result = await workflows.reconcile_run_dispatches._handler(
+        SimpleNamespace(step=step)
+    )
+
+    assert result == {"dispatched": 1}
+    assert calls == [
+        ("enqueue", "run-1", "user-1", "project-1"),
+        ("mark", "run-1"),
+    ]

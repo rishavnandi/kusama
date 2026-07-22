@@ -32,7 +32,7 @@ Every visible element should communicate state, hierarchy, affordance, or struct
 
 ### 3.3 AMOLED Black With Functional Color
 
-Black is the canvas, not the entire hierarchy. Surface elevation comes from borders and small changes in neutral luminance. Lavender identifies selection and primary action. Cyan, green, amber, and red communicate specific system states.
+Black is the canvas, not the entire hierarchy. Surface elevation comes from borders and small changes in neutral luminance. Warm amber identifies selection and primary action. Cyan, green, ochre, and red communicate specific system states.
 
 ### 3.4 Dense but Readable
 
@@ -98,21 +98,21 @@ Surfaces should remain visibly black. Avoid blue-black, navy, brown-black, and l
 ### 5.2 Accent Tokens
 
 ```css
---lavender:         #b985ff;
---lavender-strong:  #cda6ff;
---lavender-muted:   #735196;
+--amber:            #f2a93b;
+--amber-strong:     #ffc15a;
+--amber-muted:      #8a5e22;
 --cyan:             #62c7df;
 --green:            #83cc72;
---amber:            #d9a45b;
+--ochre:            #d8b45a;
 --red:              #e06d72;
 ```
 
 ### 5.3 Semantic Usage
 
-- Lavender: current selection, primary action, agent activity
+- Amber: current selection, primary action, agent activity
 - Cyan: informational state, data operation, comparison series
 - Green: success, connected, healthy, completed
-- Amber: warning, partial data, pending approval, cost notice
+- Ochre: warning, partial data, pending approval, cost notice
 - Red: destructive action, failure, invalid data
 - Neutral: inactive, queued, unavailable, secondary content
 
@@ -123,7 +123,7 @@ Do not color entire panels for status. Use a border segment, icon, label, dot, o
 Default categorical sequence:
 
 ```text
-lavender -> cyan -> amber -> green -> muted red -> neutral gray
+amber -> cyan -> ochre -> green -> muted red -> neutral gray
 ```
 
 Charts must not rely on hue alone. Pair color with line style, point shape, texture, label, or direct annotation.
@@ -288,7 +288,7 @@ Larger dot-matrix diagrams are allowed for empty states, lineage, ensemble struc
 
 ### 10.1 Buttons
 
-- Primary: lavender fill, black text
+- Primary: amber fill, black text
 - Secondary: black surface, default border, primary text
 - Ghost: transparent, icon or text, visible hover
 - Destructive: red border/text; filled only in final confirmation
@@ -300,13 +300,13 @@ Larger dot-matrix diagrams are allowed for empty states, lineage, ensemble struc
 - 32px default height
 - Black background and clear one-pixel border
 - Visible label outside the field
-- Lavender focus border plus accessible focus ring
+- Amber focus border plus accessible focus ring
 - Validation uses text and icon, not color alone
 - Search inputs include search icon and clear action
 
 ### 10.3 Tabs
 
-Tabs are compact text controls separated by space or border. The active tab uses lavender text and a 1-2px underline or border. Avoid pill-shaped segmented controls for page navigation.
+Tabs are compact text controls separated by space or border. The active tab uses amber text and a 1-2px underline or border. Avoid pill-shaped segmented controls for page navigation.
 
 ### 10.4 Tables
 
@@ -339,8 +339,8 @@ Statuses use compact mono labels with a dot or icon:
 
 ```text
 queued     neutral
-running    lavender or cyan
-blocked    amber
+running    amber or cyan
+blocked    ochre
 failed     red
 completed  green
 canceled   muted neutral
@@ -365,7 +365,7 @@ Tooltips explain unfamiliar icons and abbreviated technical values. They should 
 - Subtle neutral grid lines
 - Direct labels where practical
 - Compact mono axes and legends
-- Lavender is the primary series, not every series
+- Amber is the primary series, not every series
 - No gradients, 3D charts, shadows, or excessive animation
 
 ### 11.2 Supported Patterns
