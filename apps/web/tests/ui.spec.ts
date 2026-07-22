@@ -47,5 +47,7 @@ test("pricing plans are available before billing is enabled", async ({
   await expect(
     page.getByRole("heading", { name: "SCALE", exact: true })
   ).toBeVisible()
+  await expect(page.getByText("$20", { exact: true })).toBeVisible()
+  await expect(page.getByText("Modal compute cost + 5%")).toBeVisible()
   await expect(page.getByText("BILLING IS NOT ENABLED YET")).toBeVisible()
 })

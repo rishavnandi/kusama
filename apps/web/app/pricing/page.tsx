@@ -37,8 +37,8 @@ const plans = [
   {
     key: "pro",
     name: "Pro",
-    description: "For teams shipping reliable models.",
-    price: "$49",
+    description: "For teams shipping reliable models, plus compute usage.",
+    price: "$20",
     cadence: "/ month",
     cta: "START PRO",
     recommended: true,
@@ -47,7 +47,7 @@ const plans = [
       "Unlimited projects",
       "Managed training runs",
       "Model registry & lineage",
-      "Priority support",
+      "Modal compute cost + 5%",
     ],
   },
   {
@@ -72,6 +72,7 @@ const comparison = [
   ["Projects", "3", "Unlimited", "Unlimited"],
   ["Workspaces", "Personal", "Team", "Organization"],
   ["Analysis & training", "Core", "Managed", "Managed + custom"],
+  ["Compute billing", "Local only", "Modal cost + 5%", "Volume agreement"],
   ["Governance", "—", "Standard", "Advanced"],
   ["Support", "Community", "Priority", "Dedicated"],
 ] as const
@@ -193,6 +194,19 @@ export default function PricingPage() {
               </Reveal>
             ))}
           </div>
+          <p className="relative z-10 mt-4 max-w-3xl font-mono text-[9px] leading-5 text-muted-foreground">
+            PRO COMPUTE IS BILLED AT MODAL&apos;S CURRENT PUBLISHED RESOURCE
+            COST + 5% SERVICE BUFFER. VIEW{" "}
+            <a
+              href="https://modal.com/pricing"
+              target="_blank"
+              rel="noreferrer"
+              className="text-primary underline underline-offset-4"
+            >
+              MODAL RESOURCE PRICING
+            </a>
+            .
+          </p>
         </section>
 
         <section className="border-y bg-surface-1">
