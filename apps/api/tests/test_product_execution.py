@@ -33,25 +33,24 @@ async def test_connector_action_executes_without_modal(monkeypatch):
 
 
 @pytest.mark.anyio
-async def test_remote_product_uses_normalized_compute_and_records_call(monkeypatch):
-    options = {}
-    recorded = []
+async def test_remote_product_dispatch_returns_without_waiting(monkeypatch):
+    prepared = []
+    registered = []
 
     class Call:
-        object_id = "fc-123"
-        get = SimpleNamespace(aio=lambda: _result())
+        object_id = "fc-detached"
 
-    async def _result():
-        return {"artifacts": [], "cost_usd": 0, "runtime_ms": 12_500}
+        def cancel(self, **_options):
+            raise AssertionError("registered dispatch must not be cancelled")
 
     class Function:
-        def with_options(self, **values):
-            options.update(values)
+        def with_options(self, **_options):
             return self
 
-        spawn = SimpleNamespace(aio=lambda _run: _spawn())
+        spawn = SimpleNamespace(aio=lambda payload: _spawn(payload))
 
-    async def _spawn():
+    async def _spawn(payload):
+        assert payload["_remote_completion_token"]
         return Call()
 
     monkeypatch.setattr(
@@ -61,43 +60,54 @@ async def test_remote_product_uses_normalized_compute_and_records_call(monkeypat
     )
     monkeypatch.setattr(
         product_execution,
-        "mark_run_external_execution",
-        lambda *values: recorded.append(values),
+        "prepare_remote_execution",
+        lambda *args, **kwargs: prepared.append((args, kwargs)),
     )
+    monkeypatch.setattr(product_execution, "claim_remote_dispatch", lambda *_args: True)
     monkeypatch.setattr(
         product_execution,
-        "record_run_compute_usage",
-        lambda run_id, runtime_ms: {
-            "cost_usd": 0.031,
-            "run_id": run_id,
-            "runtime_ms": runtime_ms,
-        },
+        "register_remote_execution",
+        lambda *args: registered.append(args),
     )
-    result = await product_execution.execute_remote_product(
+
+    token = await product_execution.dispatch_remote_product(
         {
             "id": "run-1",
             "project_id": "project-1",
             "command_type": "training.start",
             "command_payload": {},
-            "compute_profile": {
-                "cpu": 4,
-                "memory_mb": 8192,
-                "gpu": "L4",
-                "gpu_count": 2,
-                "timeout_seconds": 300,
-            },
+            "compute_profile": {"timeout_seconds": 300},
         }
     )
 
-    assert options == {
-        "cpu": 4.0,
-        "memory": 8192,
-        "gpu": "L4:2",
-        "timeout": 300,
-    }
-    assert recorded == [("run-1", "fc-123", "function_call")]
-    assert result["cost_usd"] == 0.031
-    assert result["provenance"]["environment"]["executor"] == "modal"
+    assert prepared[0][0][0] == token
+    assert prepared[0][1] == {"run_id": "run-1"}
+    assert registered == [(token, "fc-detached")]
+
+
+@pytest.mark.anyio
+async def test_remote_product_retry_does_not_spawn_again(monkeypatch):
+    monkeypatch.setattr(
+        product_execution, "prepare_remote_execution", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(product_execution, "claim_remote_dispatch", lambda *_args: False)
+    monkeypatch.setattr(
+        product_execution.modal.Function,
+        "from_name",
+        lambda *_args, **_kwargs: pytest.fail("retry spawned duplicate compute"),
+    )
+
+    token = await product_execution.dispatch_remote_product(
+        {
+            "id": "run-1",
+            "project_id": "project-1",
+            "command_type": "training.start",
+            "command_payload": {},
+            "compute_profile": {},
+        }
+    )
+
+    assert token == product_execution._completion_token("training.start", "run-1")
 
 
 def test_cancel_remote_execution_terminates_function_container(monkeypatch):
@@ -133,9 +143,9 @@ async def test_remote_product_cancels_call_when_registration_loses_race(monkeypa
         def with_options(self, **_values):
             return self
 
-        spawn = SimpleNamespace(aio=lambda _run: _spawn())
+        spawn = SimpleNamespace(aio=lambda payload: _spawn(payload))
 
-    async def _spawn():
+    async def _spawn(_payload):
         return Call()
 
     monkeypatch.setattr(
@@ -145,12 +155,18 @@ async def test_remote_product_cancels_call_when_registration_loses_race(monkeypa
     )
     monkeypatch.setattr(
         product_execution,
-        "mark_run_external_execution",
+        "prepare_remote_execution",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(product_execution, "claim_remote_dispatch", lambda *_args: True)
+    monkeypatch.setattr(
+        product_execution,
+        "register_remote_execution",
         lambda *_args: (_ for _ in ()).throw(ValueError("Run is cancelled")),
     )
 
     with pytest.raises(ValueError, match="cancelled"):
-        await product_execution.execute_remote_product(
+        await product_execution.dispatch_remote_product(
             {
                 "id": "run-1",
                 "project_id": "project-1",

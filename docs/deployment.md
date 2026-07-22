@@ -2,60 +2,47 @@
 
 Last verified: 2026-07-23.
 
-This is the canonical runbook for the current repository. Production uses
-Vercel for the Next.js frontend, an ARM64 Oracle Cloud VM for the FastAPI API,
-Supabase for Auth/Postgres/Storage/Realtime, Inngest Cloud for durable
-workflows, Modal for compute, and Upstash Redis for live run logs.
+This is the canonical runbook for the current repository. The simplest
+production topology uses two Vercel projects (web and API), Supabase for
+Auth/Postgres/Storage/Realtime, Inngest Cloud for durable workflows, Modal for
+compute, and Upstash Redis for live run logs. The checked-in Docker/Caddy files
+remain a supported API alternative for the ARM64 Oracle Cloud VM.
 
 ```text
-Browser -> Vercel web -> Caddy on Oracle VPS -> FastAPI
-              |                    |              |
-              +------ Supabase ----+              +-- Inngest Cloud
-                                                   +-- Modal
-                                                   +-- Upstash Redis
-                                                   +-- OpenAI
+Browser -> Vercel web -> Vercel FastAPI
+              |               |
+              +-- Supabase ---+-- Inngest Cloud
+                              +-- Modal
+                              +-- Upstash Redis
+                              +-- OpenAI / Composio / Stripe
 ```
 
-Do not run Supabase, Redis, or Inngest on the VPS in production. The VPS only
-runs Caddy and the API. Modal handles ingestion, isolated Python, training,
-Drive/Postgres imports, and prediction compute; the durable API worker handles
-Gmail actions directly.
+If you choose the VPS alternative, do not run Supabase, Redis, or Inngest on
+it; run only Caddy and the API. Modal handles ingestion, isolated Python,
+training, Drive/Postgres imports, and prediction compute. Bounded Gmail actions
+run in the durable Inngest worker.
 
-### Why the API does not run on Vercel
+### Why the FastAPI project is now serverless-safe
 
-Vercel can host FastAPI, and Inngest supports Vercel endpoints, but the current
-Kusama API is not a safe serverless deployment. Its Inngest steps wait for Modal
-training and connector jobs configured for up to 3,600 seconds. Vercel Fluid
-Compute currently allows 300 seconds on Hobby, 800 seconds on standard Pro, or
-up to 1,800 seconds in the Pro/Enterprise extended-duration beta. A platform
-timeout can therefore occur while Modal is still running, before Inngest has
-persisted the step result, which risks a retry spawning duplicate compute.
-
-Keep the frontend on Vercel and the API/Inngest serve endpoint on the VPS. Do
-not create a second Vercel project for `apps/api` with the current execution
-model. Moving the API later requires first changing remote execution into a
-detached protocol: persist the Modal call ID, return/checkpoint promptly, then
-resume from a webhook or bounded status-check step. Only after that change
-should the API be reevaluated for Vercel.
-
-The detached design is viable and should use an event-triggered completion
-function rather than holding the original request open:
+Kusama implements an event-triggered detached protocol instead of holding a
+FastAPI or Inngest request open for Modal:
 
 1. An Inngest step spawns Modal and atomically records the Modal call ID.
 2. The step returns immediately, leaving the run in `running` state.
-3. Modal stores its bounded result (or failure) in Supabase, then sends a
-   `kusama/remote.completed` event to Inngest containing only the run and call
-   IDs. Do not put artifacts or credentials in the event.
-4. A separate idempotent Inngest function validates both IDs, loads the stored
-   result, records metered runtime, and finalizes the run.
-5. A delayed timeout function cancels the recorded Modal call if the run is
-   still active. A reconciliation cron republishes completion events whose DB
-   result exists but whose callback was lost.
+3. Modal stores its bounded result (or generic failure) in the service-only
+   `remote_executions` table, then sends `kusama/remote.completed` containing
+   only the deterministic completion token.
+4. A separate idempotent Inngest function consumes the row transactionally,
+   meters runtime, and finalizes the run or dataset.
+5. A one-minute reconciliation function republishes lost callbacks and cancels
+   overdue Modal calls. Cancellation events also terminate persisted calls.
 
-This avoids the documented `wait_for_event` early-event race and makes retries
-safe: the database result and call ID are the source of truth, while the event
-is only a wake-up signal. Apply the same protocol to ingestion stages before
-moving the API to Vercel; changing training alone is insufficient.
+The database result and provider call ID are the source of truth; the event is
+only a wake-up signal. This applies to ingestion, transforms, Python analysis,
+training, batch prediction, and connector imports. The original Inngest
+function checkpoints immediately, so Vercel duration no longer tracks the
+selected Modal runtime. SQL previews, chat, auth, billing, and Gmail remain
+bounded HTTP operations.
 
 References: [Vercel Python runtime](https://vercel.com/docs/functions/runtimes/python),
 [Vercel function limits](https://vercel.com/docs/functions/limitations),
@@ -64,10 +51,10 @@ and [Inngest on Vercel](https://www.inngest.com/docs/deploy/vercel).
 
 ## 1. Secrets and domains
 
-Use two DNS names:
+Use two DNS names whether the API is on Vercel or the VPS:
 
 - `app.example.com`: Vercel frontend.
-- `api.example.com`: Oracle VPS public IP.
+- `api.example.com`: the FastAPI Vercel project, or the Oracle VPS public IP.
 
 Never commit a real `.env`, Supabase secret/service-role key, OpenAI key,
 Inngest key, Modal token, Redis URL, connector key, or SSH private key. Values
@@ -203,8 +190,15 @@ KUSAMA_LIVE_E2E=1 bun run --cwd apps/web test:e2e -- --project=desktop tests/dat
 Use a non-production hosted Supabase project. Point the local API and web app
 at that same hosted project, deploy Modal into a `dev` environment, set
 `MODAL_ENVIRONMENT=dev`, `KUSAMA_INGESTION_BACKEND=modal`, and provide Modal
-credentials to the API. Keep the local Inngest Dev Server. This exercises real
-Modal compute without exposing local Supabase to the internet.
+credentials to the API. You may keep the local Inngest Dev Server: leave
+`INNGEST_EVENT_KEY` out of the `kusama-inngest` Modal secret and the one-minute
+reconciler will detect the persisted result in hosted Supabase. For immediate
+callbacks, use an Inngest Cloud development environment, put its Event Key in
+`kusama-inngest`, expose the local API through a temporary HTTPS tunnel (or
+deploy a development FastAPI project), and sync that public
+`https://.../api/inngest` URL in Inngest. Inngest Cloud cannot invoke localhost.
+Never point a cloud Modal container at a localhost callback URL. This exercises
+real Modal compute without exposing local Supabase.
 
 ## 3. Supabase production
 
@@ -303,6 +297,10 @@ If `production` already exists, keep it. Create three untracked dotenv files:
 
 .secrets/modal-composio.env
   COMPOSIO_API_KEY=...
+
+.secrets/modal-inngest.env
+  INNGEST_EVENT_KEY=...
+  INNGEST_EVENT_API_BASE=https://inn.gs
 ```
 
 Generate the connector encryption key once:
@@ -319,6 +317,7 @@ uv run --package kusama-api modal secret create kusama-supabase --env production
 uv run --package kusama-api modal secret create kusama-redis --env production --from-dotenv .secrets/modal-redis.env --force
 uv run --package kusama-api modal secret create kusama-connectors --env production --from-dotenv .secrets/modal-connectors.env --force
 uv run --package kusama-api modal secret create kusama-composio --env production --from-dotenv .secrets/modal-composio.env --force
+uv run --package kusama-api modal secret create kusama-inngest --env production --from-dotenv .secrets/modal-inngest.env --force
 ```
 
 Deploy both applications:
@@ -335,6 +334,13 @@ token with access to the production environment. Put its ID and secret in
 `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET`; do not copy the local Modal config
 file to the server. For automated deployment, prefer a production-scoped
 service user when the Modal plan supports it.
+
+`kusama-inngest` is attached only to callback-producing Modal functions. Its
+Event Key can publish wake-up events but cannot authenticate Inngest requests
+to FastAPI; keep the Signing Key only on the API host. If event delivery fails,
+the result remains in Supabase and `reconcile-remote-executions` republishes it.
+Do not put result payloads, signed storage URLs, or credentials in Inngest
+events.
 
 References: [Modal environments](https://modal.com/docs/guide/environments),
 [secrets](https://modal.com/docs/guide/secrets), and
@@ -529,8 +535,9 @@ and [Caddy automatic HTTPS](https://caddyserver.com/docs/automatic-https).
 ## 7. Inngest Cloud
 
 Create or select a production Inngest environment. Create an Event Key and get
-the environment Signing Key. Put them only in `/opt/kusama/.env` as
-`INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`.
+the environment Signing Key. Put both in the FastAPI environment as
+`INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`. Put only the Event Key in the
+Modal `kusama-inngest` secret.
 
 After the public API is healthy, open Inngest Cloud -> Apps -> Sync new app and
 enter:
@@ -546,8 +553,11 @@ workflow performs this resync through Inngest's REST API after its health check;
 the dashboard procedure is the first-deploy/manual fallback. Production does
 not run the Inngest Docker image or Dev Server.
 
-The Event Key authenticates events sent by Kusama. The Signing Key authenticates
-requests between Inngest Cloud and the serve endpoint; both are required.
+The Event Key authenticates events sent by FastAPI and Modal. The Signing Key
+authenticates requests between Inngest Cloud and the serve endpoint; both are
+required on FastAPI, while Modal must never receive the Signing Key. Confirm
+that `complete-remote-execution`, `reconcile-remote-executions`, and both
+persisted cancellation functions appear after sync.
 
 References: [Inngest apps and syncing](https://www.inngest.com/docs/apps) and
 [Python environment variables](https://www.inngest.com/docs/reference/python/overview/env-vars).
@@ -556,18 +566,47 @@ Keys and store it in GitHub as `INNGEST_API_KEY`.
 
 ## 8. Vercel
 
-Create exactly one Vercel project for the web app. If an earlier test project
-already points at this repository, either reuse it after correcting its Root
-Directory or delete it in Vercel Project Settings before creating the final
-project. Import the GitHub repository and configure:
+Create two Vercel projects from the same Git repository. Reuse an earlier test
+project only if its Root Directory and role match one of these projects.
 
-- Framework preset: Next.js.
-- Root Directory: `apps/web`.
-- Install command: `bun install --frozen-lockfile`.
-- Build command: `bun run build`.
-- Production branch: `main`.
+### FastAPI project
 
-Add these Production environment variables:
+Configure Root Directory `apps/api`, Framework Preset **Other**, no build or
+output command, and production branch `main`. Because the project root is the
+API subdirectory, Vercel installs the pinned `requirements.txt` and reads
+`.python-version`; `app.py` exports the ASGI application. Regenerate the
+manifest from the repository root after changing Python dependencies:
+
+```bash
+uv export --package kusama-api --no-dev --no-emit-package kusama-api \
+  --no-hashes --output-file apps/api/requirements.txt
+```
+
+Add every server variable from `deploy/vps.env.example` except `API_DOMAIN`.
+At minimum this includes Supabase server keys, Inngest Event and Signing Keys,
+OpenAI, Modal, Upstash, connector, billing, admin, and observability values.
+Set these topology-specific values:
+
+```text
+WEB_URL=https://app.example.com
+KUSAMA_INGESTION_BACKEND=modal
+MODAL_ENVIRONMENT=production
+```
+
+Never run migrations in a Vercel build. Apply them first with the Supabase CLI
+or production workflow. Attach `api.example.com`, verify `/health`, then sync
+`https://api.example.com/api/inngest` in Inngest Cloud. Disable production
+Deployment Protection for the API or configure Inngest's Vercel protection
+bypass; otherwise Inngest cannot invoke the serve endpoint. In Vercel Project
+Settings, enable automatic System Environment Variables so
+`VERCEL_GIT_COMMIT_SHA` reaches FastAPI; the production workflow verifies that
+exact revision before syncing Inngest.
+
+### Next.js project
+
+Configure Framework Preset **Next.js**, Root Directory `apps/web`, install
+command `bun install --frozen-lockfile`, build command `bun run build`, and
+production branch `main`. Add:
 
 ```text
 NEXT_PUBLIC_SUPABASE_URL=https://PROJECT_REF.supabase.co
@@ -575,17 +614,21 @@ NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=...
 NEXT_PUBLIC_API_URL=https://api.example.com
 ```
 
-`NEXT_PUBLIC_SUPABASE_STORAGE_URL` is normally unnecessary; set it only when
-Supabase gives the project a distinct/custom Storage origin. Do not add the
-service-role key, OpenAI key, Inngest keys, Modal token, Redis URL, or connector
-key to Vercel. Those remain on the VPS or their relevant managed service. The
-Vercel project does not need `INNGEST_EVENT_KEY` or `INNGEST_SIGNING_KEY`
-because `/api/inngest` is served by `api.example.com`, not by Next.js.
+`NEXT_PUBLIC_SUPABASE_STORAGE_URL` is normally unnecessary. Do not add any
+service-role, OpenAI, Inngest, Modal, Redis, connector, or Stripe secret to the
+web project. Attach `app.example.com` and redeploy after changing a
+`NEXT_PUBLIC_` value because it is embedded at build time.
 
-Attach `app.example.com` in Vercel Domains, update DNS as instructed, and
-redeploy after changing any `NEXT_PUBLIC_` value because it is embedded at build
-time. See [Vercel monorepos](https://vercel.com/docs/monorepos) and
+See [Vercel FastAPI](https://vercel.com/docs/frameworks/backend/fastapi),
+[Python runtime](https://vercel.com/docs/functions/runtimes/python),
+[monorepos](https://vercel.com/docs/monorepos), and
 [environment variables](https://vercel.com/docs/environment-variables).
+
+### VPS alternative
+
+Sections 6 and 10 describe the Oracle VM path. Its public API contract is the
+same, but do not run the same production API behind both Vercel and the VPS:
+Inngest must sync exactly one `/api/inngest` endpoint.
 
 ## 9. Plan entitlements and Stripe
 
@@ -676,10 +719,12 @@ References: [Stripe subscription webhooks](https://docs.stripe.com/billing/subsc
 
 ## 10. GitHub production deployment
 
-`.github/workflows/deploy-production.yml` runs after a successful `ci` workflow
-on `main`, or manually. It applies Supabase migrations, deploys both Modal apps,
-then updates the VPS and checks the public health endpoint. Vercel deploys from
-the same `main` push through its Git integration.
+`.github/workflows/deploy-production.yml` runs after successful `ci` on `main`,
+or manually. It applies Supabase migrations and deploys both Modal apps. With
+`API_DEPLOYMENT_TARGET=vercel`, both Vercel projects deploy from that same push
+through Git integration; the workflow waits for the API health check and then
+syncs Inngest. With `API_DEPLOYMENT_TARGET=vps` (or unset), it updates the VPS
+before the same health check and sync.
 
 Create a protected GitHub Environment named `production`; add required
 reviewers if desired. Add these environment secrets:
@@ -697,11 +742,20 @@ VPS_SSH_PRIVATE_KEY
 VPS_SSH_KNOWN_HOSTS
 ```
 
+The four `VPS_*` secrets are needed only for the VPS target. They may be omitted
+for Vercel. For both targets, add:
+
 Add the non-secret environment variable:
 
 ```text
 API_BASE_URL=https://api.example.com
+API_DEPLOYMENT_TARGET=vercel
 ```
+
+Use `API_DEPLOYMENT_TARGET=vps` for the Oracle path. Configure both Vercel
+projects' production Git integration before enabling the `vercel` target; the
+workflow intentionally does not hold a Vercel token because deployment is
+owned by Vercel's Git integration.
 
 On GitHub Free, environment secrets for private repositories are unavailable;
 use repository secrets instead or upgrade the repository plan. The workflow

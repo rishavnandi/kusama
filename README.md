@@ -63,7 +63,9 @@ named `kusama-supabase` containing the hosted `SUPABASE_URL` and
 `SUPABASE_SERVICE_ROLE_KEY`. For Postgres connectors, create
 `kusama-connectors` with `KUSAMA_CREDENTIAL_KEY`; create `kusama-redis` with the
 production `REDIS_URL` for live training logs; and create `kusama-composio` with
-`COMPOSIO_API_KEY` for approved Drive imports. Gmail actions execute directly
+`COMPOSIO_API_KEY` for approved Drive imports. Create `kusama-inngest` with the
+production `INNGEST_EVENT_KEY` and `INNGEST_EVENT_API_BASE=https://inn.gs` so
+Modal can wake the durable completion function. Gmail actions execute directly
 in the durable Inngest worker using the API host's Composio key. Then deploy
 from `apps/api`:
 

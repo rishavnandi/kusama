@@ -297,7 +297,12 @@ def _project_http_error(error: Exception) -> HTTPException:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "revision": os.environ.get(
+            "KUSAMA_GIT_SHA", os.environ.get("VERCEL_GIT_COMMIT_SHA", "unknown")
+        ),
+    }
 
 
 @app.get("/execution-policy")

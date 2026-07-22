@@ -19,6 +19,48 @@ class RecordingStep:
 
 
 @pytest.mark.anyio
+async def test_modal_dataset_ingestion_checkpoints_after_dispatch(monkeypatch):
+    dispatched = []
+    monkeypatch.setattr(workflows, "INGESTION_BACKEND", "modal")
+
+    async def dispatch(version_id, run_id):
+        dispatched.append((version_id, run_id))
+        return "token-1"
+
+    monkeypatch.setattr(workflows, "_dispatch_dataset_ingestion", dispatch)
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(data={"version_id": "version-1"}),
+        step=RecordingStep(),
+        run_id="inngest-1",
+    )
+
+    result = await workflows.process_dataset._handler(ctx)
+
+    assert result == {"version_id": "version-1", "status": "processing"}
+    assert dispatched == [("version-1", "inngest-1")]
+    assert ctx.step.names == ["dispatch-modal-ingestion"]
+
+
+@pytest.mark.anyio
+async def test_remote_completion_consumes_persisted_result(monkeypatch):
+    consumed = []
+    monkeypatch.setattr(
+        workflows,
+        "consume_remote_execution",
+        lambda token: consumed.append(token) or True,
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(data={"completion_token": "token-1"}),
+        step=RecordingStep(),
+    )
+
+    result = await workflows.complete_remote_execution._handler(ctx)
+
+    assert result == {"completion_token": "token-1", "status": "completed"}
+    assert consumed == ["token-1"]
+
+
+@pytest.mark.anyio
 async def test_process_dataset_runs_distinct_retryable_stages(monkeypatch):
     remote_calls = []
     progress = []
@@ -50,6 +92,7 @@ async def test_process_dataset_runs_distinct_retryable_stages(monkeypatch):
             "sample": {"preview": [{"id": 1}]},
         }[stage]
 
+    monkeypatch.setattr(workflows, "INGESTION_BACKEND", "local")
     monkeypatch.setattr(workflows, "run_remote_ingestion_stage", run_remote)
     monkeypatch.setattr(
         workflows,
@@ -136,7 +179,7 @@ async def test_remote_transform_rejects_unknown_backend_before_modal(monkeypatch
         lambda *_args, **_kwargs: pytest.fail("Modal must not be called"),
     )
 
-    with pytest.raises(ValueError, match="Unsupported ingestion backend"):
+    with pytest.raises(ValueError, match="Unsupported synchronous backend"):
         await workflows.run_remote_transform(
             {
                 "source_version_id": "source",
@@ -173,6 +216,7 @@ async def test_finalization_replay_reaches_idempotent_rpc_when_already_ready(
         if step == "finalizing":
             raise ValueError("Dataset ingestion is not active")
 
+    monkeypatch.setattr(workflows, "INGESTION_BACKEND", "local")
     monkeypatch.setattr(workflows, "run_remote_ingestion_stage", run_remote)
     monkeypatch.setattr(workflows, "record_dataset_ingestion_step", record)
     monkeypatch.setattr(
@@ -308,6 +352,45 @@ async def test_analysis_run_executes_through_durable_run_lifecycle(monkeypatch):
 
     assert result == {"run_id": "run-1", "status": "succeeded"}
     assert events == [("start", "run-1"), ("execute", "run-1", "user-1")]
+
+
+@pytest.mark.anyio
+async def test_modal_product_run_checkpoints_after_dispatch(monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        workflows,
+        "get_run_for_execution",
+        lambda *_args: {
+            "id": "run-1",
+            "project_id": "project-1",
+            "command_type": "training.start",
+            "command_payload": {},
+            "compute_profile": {"timeout_seconds": 120},
+        },
+    )
+    monkeypatch.setattr(
+        workflows, "start_run", lambda run_id: events.append(("start", run_id))
+    )
+
+    async def dispatch(run):
+        events.append(("dispatch", run["id"]))
+        return "token-1"
+
+    monkeypatch.setattr(workflows, "dispatch_remote_product", dispatch)
+    monkeypatch.setattr(
+        workflows,
+        "complete_product_run",
+        lambda *_args: pytest.fail("detached work completed in the dispatch request"),
+    )
+    ctx = SimpleNamespace(
+        event=SimpleNamespace(data={"run_id": "run-1", "user_id": "user-1"}),
+        step=RecordingStep(),
+    )
+
+    result = await workflows.process_run._handler(ctx)
+
+    assert result == {"run_id": "run-1", "status": "running"}
+    assert events == [("start", "run-1"), ("dispatch", "run-1")]
 
 
 @pytest.mark.anyio

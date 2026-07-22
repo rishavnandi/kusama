@@ -896,6 +896,157 @@ def mark_run_external_execution(run_id: str, execution_id: str, kind: str) -> No
 
 
 @with_transient_retries
+def prepare_remote_execution(
+    completion_token: str,
+    execution_kind: str,
+    timeout_seconds: int,
+    *,
+    run_id: str | None = None,
+    dataset_version_id: str | None = None,
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "prepare_remote_execution",
+            {
+                "p_completion_token": completion_token,
+                "p_execution_kind": execution_kind,
+                "p_timeout_seconds": timeout_seconds,
+                "p_run_id": run_id,
+                "p_dataset_version_id": dataset_version_id,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Remote execution target is no longer active")
+
+
+@with_transient_retries
+def register_remote_execution(completion_token: str, execution_id: str) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "register_remote_execution",
+            {
+                "p_completion_token": completion_token,
+                "p_external_execution_id": execution_id,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Remote execution could not be registered")
+
+
+@with_transient_retries
+def claim_remote_dispatch(completion_token: str) -> bool:
+    response = (
+        get_client()
+        .rpc("claim_remote_dispatch", {"p_completion_token": completion_token})
+        .execute()
+    )
+    return bool(response and response.data is True)
+
+
+@with_transient_retries
+def register_remote_child_execution(
+    completion_token: str, execution_id: str
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "register_remote_child_execution",
+            {
+                "p_completion_token": completion_token,
+                "p_child_execution_id": execution_id,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Remote child execution could not be registered")
+
+
+@with_transient_retries
+def consume_remote_execution(completion_token: str) -> bool:
+    response = (
+        get_client()
+        .rpc("consume_remote_execution", {"p_completion_token": completion_token})
+        .execute()
+    )
+    return bool(response and response.data is True)
+
+
+@with_transient_retries
+def expire_remote_execution(completion_token: str) -> dict | None:
+    response = (
+        get_client()
+        .rpc("expire_remote_execution", {"p_completion_token": completion_token})
+        .execute()
+    )
+    return response.data if response and isinstance(response.data, dict) else None
+
+
+@with_transient_retries
+def list_remote_completion_outbox(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .rpc("list_remote_completion_outbox", {"p_limit": limit})
+        .execute()
+    )
+    return response.data if response and isinstance(response.data, list) else []
+
+
+@with_transient_retries
+def list_expired_remote_executions(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .rpc("list_expired_remote_executions", {"p_limit": limit})
+        .execute()
+    )
+    return response.data if response and isinstance(response.data, list) else []
+
+
+@with_transient_retries
+def list_pending_remote_cancellations(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .rpc("list_pending_remote_cancellations", {"p_limit": limit})
+        .execute()
+    )
+    return response.data if response and isinstance(response.data, list) else []
+
+
+@with_transient_retries
+def acknowledge_remote_cancellation(completion_token: str) -> bool:
+    response = (
+        get_client()
+        .rpc(
+            "acknowledge_remote_cancellation",
+            {"p_completion_token": completion_token},
+        )
+        .execute()
+    )
+    return bool(response and response.data is True)
+
+
+@with_transient_retries
+def cancel_persisted_remote_execution(
+    *, run_id: str | None = None, dataset_version_id: str | None = None
+) -> dict | None:
+    response = (
+        get_client()
+        .rpc(
+            "cancel_persisted_remote_execution",
+            {"p_run_id": run_id, "p_dataset_version_id": dataset_version_id},
+        )
+        .execute()
+    )
+    return response.data if response and isinstance(response.data, dict) else None
+
+
+@with_transient_retries
 def reserve_agent_usage(user_id: str, project_id: str, dataset_version_id: str) -> dict:
     try:
         response = (

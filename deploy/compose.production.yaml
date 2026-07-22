@@ -6,6 +6,8 @@ services:
       context: ..
       dockerfile: deploy/Dockerfile.api
     env_file: ${KUSAMA_ENV_FILE:-/opt/kusama/.env}
+    environment:
+      KUSAMA_GIT_SHA: ${KUSAMA_GIT_SHA:-unknown}
     restart: unless-stopped
     init: true
     expose:
