@@ -3,7 +3,6 @@
 import Link from "next/link"
 import { FormEvent, useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
-import { RiArrowRightLine } from "@remixicon/react"
 
 import { useProjectCatalog } from "@/components/product/project-catalog-context"
 import { Badge } from "@/components/ui/badge"
@@ -144,7 +143,7 @@ export function ProjectOverview() {
                 disabled={!effectiveVersionId || !prompt.trim()}
                 className={buttonVariants({ size: "sm" })}
               >
-                Ask Kusama <RiArrowRightLine data-icon="inline-end" />
+                Ask Kusama <MatrixGlyph name="arrow" size={15} dotSize={1} />
               </button>
             </div>
           </form>
@@ -274,7 +273,7 @@ export function ProjectOverview() {
                         {formatTimestamp(analysis.updated_at)}
                       </p>
                     </div>
-                    <RiArrowRightLine className="shrink-0 text-muted-foreground" />
+                    <MatrixGlyph name="arrow" size={15} dotSize={1} className="shrink-0 text-muted-foreground" />
                   </Link>
                 ))}
               </div>

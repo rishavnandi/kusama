@@ -1,6 +1,5 @@
 import type { Metadata } from "next"
 import Link from "next/link"
-import { RiArrowRightLine } from "@remixicon/react"
 
 import { ComputePricingTable } from "@/components/landing/compute-pricing-table"
 import { LandingMotion, Reveal } from "@/components/landing/landing-motion"
@@ -176,7 +175,7 @@ export default function PricingPage() {
                     "w-full justify-between font-mono text-[10px] tracking-[0.1em]"
                   )}
                 >
-                  {plan.cta} <RiArrowRightLine data-icon="inline-end" />
+                  {plan.cta} <MatrixGlyph name="arrow" size={16} />
                 </Link>
                 <ul className="mt-5 divide-y font-mono text-[10px] text-muted-foreground">
                   {plan.features.map((feature) => (
@@ -321,7 +320,7 @@ export default function PricingPage() {
                     "min-w-48 justify-between font-mono text-[10px] tracking-[0.1em]"
                   )}
                 >
-                  GET STARTED <RiArrowRightLine data-icon="inline-end" />
+                  GET STARTED <MatrixGlyph name="arrow" size={16} />
                 </Link>
               </div>
             </Reveal>

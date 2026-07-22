@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
-import { RiFlaskLine, RiPlayLine } from "@remixicon/react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { apiUrl } from "@/lib/datasets"
 import type { ProjectCatalog } from "@/lib/project-context"
 import type { ExecutionPolicy, ProductStudio, StudioRun } from "@/lib/studio"
@@ -38,6 +38,7 @@ export function StudioDashboard({
   const [cpu, setCpu] = useState(1)
   const [memoryMb, setMemoryMb] = useState(2048)
   const [gpu, setGpu] = useState("none")
+  const [gpuCount, setGpuCount] = useState(1)
   const [timeoutSeconds, setTimeoutSeconds] = useState(120)
   const [driveFileId, setDriveFileId] = useState("")
   const [recipientEmail, setRecipientEmail] = useState("")
@@ -49,19 +50,19 @@ export function StudioDashboard({
   const gmailConnection = studio.connections.find(
     (connection) => connection.toolkit === "gmail" && connection.status === "active"
   )
-  const hasActiveRuns = studio.runs.some((run) =>
-    ["queued", "running"].includes(run.status)
-  )
-
   const refresh = useCallback(async () => {
-    const { data } = await createClient().auth.getSession()
-    const token = data.session?.access_token
-    if (!token) return
-    const response = await fetch(
-      `${apiUrl}/projects/${catalog.active.project_id}/studio`,
-      { headers: { authorization: `Bearer ${token}` } }
-    )
-    if (response.ok) setStudio((await response.json()) as ProductStudio)
+    try {
+      const { data } = await createClient().auth.getSession()
+      const token = data.session?.access_token
+      if (!token) return
+      const response = await fetch(
+        `${apiUrl}/projects/${catalog.active.project_id}/studio`,
+        { headers: { authorization: `Bearer ${token}` } }
+      )
+      if (response.ok) setStudio((await response.json()) as ProductStudio)
+    } catch {
+      // Keep the last known state when a background refresh is interrupted.
+    }
   }, [catalog.active.project_id])
 
   useProjectLifecycle(catalog.active.project_id, refresh)
@@ -69,18 +70,22 @@ export function StudioDashboard({
   useEffect(() => {
     let cancelled = false
     async function loadPolicy() {
-      const { data } = await createClient().auth.getSession()
-      const token = data.session?.access_token
-      if (!token) return
-      const response = await fetch(`${apiUrl}/execution-policy`, {
-        headers: { authorization: `Bearer ${token}` },
-      })
-      if (!cancelled && response.ok) {
-        const next = (await response.json()) as ExecutionPolicy
-        setPolicy(next)
-        setTimeoutSeconds((current) =>
-          Math.min(current, next.max_runtime_seconds)
-        )
+      try {
+        const { data } = await createClient().auth.getSession()
+        const token = data.session?.access_token
+        if (!token) return
+        const response = await fetch(`${apiUrl}/execution-policy`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+        if (!cancelled && response.ok) {
+          const next = (await response.json()) as ExecutionPolicy
+          setPolicy(next)
+          setTimeoutSeconds((current) =>
+            Math.min(current, next.max_runtime_seconds)
+          )
+        }
+      } catch {
+        // Server-provided defaults remain usable during transient API outages.
       }
     }
     void loadPolicy()
@@ -88,12 +93,6 @@ export function StudioDashboard({
       cancelled = true
     }
   }, [])
-
-  useEffect(() => {
-    if (!hasActiveRuns) return
-    const timer = window.setInterval(() => void refresh(), 10_000)
-    return () => window.clearInterval(timer)
-  }, [hasActiveRuns, refresh])
 
   async function startTraining() {
     if (!datasetVersionId || !target.trim()) return
@@ -124,6 +123,7 @@ export function StudioDashboard({
                 cpu,
                 memory_mb: memoryMb,
                 gpu,
+                gpu_count: gpuCount,
                 timeout_seconds: timeoutSeconds,
               },
             },
@@ -219,11 +219,16 @@ export function StudioDashboard({
           resource backed by the same durable run ledger.
         </p>
       </header>
+      {error && (
+        <p role="alert" className="border-b bg-destructive/5 px-5 py-3 text-xs text-destructive sm:px-8">
+          {error}
+        </p>
+      )}
 
       <section className="grid border-b lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="p-5 sm:p-8">
           <div className="mb-5 flex items-center gap-3">
-            <RiFlaskLine className="text-primary" />
+            <MatrixGlyph name="experiment" className="text-primary" />
             <h2 className="text-lg font-medium">New experiment</h2>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -256,7 +261,7 @@ export function StudioDashboard({
               />
             </label>
           </div>
-          <div className="mt-4 grid gap-4 border p-4 sm:grid-cols-2 xl:grid-cols-4">
+          <div className="mt-4 grid gap-4 border p-4 sm:grid-cols-2 xl:grid-cols-5">
             <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
               CPU CORES
               <select
@@ -288,13 +293,32 @@ export function StudioDashboard({
               <select
                 className="h-10 border bg-background px-3 text-sm text-foreground"
                 value={gpu}
-                onChange={(event) => setGpu(event.target.value)}
+                onChange={(event) => {
+                  setGpu(event.target.value)
+                  setGpuCount(1)
+                }}
               >
                 {(policy?.allowed_gpus ?? ["none"]).map((value) => (
                   <option key={value} value={value}>
                     {value === "none" ? "CPU only" : value}
                   </option>
                 ))}
+              </select>
+            </label>
+            <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
+              GPU COUNT
+              <select
+                className="h-10 border bg-background px-3 text-sm text-foreground"
+                value={gpuCount}
+                disabled={gpu === "none"}
+                onChange={(event) => setGpuCount(Number(event.target.value))}
+              >
+                {[1, 2, 4, 8]
+                  .filter((value) => {
+                    const hardwareLimit = gpu === "A10" ? 4 : gpu === "RTX-PRO-6000" ? 1 : 8
+                    return value <= Math.min(policy?.max_gpus ?? 1, hardwareLimit)
+                  })
+                  .map((value) => <option key={value}>{value}</option>)}
               </select>
             </label>
             <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
@@ -319,14 +343,15 @@ export function StudioDashboard({
               onClick={startTraining}
               disabled={submitting || !target.trim()}
             >
-              <RiPlayLine /> {submitting ? "Submitting…" : "Approve and train"}
+              <MatrixGlyph name="play" size={16} dotSize={1.25} />
+              {submitting ? "Submitting…" : "Approve and train"}
             </Button>
-            {error && <p className="text-xs text-destructive">{error}</p>}
           </div>
           {policy && (
             <p className="mt-3 font-mono text-[9px] text-muted-foreground">
-              {policy.plan.toUpperCase()} · {policy.runs_used_today}/{policy.daily_runs}
-              {" "}RUNS TODAY · {policy.active_runs}/{policy.concurrent_runs} ACTIVE
+              {policy.plan.toUpperCase()} · {policy.runs_used_today}/
+              {policy.daily_runs ?? "∞"} RUNS TODAY · {policy.active_runs}/
+              {policy.concurrent_runs ?? "∞"} ACTIVE
             </p>
           )}
         </div>

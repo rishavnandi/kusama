@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import logging
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -19,6 +20,7 @@ from kusama.connectors import create_connect_link, read_connection_status
 from kusama.store import get_active_project, get_client, get_product_studio
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 
 
 def initialize_observability() -> None:
@@ -29,6 +31,44 @@ def initialize_observability() -> None:
         posthog.host = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
     resend.api_key = os.environ.get("RESEND_API_KEY", "")
     stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
+    stripe.max_network_retries = 2
+
+
+def _account_entitlement(user_id: str) -> dict:
+    response = get_client().rpc(
+        "get_account_entitlement", {"p_user_id": user_id}
+    ).execute()
+    if not response or not response.data:
+        raise HTTPException(503, "Billing status is unavailable")
+    return response.data
+
+
+def _stripe_object_id(value: object) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        identifier = value.get("id")
+        return identifier if isinstance(identifier, str) else None
+    return None
+
+
+def _stripe_period_end(data: dict) -> str | None:
+    value = data.get("current_period_end")
+    if not isinstance(value, (int, float)):
+        items = data.get("items") or {}
+        rows = items.get("data") or [] if isinstance(items, dict) else []
+        value = rows[0].get("current_period_end") if rows else None
+    if not isinstance(value, (int, float)):
+        return None
+    return datetime.fromtimestamp(value, timezone.utc).isoformat()
+
+
+def _stripe_price_id(data: dict) -> str | None:
+    items = data.get("items") or {}
+    rows = items.get("data") or [] if isinstance(items, dict) else []
+    if not rows:
+        return None
+    return _stripe_object_id(rows[0].get("price"))
 
 
 def deliver_pending_notifications(limit: int = 100) -> int:
@@ -64,6 +104,61 @@ def deliver_pending_notifications(limit: int = 100) -> int:
         get_client().table("notification_outbox").update(
             {"sent_at": datetime.now(timezone.utc).isoformat()}
         ).eq("id", notification["id"]).is_("sent_at", "null").execute()
+        delivered += 1
+    return delivered
+
+
+def deliver_pending_compute_usage(limit: int = 100) -> int:
+    event_name = os.environ.get("STRIPE_COMPUTE_METER_EVENT_NAME")
+    if not stripe.api_key or not event_name:
+        return 0
+    response = (
+        get_client()
+        .table("billing_usage_outbox")
+        .select("run_id,stripe_customer_id,amount_microusd,attempts")
+        .is_("reported_at", "null")
+        .order("created_at")
+        .limit(limit)
+        .execute()
+    )
+    delivered = 0
+    for event in response.data or []:
+        run = (
+            get_client()
+            .table("runs")
+            .select("status")
+            .eq("id", event["run_id"])
+            .single()
+            .execute()
+        )
+        if not run or not run.data or run.data["status"] != "succeeded":
+            continue
+        try:
+            stripe.billing.MeterEvent.create(
+                event_name=event_name,
+                identifier=str(event["run_id"]),
+                payload={
+                    "stripe_customer_id": event["stripe_customer_id"],
+                    "value": str(event["amount_microusd"]),
+                },
+                idempotency_key=f"compute-run-{event['run_id']}",
+            )
+        except Exception:
+            logger.exception("Unable to report compute usage for run %s", event["run_id"])
+            get_client().table("billing_usage_outbox").update(
+                {
+                    "attempts": event["attempts"] + 1,
+                    "last_error": "Stripe meter reporting failed.",
+                }
+            ).eq("run_id", event["run_id"]).is_("reported_at", "null").execute()
+            continue
+        get_client().table("billing_usage_outbox").update(
+            {
+                "attempts": event["attempts"] + 1,
+                "last_error": None,
+                "reported_at": datetime.now(timezone.utc).isoformat(),
+            }
+        ).eq("run_id", event["run_id"]).is_("reported_at", "null").execute()
         delivered += 1
     return delivered
 
@@ -143,7 +238,7 @@ def read_workspace_operations(
         .execute()
     )
     return {
-        "budget": budget.data,
+        "budget": budget.data if budget else None,
         "usage": usage.data or [],
         "invitations": invitations.data or [],
         "connections": connections.data or [],
@@ -517,19 +612,70 @@ def create_billing_checkout(
     context = get_active_project(user_id)
     if context.role != "owner":
         raise HTTPException(403, "Workspace owner access is required")
+    entitlement = _account_entitlement(user_id)
+    if entitlement["plan"] == "admin":
+        raise HTTPException(409, "Admin accounts already have unlimited access")
+    if entitlement["plan"] == "pro":
+        raise HTTPException(409, "Use the billing portal to manage this subscription")
     price = os.environ.get("STRIPE_PRICE_ID")
-    if not stripe.api_key or not price:
+    compute_price = os.environ.get("STRIPE_COMPUTE_PRICE_ID")
+    if not stripe.api_key or not price or not compute_price:
         raise HTTPException(503, "Billing is not configured")
-    session = stripe.checkout.Session.create(
-        mode="subscription",
-        line_items=[{"price": price, "quantity": 1}],
-        success_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/studio?billing=success",
-        cancel_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/studio?billing=cancelled",
-        client_reference_id=user_id,
-        metadata={"user_id": user_id, "workspace_id": context.workspace_id},
-        subscription_data={
+    values = {
+        "mode": "subscription",
+        "line_items": [
+            {"price": price, "quantity": 1},
+            {"price": compute_price},
+        ],
+        "success_url": f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/settings?billing=success",
+        "cancel_url": f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/settings?billing=cancelled",
+        "client_reference_id": user_id,
+        "allow_promotion_codes": True,
+        "metadata": {"user_id": user_id, "workspace_id": context.workspace_id},
+        "subscription_data": {
             "metadata": {"user_id": user_id, "workspace_id": context.workspace_id}
         },
+    }
+    if customer_id := entitlement.get("stripe_customer_id"):
+        values["customer"] = customer_id
+    else:
+        auth_user = get_client().auth.admin.get_user_by_id(user_id)
+        if auth_user and auth_user.user and auth_user.user.email:
+            values["customer_email"] = auth_user.user.email
+    session = stripe.checkout.Session.create(**values)
+    return {"url": session.url}
+
+
+@router.get("/billing/status")
+def read_billing_status(
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    entitlement = _account_entitlement(user_id)
+    return {
+        **entitlement,
+        "checkout_configured": bool(
+            stripe.api_key
+            and os.environ.get("STRIPE_PRICE_ID")
+            and os.environ.get("STRIPE_COMPUTE_PRICE_ID")
+        ),
+        "portal_available": bool(entitlement.get("stripe_customer_id")),
+    }
+
+
+@router.post("/billing/portal")
+def create_billing_portal(
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    context = get_active_project(user_id)
+    if context.role != "owner":
+        raise HTTPException(403, "Workspace owner access is required")
+    entitlement = _account_entitlement(user_id)
+    customer_id = entitlement.get("stripe_customer_id")
+    if not stripe.api_key or not customer_id:
+        raise HTTPException(409, "No Stripe subscription is available to manage")
+    session = stripe.billing_portal.Session.create(
+        customer=customer_id,
+        return_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/settings",
     )
     return {"url": session.url}
 
@@ -549,7 +695,6 @@ async def stripe_webhook(
     except (ValueError, stripe.SignatureVerificationError) as error:
         raise HTTPException(400, "Invalid Stripe webhook") from error
     if event["type"] in {
-        "checkout.session.completed",
         "customer.subscription.created",
         "customer.subscription.updated",
         "customer.subscription.deleted",
@@ -567,25 +712,34 @@ async def stripe_webhook(
         subscription_id = (
             data.get("id") if subscription_event else data.get("subscription")
         )
-        if subscription_event and user_id:
-            get_client().table("account_entitlements").upsert(
+        if user_id:
+            get_client().rpc(
+                "apply_billing_event",
                 {
-                    "user_id": user_id,
-                    "plan": (
+                    "p_event_id": event["id"],
+                    "p_event_type": event["type"],
+                    "p_livemode": bool(event.get("livemode", False)),
+                    "p_user_id": user_id,
+                    "p_workspace_id": workspace_id,
+                    "p_plan": (
                         "pro"
                         if subscription_status in {"active", "trialing"}
                         else "free"
                     ),
-                    "subscription_status": subscription_status,
-                    "stripe_customer_id": data.get("customer"),
-                    "stripe_subscription_id": subscription_id,
-                }
-            ).execute()
-        if workspace_id:
-            get_client().table("workspace_budgets").upsert(
-                {
-                    "workspace_id": workspace_id,
-                    "stripe_customer_id": data.get("customer"),
-                }
+                    "p_subscription_status": subscription_status,
+                    "p_customer_id": _stripe_object_id(data.get("customer")),
+                    "p_subscription_id": _stripe_object_id(subscription_id),
+                    "p_price_id": (
+                        _stripe_price_id(data)
+                        if subscription_event
+                        else os.environ.get("STRIPE_PRICE_ID")
+                    ),
+                    "p_current_period_end": (
+                        _stripe_period_end(data) if subscription_event else None
+                    ),
+                    "p_cancel_at_period_end": bool(
+                        data.get("cancel_at_period_end", False)
+                    ),
+                },
             ).execute()
     return {"received": True}

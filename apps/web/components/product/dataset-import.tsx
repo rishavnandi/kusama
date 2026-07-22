@@ -3,7 +3,6 @@
 import { FormEvent, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Upload } from "tus-js-client"
-import { RiArrowRightLine, RiFileUploadLine } from "@remixicon/react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -279,7 +278,7 @@ export function DatasetImport({
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
             />
             <span>
-              <RiFileUploadLine className="mx-auto size-7 text-primary" />
+              <MatrixGlyph name="upload" size={28} dotSize={2.5} className="mx-auto text-primary" />
               <span className="mt-4 block text-sm font-medium">
                 {file ? file.name : "Choose a CSV or Parquet file"}
               </span>
@@ -320,7 +319,7 @@ export function DatasetImport({
             </Button>
           ) : (
             <Button type="submit" disabled={!file}>
-              <RiArrowRightLine data-icon="inline-start" />
+              <MatrixGlyph name="arrow" size={15} dotSize={1} />
               Import dataset
             </Button>
           )}

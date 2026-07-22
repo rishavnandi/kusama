@@ -35,6 +35,7 @@ class ExecutionComputeConfig(BaseModel):
         "B300",
         "RTX-PRO-6000",
     ] = "none"
+    gpu_count: int = Field(default=1, ge=1, le=8)
     timeout_seconds: int = Field(default=120, ge=30, le=3600)
 
 

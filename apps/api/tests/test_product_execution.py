@@ -6,6 +6,33 @@ from kusama import product_execution
 
 
 @pytest.mark.anyio
+async def test_connector_action_executes_without_modal(monkeypatch):
+    executed = []
+    monkeypatch.setattr(
+        product_execution,
+        "execute_connector_action",
+        lambda run: executed.append(run) or {"artifacts": [], "outputs": []},
+    )
+    monkeypatch.setattr(
+        product_execution.modal.Function,
+        "from_name",
+        lambda *_args, **_kwargs: pytest.fail("connector action used Modal"),
+    )
+    run = {
+        "id": "run-1",
+        "actor_id": "user-1",
+        "project_id": "project-1",
+        "command_type": "connector.action",
+        "command_payload": {"action": "email_analysis"},
+    }
+
+    result = await product_execution.execute_remote_product(run)
+
+    assert executed == [run]
+    assert result["provenance"]["environment"]["executor"] == "inngest"
+
+
+@pytest.mark.anyio
 async def test_remote_product_uses_normalized_compute_and_records_call(monkeypatch):
     options = {}
     recorded = []
@@ -15,7 +42,7 @@ async def test_remote_product_uses_normalized_compute_and_records_call(monkeypat
         get = SimpleNamespace(aio=lambda: _result())
 
     async def _result():
-        return {"artifacts": [], "cost_usd": 0}
+        return {"artifacts": [], "cost_usd": 0, "runtime_ms": 12_500}
 
     class Function:
         def with_options(self, **values):
@@ -37,6 +64,15 @@ async def test_remote_product_uses_normalized_compute_and_records_call(monkeypat
         "mark_run_external_execution",
         lambda *values: recorded.append(values),
     )
+    monkeypatch.setattr(
+        product_execution,
+        "record_run_compute_usage",
+        lambda run_id, runtime_ms: {
+            "cost_usd": 0.031,
+            "run_id": run_id,
+            "runtime_ms": runtime_ms,
+        },
+    )
     result = await product_execution.execute_remote_product(
         {
             "id": "run-1",
@@ -47,13 +83,20 @@ async def test_remote_product_uses_normalized_compute_and_records_call(monkeypat
                 "cpu": 4,
                 "memory_mb": 8192,
                 "gpu": "L4",
+                "gpu_count": 2,
                 "timeout_seconds": 300,
             },
         }
     )
 
-    assert options == {"cpu": 4.0, "memory": 8192, "gpu": "L4", "timeout": 300}
+    assert options == {
+        "cpu": 4.0,
+        "memory": 8192,
+        "gpu": "L4:2",
+        "timeout": 300,
+    }
     assert recorded == [("run-1", "fc-123", "function_call")]
+    assert result["cost_usd"] == 0.031
     assert result["provenance"]["environment"]["executor"] == "modal"
 
 

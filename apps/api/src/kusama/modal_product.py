@@ -142,6 +142,7 @@ def train_model(run: dict) -> dict:
     import pandas as pd
     from autogluon.tabular import TabularPredictor
 
+    started = perf_counter()
     payload = run["command_payload"]
     config = payload["config"]
     target = config["target"]
@@ -167,7 +168,6 @@ def train_model(run: dict) -> dict:
         if not features:
             raise ValueError("Training requires at least one feature")
         training_frame = frame[[*features, target]]
-        started = perf_counter()
         predictor = TabularPredictor(
             label=target,
             path=str(model_dir),
@@ -177,8 +177,8 @@ def train_model(run: dict) -> dict:
             time_limit=config.get("search", {}).get("timeout_seconds", 600),
             presets="medium_quality",
         )
-        runtime_ms = int((perf_counter() - started) * 1000)
-        logs.append(f"Training completed in {runtime_ms}ms")
+        fit_runtime_ms = int((perf_counter() - started) * 1000)
+        logs.append(f"Training completed in {fit_runtime_ms}ms")
         _emit_log(run["id"], logs[-1])
         leaderboard = predictor.leaderboard(training_frame, silent=True)
         archive = root / "model.tar.gz"
@@ -227,7 +227,7 @@ def train_model(run: dict) -> dict:
             "artifacts": [model_artifact, metrics_artifact, logs_artifact],
             "candidates": candidates,
             "cost_usd": 0,
-            "runtime_ms": runtime_ms,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
 
 
@@ -302,6 +302,7 @@ def _load_cached_deployment(deployment_id: str):
 def run_batch_prediction(run: dict) -> dict:
     import pandas as pd
 
+    started = perf_counter()
     payload = run["command_payload"]
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -338,6 +339,7 @@ def run_batch_prediction(run: dict) -> dict:
             "dataset_storage_path": dataset_path,
             **_dataset_metadata(output, dataset_path),
             "cost_usd": 0,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
 
 
@@ -357,6 +359,7 @@ def import_postgres_resource(run: dict) -> dict:
     import psycopg
     from cryptography.fernet import Fernet
 
+    started = perf_counter()
     payload = run["command_payload"]
     resource = payload["resource"]
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*", resource):
@@ -402,6 +405,7 @@ def import_postgres_resource(run: dict) -> dict:
             "dataset_storage_path": dataset_path,
             **_dataset_metadata(output, dataset_path),
             "cost_usd": 0,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
 
 
@@ -474,7 +478,9 @@ def run_composio_command(run: dict) -> dict:
     os.environ.setdefault("COMPOSIO_CACHE_DIR", "/tmp/kusama-composio-cache")
     import pandas as pd
     from composio import Composio
+    from kusama.connectors import toolkit_version
 
+    started = perf_counter()
     payload = run["command_payload"]
     connection = (
         _client()
@@ -500,6 +506,8 @@ def run_composio_command(run: dict) -> dict:
                 raise ValueError("Unsupported connector action")
             result = composio.tools.execute(
                 "GMAIL_SEND_EMAIL",
+                version=toolkit_version("gmail"),
+                user_id=run["actor_id"],
                 connected_account_id=account_id,
                 arguments={
                     "recipient_email": payload["recipient_email"],
@@ -524,6 +532,8 @@ def run_composio_command(run: dict) -> dict:
 
         result = composio.tools.execute(
             "GOOGLEDRIVE_DOWNLOAD_FILE",
+            version=toolkit_version("googledrive"),
+            user_id=run["actor_id"],
             connected_account_id=account_id,
             arguments={"file_id": payload["resource"]},
         )
@@ -564,6 +574,7 @@ def run_composio_command(run: dict) -> dict:
             "dataset_storage_path": dataset_path,
             **_dataset_metadata(output, dataset_path),
             "cost_usd": 0,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
 
 

@@ -1,6 +1,6 @@
 # Kusama development and production deployment
 
-Last verified: 2026-07-22.
+Last verified: 2026-07-23.
 
 This is the canonical runbook for the current repository. Production uses
 Vercel for the Next.js frontend, an ARM64 Oracle Cloud VM for the FastAPI API,
@@ -18,7 +18,49 @@ Browser -> Vercel web -> Caddy on Oracle VPS -> FastAPI
 
 Do not run Supabase, Redis, or Inngest on the VPS in production. The VPS only
 runs Caddy and the API. Modal handles ingestion, isolated Python, training,
-connectors, and prediction compute.
+Drive/Postgres imports, and prediction compute; the durable API worker handles
+Gmail actions directly.
+
+### Why the API does not run on Vercel
+
+Vercel can host FastAPI, and Inngest supports Vercel endpoints, but the current
+Kusama API is not a safe serverless deployment. Its Inngest steps wait for Modal
+training and connector jobs configured for up to 3,600 seconds. Vercel Fluid
+Compute currently allows 300 seconds on Hobby, 800 seconds on standard Pro, or
+up to 1,800 seconds in the Pro/Enterprise extended-duration beta. A platform
+timeout can therefore occur while Modal is still running, before Inngest has
+persisted the step result, which risks a retry spawning duplicate compute.
+
+Keep the frontend on Vercel and the API/Inngest serve endpoint on the VPS. Do
+not create a second Vercel project for `apps/api` with the current execution
+model. Moving the API later requires first changing remote execution into a
+detached protocol: persist the Modal call ID, return/checkpoint promptly, then
+resume from a webhook or bounded status-check step. Only after that change
+should the API be reevaluated for Vercel.
+
+The detached design is viable and should use an event-triggered completion
+function rather than holding the original request open:
+
+1. An Inngest step spawns Modal and atomically records the Modal call ID.
+2. The step returns immediately, leaving the run in `running` state.
+3. Modal stores its bounded result (or failure) in Supabase, then sends a
+   `kusama/remote.completed` event to Inngest containing only the run and call
+   IDs. Do not put artifacts or credentials in the event.
+4. A separate idempotent Inngest function validates both IDs, loads the stored
+   result, records metered runtime, and finalizes the run.
+5. A delayed timeout function cancels the recorded Modal call if the run is
+   still active. A reconciliation cron republishes completion events whose DB
+   result exists but whose callback was lost.
+
+This avoids the documented `wait_for_event` early-event race and makes retries
+safe: the database result and call ID are the source of truth, while the event
+is only a wake-up signal. Apply the same protocol to ingestion stages before
+moving the API to Vercel; changing training alone is insufficient.
+
+References: [Vercel Python runtime](https://vercel.com/docs/functions/runtimes/python),
+[Vercel function limits](https://vercel.com/docs/functions/limitations),
+[Vercel 30-minute functions](https://vercel.com/changelog/vercel-functions-can-now-run-up-to-30-minutes),
+and [Inngest on Vercel](https://www.inngest.com/docs/deploy/vercel).
 
 ## 1. Secrets and domains
 
@@ -305,13 +347,21 @@ and the `kusama-composio` Modal secret. Create a Google Drive OAuth auth config
 in that project and set `COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID`; Google Drive does
 not currently offer a Composio managed app. Gmail can use managed auth, or set
 `COMPOSIO_GMAIL_AUTH_CONFIG_ID` to use your own OAuth app and scopes.
+Kusama pins manual tool execution with
+`COMPOSIO_GMAIL_TOOLKIT_VERSION` and
+`COMPOSIO_GOOGLEDRIVE_TOOLKIT_VERSION`; update these deliberately only after
+checking the new tool input schema in a non-production Composio project.
+The project key needs Tools read, Tool execution write, Sessions write,
+Connected accounts read/write, and Auth configs read. A read-only Sessions
+scope can list accounts but cannot create the hosted OAuth session.
 
 Users connect from Settings. The API generates a user-scoped hosted Connect
-Link and stores only the Composio connected-account ID. Approved connector runs
-execute in Modal: Drive downloads become immutable Parquet dataset versions;
-Gmail delivery is an explicit audited `connector.action`, never an automatic
-side effect of model output. Add the Vercel URL as the auth callback allowed by
-your OAuth apps. See [Composio authentication](https://docs.composio.dev/docs/authentication)
+Link and stores only the Composio connected-account ID. Approved Drive imports
+execute in Modal and become immutable Parquet dataset versions. Gmail delivery
+runs directly in the durable Inngest worker because it is an external action,
+not compute; it remains an explicit audited `connector.action` and has its own
+per-account quota. Add the Vercel URL as the auth callback allowed by your OAuth
+apps. See [Composio authentication](https://docs.composio.dev/docs/authentication)
 and [direct tool execution](https://docs.composio.dev/docs/tools-direct/executing-tools).
 
 ## 6. Oracle VPS
@@ -506,7 +556,10 @@ Keys and store it in GitHub as `INNGEST_API_KEY`.
 
 ## 8. Vercel
 
-Import the GitHub repository into Vercel and configure:
+Create exactly one Vercel project for the web app. If an earlier test project
+already points at this repository, either reuse it after correcting its Root
+Directory or delete it in Vercel Project Settings before creating the final
+project. Import the GitHub repository and configure:
 
 - Framework preset: Next.js.
 - Root Directory: `apps/web`.
@@ -525,7 +578,9 @@ NEXT_PUBLIC_API_URL=https://api.example.com
 `NEXT_PUBLIC_SUPABASE_STORAGE_URL` is normally unnecessary; set it only when
 Supabase gives the project a distinct/custom Storage origin. Do not add the
 service-role key, OpenAI key, Inngest keys, Modal token, Redis URL, or connector
-key to Vercel.
+key to Vercel. Those remain on the VPS or their relevant managed service. The
+Vercel project does not need `INNGEST_EVENT_KEY` or `INNGEST_SIGNING_KEY`
+because `/api/inngest` is served by `api.example.com`, not by Next.js.
 
 Attach `app.example.com` in Vercel Domains, update DNS as instructed, and
 redeploy after changing any `NEXT_PUBLIC_` value because it is embedded at build
@@ -540,7 +595,8 @@ capacity and abuse-protection limits:
 | Plan | Monthly fee | Owned workspaces | Active projects |
 | --- | ---: | ---: | ---: |
 | Free | $0 | 1 | 1 |
-| Pro | $20 | 5 | 5 |
+| Pro | $20 + metered compute | 5 | 5 |
+| Admin | Internal | Unlimited | Unlimited |
 
 Free additionally permits 5 compute runs/day, one active run, CPU-only compute
 up to 1 core/2 GiB/120 seconds, and 20 agent turns/day with a 45-second turn
@@ -550,10 +606,22 @@ actor-scoped limits atomically; Modal enforces the selected hard runtime and
 the API records external execution IDs so cancellation terminates containers.
 Redis is used for live logs, not as the durable quota authority.
 
+Set `KUSAMA_ADMIN_EMAILS=rishavnandi2@gmail.com` on the API host for the
+internal owner account. Authentication idempotently provisions that account as
+`admin`; admin accounts bypass workspace, project, run, chat, and budget quotas,
+but still retain technical per-run safety ceilings. Keep this allowlist limited
+to addresses you control.
+
 To enable upgrades, create a Stripe product named `Kusama Pro` with one
-recurring USD price of `$20 / month`. Put its Price ID in `STRIPE_PRICE_ID`,
-the restricted production secret key in `STRIPE_SECRET_KEY`, and the webhook
-signing secret in `STRIPE_WEBHOOK_SECRET` on the VPS.
+recurring USD price of `$20 / month`. Then create a Billing Meter with event
+name `kusama_compute_microusd`, Sum aggregation, customer payload key
+`stripe_customer_id`, and value payload key `value`. Attach a second monthly
+metered price whose unit amount is `$0.000001`; each unit is one micro-dollar of
+Kusama compute. Put the base Price ID in `STRIPE_PRICE_ID`, the metered Price ID
+in `STRIPE_COMPUTE_PRICE_ID`, and the event name in
+`STRIPE_COMPUTE_METER_EVENT_NAME`. Put the restricted production secret key in
+`STRIPE_SECRET_KEY` and webhook signing secret in `STRIPE_WEBHOOK_SECRET` on the
+VPS. Checkout adds both prices to one subscription.
 
 Create a Stripe webhook destination at:
 
@@ -564,7 +632,6 @@ https://api.example.com/billing/webhooks/stripe
 Subscribe it to:
 
 ```text
-checkout.session.completed
 customer.subscription.created
 customer.subscription.updated
 customer.subscription.deleted
@@ -576,25 +643,36 @@ The API verifies the raw request and `Stripe-Signature`, stores account and
 subscription identifiers, and treats only `active` or `trialing` subscriptions
 as Pro. Cancellation, delinquency, incomplete checkout, and paused billing
 fall back to Free limits. Checkout copies the user/workspace identifiers to
-both Session and Subscription metadata so later subscription events update the
-same account.
+Subscription metadata so later subscription events update the same account.
 
 After configuration, use Stripe test mode first: complete Checkout, confirm
 `public.account_entitlements` changes to `pro`/`active`, create up to five
-resources, cancel the subscription, and confirm the next webhook restores Free
-limits. Existing resources are not deleted on downgrade; creation is blocked
-until usage is back within the active plan limit.
+resources, and complete a short CPU run. Confirm `public.run_compute_usage`
+contains its immutable runtime/resource/rate snapshot and
+`public.billing_usage_outbox.reported_at` becomes non-null after the Inngest
+meter reporter runs. The customer charge is selected CPU cores, selected memory
+GiB, and selected GPU rate multiplied by GPU count and worker-reported
+execution seconds, then a 5% service margin. Values are sent as whole
+micro-dollars with the run ID as both the durable outbox key and Stripe
+meter-event identifier. Free and admin
+runs retain provider-cost records but do not create Stripe events; unsuccessful
+runs are not customer billed. Cancel the subscription and confirm the next
+webhook restores Free limits. Existing resources are not deleted on downgrade;
+creation is blocked until usage is back within the active plan limit.
 
-Automated pass-through invoicing for per-second compute is **not implemented**.
-`usage_ledger` records application usage and the pricing page remains marked as
-a preview, but Kusama does not yet submit metered usage to Stripe or reconcile
-it against provider invoices. Keep production billing disabled, or invoice
-compute externally, until reconciliation exists and has financial tests. Do
-not represent the displayed compute table as an automated invoice contract.
+When published compute rates change, insert new rows in
+`public.compute_resource_prices` with a future `effective_at`; never update old
+rows. Periodically compare the immutable provider-cost ledger with Modal's
+billing report before closing invoices. Modal reports can arrive with a delay,
+so reconciliation is a back-office check rather than the request-time source of
+truth.
 
 References: [Stripe subscription webhooks](https://docs.stripe.com/billing/subscriptions/webhooks),
+[Stripe billing meters](https://docs.stripe.com/billing/subscriptions/usage-based/meters/configure),
+[recording meter events](https://docs.stripe.com/billing/subscriptions/usage-based/recording-usage-api),
 [metadata propagation](https://docs.stripe.com/metadata), and
-[webhook signature verification](https://docs.stripe.com/webhooks/signature).
+[webhook signature verification](https://docs.stripe.com/webhooks/signature), and
+[Modal billing reports](https://modal.com/docs/guide/billing).
 
 ## 10. GitHub production deployment
 

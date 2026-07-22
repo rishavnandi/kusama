@@ -17,21 +17,26 @@ export type StudioRun = {
     cpu?: number
     memory_mb?: number
     gpu?: string
+    gpu_count?: number
     timeout_seconds?: number
   }
 }
 
 export type ExecutionPolicy = {
-  plan: "free" | "pro"
-  daily_runs: number
-  concurrent_runs: number
+  plan: "free" | "pro" | "admin"
+  unlimited: boolean
+  daily_runs: number | null
+  concurrent_runs: number | null
+  daily_connector_actions: number | null
+  connector_actions_used_today: number
   max_runtime_seconds: number
   max_cpu: number
   max_memory_mb: number
+  max_gpus: number
   allowed_gpus: string[]
   runs_used_today: number
   active_runs: number
-  daily_chat_turns: number
+  daily_chat_turns: number | null
   chat_turns_used_today: number
 }
 

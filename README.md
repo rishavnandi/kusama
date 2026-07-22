@@ -57,13 +57,14 @@ Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
 `KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
 
-Production ingestion, isolated Python, training, connectors, and inference use
-deployed Modal applications. Create a Modal secret
+Production ingestion, isolated Python, training, Drive/Postgres imports, and
+inference use deployed Modal applications. Create a Modal secret
 named `kusama-supabase` containing the hosted `SUPABASE_URL` and
 `SUPABASE_SERVICE_ROLE_KEY`. For Postgres connectors, create
 `kusama-connectors` with `KUSAMA_CREDENTIAL_KEY`; create `kusama-redis` with the
 production `REDIS_URL` for live training logs; and create `kusama-composio` with
-`COMPOSIO_API_KEY` for approved Drive imports and Gmail delivery. Then deploy
+`COMPOSIO_API_KEY` for approved Drive imports. Gmail actions execute directly
+in the durable Inngest worker using the API host's Composio key. Then deploy
 from `apps/api`:
 
 ```bash
@@ -83,6 +84,8 @@ uv run --package kusama-api python -c 'from cryptography.fernet import Fernet; p
 
 Optional production integrations are configured with `RESEND_API_KEY`, Stripe
 keys, `SENTRY_DSN`, and `POSTHOG_API_KEY`; see `.env.example`.
+Set `KUSAMA_ADMIN_EMAILS` to a comma-separated owner allowlist for internal
+accounts that should bypass product quotas and customer billing.
 
 ## MCP
 

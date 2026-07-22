@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { apiUrl } from "@/lib/datasets"
 import type { ProjectCatalog } from "@/lib/project-context"
 import { createClient } from "@/lib/supabase/client"
@@ -26,6 +27,15 @@ type Operations = {
   }>
 }
 
+type BillingStatus = {
+  plan: "free" | "pro" | "admin"
+  subscription_status: string
+  current_period_end: string | null
+  cancel_at_period_end: boolean
+  checkout_configured: boolean
+  portal_available: boolean
+}
+
 export function WorkspaceSettings({
   catalog,
   operations,
@@ -42,6 +52,7 @@ export function WorkspaceSettings({
   const [connections, setConnections] = useState(
     operations?.connections ?? []
   )
+  const [billing, setBilling] = useState<BillingStatus | null>(null)
 
   const request = useCallback(async (path: string, method: string, body?: unknown) => {
     const { data } = await createClient().auth.getSession()
@@ -75,6 +86,12 @@ export function WorkspaceSettings({
     },
     [request]
   )
+
+  useEffect(() => {
+    void request("/billing/status", "GET")
+      .then((result: BillingStatus) => setBilling(result))
+      .catch((error: Error) => setMessage(error.message))
+  }, [request])
 
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("connection") !== "complete")
@@ -167,7 +184,19 @@ export function WorkspaceSettings({
           </div>
         </section>
         <section className="border-b p-5 sm:p-8">
-          <h2 className="text-lg font-medium">Usage budget</h2>
+          <div className="flex items-center gap-3">
+            <MatrixGlyph name="runs" className="text-primary" />
+            <h2 className="text-lg font-medium">Usage and billing</h2>
+          </div>
+          <p className="mt-3 font-mono text-[10px] text-muted-foreground">
+            {billing ? `${billing.plan.toUpperCase()} · ${billing.subscription_status.toUpperCase()}` : "LOADING PLAN…"}
+          </p>
+          {billing?.current_period_end && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {billing.cancel_at_period_end ? "Access ends" : "Renews"}{" "}
+              {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(billing.current_period_end))}
+            </p>
+          )}
           <p className="mt-2 text-sm text-muted-foreground">
             ${used.toFixed(2)} used this month
           </p>
@@ -196,15 +225,27 @@ export function WorkspaceSettings({
           <Button
             variant="outline"
             className="mt-3"
+            disabled={
+              !billing ||
+              billing.plan === "admin" ||
+              (!billing.portal_available && !billing.checkout_configured)
+            }
             onClick={() =>
-              void request("/billing/checkout", "POST")
+              void request(
+                billing?.portal_available ? "/billing/portal" : "/billing/checkout",
+                "POST"
+              )
                 .then((result: { url: string }) => {
                   window.location.href = result.url
                 })
                 .catch((error: Error) => setMessage(error.message))
             }
           >
-            Manage subscription
+            {billing?.plan === "admin"
+              ? "Unlimited admin account"
+              : billing?.portal_available
+                ? "Manage subscription"
+                : "Upgrade to Pro · $20/month"}
           </Button>
         </section>
         <section id="connections" className="p-5 sm:p-8 lg:col-span-2">

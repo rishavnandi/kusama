@@ -9,6 +9,19 @@ from composio import Composio
 
 
 SUPPORTED_TOOLKITS = {"gmail", "googledrive"}
+DEFAULT_TOOLKIT_VERSIONS = {
+    "gmail": "20260721_00",
+    "googledrive": "20260721_00",
+}
+
+
+def toolkit_version(toolkit: str) -> str:
+    if toolkit not in DEFAULT_TOOLKIT_VERSIONS:
+        raise ValueError("Unsupported connector toolkit")
+    return os.environ.get(
+        f"COMPOSIO_{toolkit.upper()}_TOOLKIT_VERSION",
+        DEFAULT_TOOLKIT_VERSIONS[toolkit],
+    )
 
 
 @lru_cache(maxsize=1)

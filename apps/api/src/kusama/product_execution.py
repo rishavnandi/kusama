@@ -4,14 +4,17 @@ import json
 import asyncio
 import os
 from hashlib import sha256
+from time import perf_counter
 from urllib.parse import urlparse
 
 import modal
 
+from kusama.connector_execution import execute_connector_action
 from kusama.store import (
     get_client,
     get_normalized_signed_url,
     mark_run_external_execution,
+    record_run_compute_usage,
 )
 
 MAX_SANDBOX_OUTPUT_BYTES = 1024 * 1024
@@ -70,6 +73,10 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
 """
     compute = run.get("compute_profile") or {}
     gpu = compute.get("gpu", "none")
+    gpu_count = int(compute.get("gpu_count", 1))
+    gpu_request = None if gpu == "none" else (
+        gpu if gpu_count == 1 else f"{gpu}:{gpu_count}"
+    )
     sandbox = modal.Sandbox.create(
         "python",
         "-c",
@@ -83,7 +90,7 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
         timeout=int(compute.get("timeout_seconds", 120)),
         cpu=float(compute.get("cpu", 1)),
         memory=int(compute.get("memory_mb", 2048)),
-        gpu=None if gpu == "none" else gpu,
+        gpu=gpu_request,
         outbound_domain_allowlist=[host],
     )
     try:
@@ -92,6 +99,7 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
         sandbox.terminate()
         raise
     try:
+        started = perf_counter()
         sandbox.wait()
         stdout = sandbox.stdout.read()
         stderr = sandbox.stderr.read()
@@ -108,20 +116,30 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
             "payload": {"content": stdout or "Analysis completed without text output."},
         }
     ]
+    usage = record_run_compute_usage(
+        run["id"], max(0, int((perf_counter() - started) * 1000))
+    )
     return {
         "artifacts": [],
         "outputs": outputs,
         "provenance": _provenance(run, outputs),
-        "cost_usd": 0,
+        "cost_usd": usage["cost_usd"],
     }
 
 
 async def execute_remote_product(run: dict) -> dict:
     command_type = run["command_type"]
+    if command_type == "connector.action":
+        timeout = int((run.get("compute_profile") or {}).get("timeout_seconds", 60))
+        result = await asyncio.wait_for(
+            asyncio.to_thread(execute_connector_action, run), timeout=timeout
+        )
+        result["provenance"] = _provenance(run, result.get("artifacts", []))
+        result["provenance"]["environment"]["executor"] = "inngest"
+        return result
     function_name = {
         "training.start": "train_model",
         "prediction.batch": "run_batch_prediction",
-        "connector.action": "run_composio_command",
     }.get(command_type)
     if command_type == "connector.import":
         connection = (
@@ -182,10 +200,15 @@ async def execute_remote_product(run: dict) -> dict:
     )
     compute = run.get("compute_profile") or {}
     gpu = compute.get("gpu", "none")
+    gpu_count = int(compute.get("gpu_count", 1))
     function = function.with_options(
         cpu=float(compute.get("cpu", 1)),
         memory=int(compute.get("memory_mb", 2048)),
-        gpu=None if gpu == "none" else gpu,
+        gpu=(
+            None
+            if gpu == "none"
+            else gpu if gpu_count == 1 else f"{gpu}:{gpu_count}"
+        ),
         timeout=int(compute.get("timeout_seconds", 120)),
     )
     call = await function.spawn.aio(run)
@@ -197,6 +220,11 @@ async def execute_remote_product(run: dict) -> dict:
         await asyncio.to_thread(call.cancel, terminate_containers=True)
         raise
     result = await call.get.aio()
+    runtime_ms = result.get("runtime_ms")
+    if not isinstance(runtime_ms, int) or runtime_ms < 0:
+        raise ValueError("Remote compute did not report a valid runtime")
+    usage = await asyncio.to_thread(record_run_compute_usage, run["id"], runtime_ms)
+    result["cost_usd"] = usage["cost_usd"]
     result["provenance"] = _provenance(run, result.get("artifacts", []))
     return result
 

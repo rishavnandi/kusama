@@ -9,7 +9,10 @@ import inngest
 import modal
 
 from kusama.datasets import query_dataset
-from kusama.operations import deliver_pending_notifications
+from kusama.operations import (
+    deliver_pending_compute_usage,
+    deliver_pending_notifications,
+)
 from kusama.product_execution import (
     cancel_remote_execution,
     execute_python_analysis,
@@ -450,6 +453,20 @@ async def deliver_run_notifications(ctx: inngest.Context) -> dict[str, int]:
     return {"delivered": delivered}
 
 
+@inngest_client.create_function(
+    fn_id="report-compute-usage",
+    name="Report metered compute usage",
+    trigger=inngest.TriggerCron(cron="*/2 * * * *"),
+    retries=PROCESS_RETRIES,
+)
+async def report_compute_usage(ctx: inngest.Context) -> dict[str, int]:
+    delivered = await ctx.step.run(
+        "deliver-meter-events",
+        lambda: asyncio.to_thread(deliver_pending_compute_usage),
+    )
+    return {"delivered": delivered}
+
+
 async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
     if INGESTION_BACKEND == "local":
         from kusama.modal_ingestion import execute_ingestion_stage
@@ -473,4 +490,5 @@ functions = [
     finalize_run_failure,
     cleanup_cancelled_run,
     deliver_run_notifications,
+    report_compute_usage,
 ]

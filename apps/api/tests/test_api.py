@@ -523,7 +523,16 @@ def test_billing_checkout_links_subscription_to_account(monkeypatch, client):
         lambda _user_id: SimpleNamespace(workspace_id="workspace-1", role="owner"),
     )
     monkeypatch.setenv("STRIPE_PRICE_ID", "price-pro")
+    monkeypatch.setenv("STRIPE_COMPUTE_PRICE_ID", "price-compute")
     monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
+    monkeypatch.setattr(
+        operations,
+        "_account_entitlement",
+        lambda _user_id: {
+            "plan": "free",
+            "stripe_customer_id": "cus-existing",
+        },
+    )
     monkeypatch.setattr(
         operations.stripe.checkout.Session,
         "create",
@@ -536,29 +545,61 @@ def test_billing_checkout_links_subscription_to_account(monkeypatch, client):
 
     assert response.json() == {"url": "https://checkout"}
     assert calls[0]["client_reference_id"] == USER_ID
+    assert calls[0]["customer"] == "cus-existing"
+    assert calls[0]["line_items"] == [
+        {"price": "price-pro", "quantity": 1},
+        {"price": "price-compute"},
+    ]
     assert calls[0]["subscription_data"]["metadata"] == {
         "user_id": USER_ID,
         "workspace_id": "workspace-1",
     }
 
 
+def test_workspace_operations_allows_missing_budget(monkeypatch):
+    class Query:
+        def __init__(self, result):
+            self.result = result
+
+        def __getattr__(self, _name):
+            return lambda *_args, **_kwargs: self
+
+        def execute(self):
+            return self.result
+
+    class Client:
+        def table(self, name):
+            if name == "workspace_budgets":
+                return Query(None)
+            return Query(SimpleNamespace(data=[]))
+
+    monkeypatch.setattr(
+        operations,
+        "get_active_project",
+        lambda _user_id: SimpleNamespace(
+            workspace_id="workspace-1",
+            project_id="project-1",
+            role="owner",
+        ),
+    )
+    monkeypatch.setattr(operations, "get_client", Client)
+
+    result = operations.read_workspace_operations("workspace-1", USER_ID)
+
+    assert result["budget"] is None
+
+
 def test_billing_webhook_downgrades_cancelled_subscription(monkeypatch, client):
     writes = []
 
     class Query:
-        def __init__(self, table):
-            self.table = table
-
-        def upsert(self, values):
-            writes.append((self.table, values))
-            return self
-
         def execute(self):
             return SimpleNamespace(data=[])
 
     class Client:
-        def table(self, name):
-            return Query(name)
+        def rpc(self, name, values):
+            writes.append((name, values))
+            return Query()
 
     monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
     monkeypatch.setattr(operations, "get_client", Client)
@@ -566,7 +607,9 @@ def test_billing_webhook_downgrades_cancelled_subscription(monkeypatch, client):
         operations.stripe.Webhook,
         "construct_event",
         lambda *_args: {
+            "id": "evt-1",
             "type": "customer.subscription.deleted",
+            "livemode": False,
             "data": {
                 "object": {
                     "id": "sub-1",
@@ -588,16 +631,144 @@ def test_billing_webhook_downgrades_cancelled_subscription(monkeypatch, client):
     )
 
     assert response.json() == {"received": True}
-    assert writes[0] == (
-        "account_entitlements",
-        {
-            "user_id": USER_ID,
-            "plan": "free",
-            "subscription_status": "canceled",
-            "stripe_customer_id": "cus-1",
-            "stripe_subscription_id": "sub-1",
-        },
+    assert writes[0][0] == "apply_billing_event"
+    assert writes[0][1] == {
+        "p_event_id": "evt-1",
+        "p_event_type": "customer.subscription.deleted",
+        "p_livemode": False,
+        "p_user_id": USER_ID,
+        "p_workspace_id": "workspace-1",
+        "p_plan": "free",
+        "p_subscription_status": "canceled",
+        "p_customer_id": "cus-1",
+        "p_subscription_id": "sub-1",
+        "p_price_id": None,
+        "p_current_period_end": None,
+        "p_cancel_at_period_end": False,
+    }
+
+
+def test_billing_checkout_rejects_admin_accounts(monkeypatch, client):
+    monkeypatch.setattr(
+        operations,
+        "get_active_project",
+        lambda _user_id: SimpleNamespace(workspace_id="workspace-1", role="owner"),
     )
+    monkeypatch.setattr(
+        operations,
+        "_account_entitlement",
+        lambda _user_id: {"plan": "admin"},
+    )
+
+    response = client.post("/billing/checkout")
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Admin accounts already have unlimited access"
+    }
+
+
+def test_billing_portal_reuses_customer(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        operations,
+        "get_active_project",
+        lambda _user_id: SimpleNamespace(workspace_id="workspace-1", role="owner"),
+    )
+    monkeypatch.setattr(
+        operations,
+        "_account_entitlement",
+        lambda _user_id: {"plan": "pro", "stripe_customer_id": "cus-1"},
+    )
+    monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
+    monkeypatch.setattr(
+        operations.stripe.billing_portal.Session,
+        "create",
+        lambda **values: (
+            calls.append(values) or SimpleNamespace(url="https://portal")
+        ),
+    )
+
+    response = client.post("/billing/portal")
+
+    assert response.json() == {"url": "https://portal"}
+    assert calls[0]["customer"] == "cus-1"
+
+
+def test_compute_usage_outbox_reports_idempotent_meter_event(monkeypatch):
+    meter_events = []
+    updates = []
+
+    class Query:
+        def __init__(self, table, operation="select", values=None):
+            self.table = table
+            self.operation = operation
+            self.values = values
+
+        def select(self, *_args):
+            return self
+
+        def update(self, values):
+            return Query(self.table, "update", values)
+
+        def is_(self, *_args):
+            return self
+
+        def order(self, *_args):
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def eq(self, *_args):
+            return self
+
+        def single(self):
+            return self
+
+        def execute(self):
+            if self.operation == "update":
+                updates.append((self.table, self.values))
+                return SimpleNamespace(data=[])
+            if self.table == "billing_usage_outbox":
+                return SimpleNamespace(
+                    data=[
+                        {
+                            "run_id": "run-1",
+                            "stripe_customer_id": "cus-1",
+                            "amount_microusd": 1250,
+                            "attempts": 0,
+                        }
+                    ]
+                )
+            return SimpleNamespace(data={"status": "succeeded"})
+
+    class Client:
+        def table(self, name):
+            return Query(name)
+
+    monkeypatch.setattr(operations, "get_client", Client)
+    monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
+    monkeypatch.setenv(
+        "STRIPE_COMPUTE_METER_EVENT_NAME", "kusama_compute_microusd"
+    )
+    monkeypatch.setattr(
+        operations.stripe.billing.MeterEvent,
+        "create",
+        lambda **values: meter_events.append(values) or SimpleNamespace(id="me-1"),
+    )
+
+    assert operations.deliver_pending_compute_usage() == 1
+    assert meter_events == [
+        {
+            "event_name": "kusama_compute_microusd",
+            "identifier": "run-1",
+            "payload": {"stripe_customer_id": "cus-1", "value": "1250"},
+            "idempotency_key": "compute-run-run-1",
+        }
+    ]
+    assert updates[0][0] == "billing_usage_outbox"
+    assert updates[0][1]["reported_at"] is not None
 
 
 def test_read_dataset_only_maps_missing_versions_to_not_found(monkeypatch, client):

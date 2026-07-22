@@ -4,19 +4,11 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import {
-  RiArrowLeftLine,
-  RiArrowDownSLine,
-  RiArrowRightSLine,
-  RiAddLine,
-  RiLoader4Line,
-  RiSendPlane2Line,
-  RiSparkling2Line,
-} from "@remixicon/react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { authenticatedFetch } from "@/lib/api-client"
 import { apiUrl, DatasetVersion } from "@/lib/datasets"
 
@@ -106,17 +98,12 @@ function AgentWorkSummary({ message }: { message: ChatMessage }) {
           aria-expanded={expanded}
         >
           <span>{label}</span>
-          {expanded ? (
-            <RiArrowDownSLine
-              className="size-3 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          ) : (
-            <RiArrowRightSLine
-              className="size-3 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          )}
+          <span
+            aria-hidden="true"
+            className={`text-[11px] text-current transition-transform ${expanded ? "rotate-90" : ""}`}
+          >
+            ›
+          </span>
         </button>
       ) : (
         <p className="font-mono text-[11px]">{label}</p>
@@ -400,12 +387,9 @@ export function AgentChat({
             disabled={running || loading || deleting}
           >
             {deleting ? (
-              <RiLoader4Line
-                className="animate-spin"
-                data-icon="inline-start"
-              />
+              <MatrixGlyph name="history" size={15} dotSize={1} animated />
             ) : (
-              <RiAddLine data-icon="inline-start" />
+              <MatrixGlyph name="add" size={15} dotSize={1} />
             )}
             New chat
           </Button>
@@ -413,7 +397,7 @@ export function AgentChat({
             href={`/datasets/${dataset.id}`}
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
-            <RiArrowLeftLine data-icon="inline-start" /> Dataset
+            <MatrixGlyph name="arrow" size={15} dotSize={1} className="rotate-180" /> Dataset
           </Link>
         </div>
       </header>
@@ -425,12 +409,12 @@ export function AgentChat({
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4 sm:p-6">
           {loading ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
-              <RiLoader4Line className="animate-spin" /> Loading analysis…
+              <MatrixGlyph name="agent" size={16} dotSize={1.25} animated /> Loading analysis…
             </p>
           ) : messages.length === 0 ? (
             <div className="max-w-xl border-l border-primary pl-4">
               <p className="flex items-center gap-2 text-sm font-medium">
-                <RiSparkling2Line className="text-primary" /> Ask about this
+                <MatrixGlyph name="sparkle" size={16} dotSize={1.25} className="text-primary" /> Ask about this
                 dataset
               </p>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
@@ -557,9 +541,9 @@ export function AgentChat({
             disabled={!input.trim() || running || loading}
           >
             {running ? (
-              <RiLoader4Line className="animate-spin" />
+              <MatrixGlyph name="agent" size={16} dotSize={1.25} animated />
             ) : (
-              <RiSendPlane2Line />
+              <MatrixGlyph name="send" size={16} dotSize={1.25} />
             )}
           </Button>
         </form>

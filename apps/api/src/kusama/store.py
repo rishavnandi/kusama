@@ -85,6 +85,17 @@ def get_client() -> Client:
 
 
 @with_transient_retries
+def ensure_admin_entitlement(user_id: str) -> None:
+    get_client().table("account_entitlements").upsert(
+        {
+            "user_id": user_id,
+            "plan": "admin",
+            "subscription_status": "active",
+        }
+    ).execute()
+
+
+@with_transient_retries
 def ensure_personal_project(user_id: str) -> ProjectContext:
     response = (
         get_client().rpc("ensure_personal_project", {"p_user_id": user_id}).execute()
@@ -962,6 +973,21 @@ def complete_product_run(run_id: str, result: dict) -> None:
     )
     if response is None or response.data is not True:
         raise ValueError("Product run could not be completed")
+
+
+@with_transient_retries
+def record_run_compute_usage(run_id: str, runtime_ms: int) -> dict:
+    response = (
+        get_client()
+        .rpc(
+            "record_run_compute_usage",
+            {"p_run_id": run_id, "p_runtime_ms": runtime_ms},
+        )
+        .execute()
+    )
+    if response is None or not isinstance(response.data, dict):
+        raise ValueError("Run compute usage could not be recorded")
+    return response.data
 
 
 @with_transient_retries
