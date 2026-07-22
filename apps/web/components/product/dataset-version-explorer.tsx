@@ -5,10 +5,8 @@ import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
 import {
   RiAddLine,
-  RiGitBranchLine,
   RiLoader4Line,
   RiPlayFill,
-  RiRobot2Line,
   RiSaveLine,
 } from "@remixicon/react"
 
@@ -16,6 +14,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DatasetPreviewTable } from "@/components/product/dataset-preview-table"
 import { Progress } from "@/components/ui/progress"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
   Table,
@@ -412,7 +411,8 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
             href={`/analysis/${dataset.id}`}
             className={buttonVariants({ size: "sm" })}
           >
-            <RiRobot2Line data-icon="inline-start" /> Ask agent
+            <MatrixGlyph name="agent" size={15} dotSize={1} animated /> Ask
+            agent
           </Link>
           <Link
             href={`/datasets/new?datasetId=${dataset.dataset_id}&name=${encodeURIComponent(dataset.datasets.name)}`}
@@ -610,7 +610,12 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
                 key={`${edge.relationship}-${index}`}
                 className="flex items-center gap-3 border-b py-3 font-mono text-[10px] last:border-0"
               >
-                <RiGitBranchLine className="size-4 text-primary" />
+                <MatrixGlyph
+                  name="branch"
+                  size={16}
+                  dotSize={1}
+                  className="text-primary"
+                />
                 <span>{edge.upstream_type}</span>
                 <span className="text-muted-foreground">
                   — {edge.relationship} →
@@ -654,7 +659,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
               onClick={() => submitSqlRun("dataset.transform")}
               disabled={submitting || !sql.trim() || !runName.trim()}
             >
-              <RiGitBranchLine data-icon="inline-start" /> Create version
+              <MatrixGlyph name="branch" size={15} dotSize={1} /> Create version
             </Button>
             <Button
               size="xs"

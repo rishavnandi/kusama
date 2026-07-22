@@ -30,3 +30,22 @@ test("signup form is available", async ({ page }) => {
   await expect(page.getByLabel("EMAIL")).toBeVisible()
   await expect(page.getByLabel("PASSWORD")).toBeVisible()
 })
+
+test("pricing plans are available before billing is enabled", async ({
+  page,
+}) => {
+  await page.goto("/pricing")
+  await expect(
+    page.getByRole("heading", { name: "Plans that scale with the work." })
+  ).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "STARTER", exact: true })
+  ).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "PRO", exact: true })
+  ).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "SCALE", exact: true })
+  ).toBeVisible()
+  await expect(page.getByText("BILLING IS NOT ENABLED YET")).toBeVisible()
+})

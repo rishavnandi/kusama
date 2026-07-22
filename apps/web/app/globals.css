@@ -177,87 +177,94 @@
     animation: workflow-scan 4s ease-in-out infinite;
   }
 
-  .lineage-matrix {
+  .matrix-glyph {
+    display: inline-grid;
+    flex: none;
+    grid-template-columns: repeat(5, var(--matrix-glyph-dot));
+    grid-template-rows: repeat(5, var(--matrix-glyph-dot));
+    align-content: center;
+    justify-content: center;
+    gap: 2px;
+  }
+
+  .matrix-glyph-dot {
+    width: var(--matrix-glyph-dot);
+    height: var(--matrix-glyph-dot);
+    background: currentColor;
+    opacity: 0.08;
+  }
+
+  .matrix-glyph-dot-visible {
+    opacity: 0.92;
+  }
+
+  .matrix-glyph-active .matrix-glyph-dot-visible {
+    animation: matrix-glyph-pulse 1.8s ease-in-out infinite;
+    animation-delay: calc(var(--matrix-glyph-order) * 32ms);
+  }
+
+  .lineage-figure {
     position: relative;
-    min-height: 380px;
+    overflow: hidden;
+    border: 1px solid var(--border);
     background-image: radial-gradient(
       circle,
       color-mix(in srgb, var(--primary) 36%, transparent) 1px,
       transparent 1px
     );
     background-size: 16px 16px;
-    mask-image: linear-gradient(
-      to bottom,
-      transparent,
-      black 16%,
-      black 84%,
-      transparent
-    );
   }
 
-  .lineage-node {
+  .lineage-figure::after {
     position: absolute;
-    z-index: 2;
-    display: grid;
-    width: 72px;
-    height: 44px;
-    place-items: center;
-    border: 1px solid var(--border);
-    background: var(--background);
-    font-family: var(--font-mono);
-    font-size: 9px;
-    letter-spacing: 0.08em;
-  }
-
-  .lineage-node-source {
-    top: 12%;
-    left: 12%;
-  }
-  .lineage-node-agent {
-    top: 12%;
-    right: 12%;
-  }
-  .lineage-node-run {
-    bottom: 12%;
-    left: calc(50% - 36px);
-    border-color: var(--primary);
-    color: var(--primary);
-  }
-  .lineage-node-model {
-    top: calc(50% - 22px);
-    left: calc(50% - 36px);
-  }
-
-  .lineage-line {
-    position: absolute;
-    z-index: 1;
-    height: 1px;
-    background: repeating-linear-gradient(
+    inset: 0;
+    content: "";
+    background: linear-gradient(
       90deg,
-      var(--muted-foreground) 0 2px,
-      transparent 2px 6px
+      transparent 0 42%,
+      color-mix(in srgb, var(--primary) 18%, transparent) 50%,
+      transparent 58%
     );
-    transform-origin: left;
+    animation: matrix-scan 6s linear infinite;
+    pointer-events: none;
   }
 
-  .lineage-line-a {
-    top: 24%;
-    left: 22%;
-    width: 30%;
-    transform: rotate(28deg);
+  .lineage-figure svg {
+    display: block;
+    width: 100%;
+    height: auto;
+    min-height: 300px;
   }
-  .lineage-line-b {
-    top: 24%;
-    right: 22%;
-    width: 30%;
-    transform: rotate(152deg);
-    transform-origin: right;
+
+  .lineage-paths path {
+    fill: none;
+    stroke: var(--muted-foreground);
+    stroke-width: 1.5;
+    stroke-dasharray: 4 8;
+    vector-effect: non-scaling-stroke;
+    animation: lineage-flow 9s linear infinite;
   }
-  .lineage-line-c {
-    top: 56%;
-    left: 50%;
-    width: 22%;
-    transform: rotate(90deg);
+
+  .lineage-node-svg rect {
+    fill: var(--background);
+    stroke: var(--border);
+    vector-effect: non-scaling-stroke;
+  }
+
+  .lineage-node-svg text {
+    fill: var(--foreground);
+    font-family: var(--font-mono);
+    font-size: 13px;
+    letter-spacing: 0.12em;
+    text-anchor: middle;
+  }
+
+  .lineage-node-active rect {
+    stroke: var(--primary);
+  }
+
+  .lineage-node-active text {
+    fill: var(--primary);
   }
 
   .closing-matrix::after {
@@ -290,14 +297,30 @@
   }
 }
 
+@keyframes matrix-glyph-pulse {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  45% {
+    opacity: 1;
+  }
+}
+
+@keyframes lineage-flow {
+  to {
+    stroke-dashoffset: -72;
+  }
+}
+
 @media (max-width: 767px) {
   .landing-dot-field {
     width: 100%;
     opacity: 0.28;
   }
 
-  .lineage-matrix {
-    min-height: 300px;
+  .lineage-figure svg {
+    min-height: 250px;
   }
 
   .closing-matrix::after {
@@ -312,6 +335,9 @@
 
   .landing-dot-field::after,
   .workflow-track::after,
+  .lineage-figure::after,
+  .lineage-paths path,
+  .matrix-glyph-active .matrix-glyph-dot-visible,
   [style*="beui-text-shimmer"] {
     animation: none !important;
   }

@@ -1,40 +1,44 @@
 import Link from "next/link"
-import {
-  RiArrowRightLine,
-  RiCheckboxCircleLine,
-  RiDatabase2Line,
-  RiGitBranchLine,
-  RiRobot2Line,
-} from "@remixicon/react"
+import { RiArrowRightLine } from "@remixicon/react"
 
-import { BrandMark } from "@/components/brand-mark"
 import { LandingMotion, Reveal } from "@/components/landing/landing-motion"
+import { LineageFigure } from "@/components/landing/lineage-figure"
+import {
+  MarketingFooter,
+  MarketingHeader,
+} from "@/components/landing/marketing-shell"
 import { ProductPreview } from "@/components/landing/product-preview"
 import { TextShimmer } from "@/components/motion/text-shimmer"
 import { DotmSquare3 } from "@/components/ui/dotm-square-3"
+import type { MatrixGlyphName } from "@/components/ui/matrix-glyph"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { buttonVariants } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
-const workflow = [
+const workflow: ReadonlyArray<{
+  name: string
+  description: string
+  icon: MatrixGlyphName
+}> = [
   {
     name: "Connect",
     description: "Bring in files and databases.",
-    icon: RiDatabase2Line,
+    icon: "database",
   },
   {
     name: "Inspect",
     description: "Profile, validate, and explore.",
-    icon: RiCheckboxCircleLine,
+    icon: "inspect",
   },
   {
     name: "Model",
     description: "Analyze and train with an agent.",
-    icon: RiRobot2Line,
+    icon: "agent",
   },
   {
     name: "Deploy",
     description: "Ship predictions with provenance.",
-    icon: RiGitBranchLine,
+    icon: "deploy",
   },
 ]
 
@@ -60,43 +64,7 @@ export default function Page() {
   return (
     <LandingMotion>
       <main className="min-h-svh overflow-hidden bg-background">
-        <header className="fixed inset-x-0 top-0 z-40 border-b bg-background/92 backdrop-blur-md">
-          <div className="mx-auto flex h-16 max-w-[1440px] items-center justify-between border-x px-4 sm:px-6 lg:px-8">
-            <Link
-              href="/"
-              className="flex items-center gap-3"
-              aria-label="Kusama home"
-            >
-              <BrandMark className="size-5" />
-              <span className="text-sm font-semibold tracking-[0.34em]">
-                KUSAMA
-              </span>
-            </Link>
-            <nav
-              className="hidden items-center gap-10 font-mono text-[10px] tracking-[0.14em] text-muted-foreground md:flex"
-              aria-label="Main navigation"
-            >
-              <a href="#product" className="hover:text-foreground">
-                PRODUCT
-              </a>
-              <a href="#workflow" className="hover:text-foreground">
-                WORKFLOW
-              </a>
-              <a href="#principles" className="hover:text-foreground">
-                PRINCIPLES
-              </a>
-            </nav>
-            <Link
-              href="/overview"
-              className={cn(
-                buttonVariants({ size: "sm", variant: "outline" }),
-                "border-primary px-4 font-mono text-[10px] tracking-[0.12em] text-primary hover:bg-primary hover:text-primary-foreground"
-              )}
-            >
-              OPEN STUDIO
-            </Link>
-          </div>
-        </header>
+        <MarketingHeader />
 
         <section className="relative mx-auto max-w-[1440px] border-x px-4 pt-32 pb-14 sm:px-6 lg:px-8 lg:pt-40">
           <div className="landing-dot-field pointer-events-none absolute top-16 right-0 h-[360px] w-[58%] opacity-70" />
@@ -148,7 +116,7 @@ export default function Page() {
               </span>
             </div>
             <div className="workflow-track grid md:grid-cols-4">
-              {workflow.map(({ name, description, icon: Icon }, index) => (
+              {workflow.map(({ name, description, icon }, index) => (
                 <Reveal
                   key={name}
                   delay={index * 0.06}
@@ -158,7 +126,13 @@ export default function Page() {
                     <span className="font-mono text-3xl font-light text-muted-foreground">
                       0{index + 1}
                     </span>
-                    <Icon className="size-5 text-primary transition-transform duration-200 group-hover:translate-x-1" />
+                    <MatrixGlyph
+                      name={icon}
+                      size={22}
+                      dotSize={2}
+                      animated
+                      className="text-primary"
+                    />
                   </div>
                   <h2 className="mt-10 font-mono text-xs tracking-[0.12em]">
                     {name.toUpperCase()}
@@ -197,14 +171,8 @@ export default function Page() {
                 </TextShimmer>
               </div>
             </Reveal>
-            <Reveal className="lineage-matrix" delay={0.08}>
-              <div className="lineage-node lineage-node-source">DATA</div>
-              <div className="lineage-node lineage-node-agent">AGENT</div>
-              <div className="lineage-node lineage-node-run">RUN</div>
-              <div className="lineage-node lineage-node-model">MODEL</div>
-              <span className="lineage-line lineage-line-a" />
-              <span className="lineage-line lineage-line-b" />
-              <span className="lineage-line lineage-line-c" />
+            <Reveal delay={0.08}>
+              <LineageFigure />
             </Reveal>
           </div>
 
@@ -219,16 +187,15 @@ export default function Page() {
                   <span className="font-mono text-xs text-muted-foreground">
                     0{index + 1}
                   </span>
-                  <DotmSquare3
-                    size={28}
-                    dotSize={3}
-                    pattern={
-                      index === 0 ? "full" : index === 1 ? "cross" : "outline"
+                  <MatrixGlyph
+                    name={
+                      index === 0 ? "inspect" : index === 1 ? "agent" : "trace"
                     }
-                    dotShape="square"
-                    color="var(--primary)"
-                    animated={index === 1}
-                    ariaLabel={`${principle.title} activity`}
+                    size={30}
+                    dotSize={3}
+                    animated
+                    label={`${principle.title} activity`}
+                    className="text-primary"
                   />
                 </div>
                 <h3 className="mt-12 font-mono text-xs tracking-[0.12em]">
@@ -283,16 +250,7 @@ export default function Page() {
           </div>
         </section>
 
-        <footer className="border-t">
-          <div className="mx-auto flex max-w-[1440px] flex-col justify-between gap-4 border-x px-4 py-8 text-xs text-muted-foreground sm:flex-row sm:items-center sm:px-6 lg:px-8">
-            <span className="flex items-center gap-3 tracking-[0.28em] text-foreground">
-              <BrandMark className="size-4" /> KUSAMA
-            </span>
-            <span className="font-mono text-[9px] tracking-[0.12em]">
-              AGENT-NATIVE DATA &amp; ML STUDIO
-            </span>
-          </div>
-        </footer>
+        <MarketingFooter />
       </main>
     </LandingMotion>
   )

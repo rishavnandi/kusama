@@ -1,12 +1,6 @@
-import {
-  RiCheckboxCircleFill,
-  RiDatabase2Line,
-  RiGitBranchLine,
-  RiRobot2Line,
-} from "@remixicon/react"
-
 import { TextShimmer } from "@/components/motion/text-shimmer"
 import { DotmSquare3 } from "@/components/ui/dotm-square-3"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { datasetColumns } from "@/lib/mock-data"
 
 const trace = [
@@ -40,7 +34,7 @@ export function ProductPreview() {
       <div className="grid min-h-[500px] lg:grid-cols-[190px_1fr_300px]">
         <aside className="hidden border-r p-3 lg:block">
           <div className="mb-5 flex items-center gap-2 font-mono text-[9px] tracking-[0.1em] text-muted-foreground">
-            <RiDatabase2Line /> WORKSPACE
+            <MatrixGlyph name="database" size={16} dotSize={1} /> WORKSPACE
           </div>
           {[
             "datasets",
@@ -87,7 +81,8 @@ export function ProductPreview() {
               </p>
             </div>
             <div className="flex items-center gap-2 font-mono text-[9px] text-primary">
-              <RiRobot2Line /> ANALYZE
+              <MatrixGlyph name="agent" size={16} dotSize={1} animated />{" "}
+              ANALYZE
             </div>
           </div>
           <div className="overflow-hidden">
@@ -140,7 +135,7 @@ export function ProductPreview() {
         <aside className="hidden border-l lg:grid lg:grid-rows-[1fr_auto]">
           <div className="p-4">
             <div className="flex items-center gap-2 font-mono text-[9px] tracking-[0.08em] text-muted-foreground">
-              <RiGitBranchLine /> PROVENANCE
+              <MatrixGlyph name="branch" size={16} dotSize={1} /> PROVENANCE
             </div>
             <div className="mt-5 border-l border-dashed pl-4 font-mono text-[8px] text-muted-foreground">
               {[
@@ -202,7 +197,13 @@ export function ProductPreview() {
               key={item}
               className="flex items-center gap-1.5 py-1 text-muted-foreground"
             >
-              <RiCheckboxCircleFill className="text-success" /> {item}
+              <MatrixGlyph
+                name="check"
+                size={12}
+                dotSize={1}
+                className="text-success"
+              />{" "}
+              {item}
             </span>
           )
         )}
