@@ -2,6 +2,7 @@ import type { Metadata } from "next"
 import Link from "next/link"
 import { RiArrowRightLine } from "@remixicon/react"
 
+import { ComputePricingTable } from "@/components/landing/compute-pricing-table"
 import { LandingMotion, Reveal } from "@/components/landing/landing-motion"
 import {
   MarketingFooter,
@@ -207,6 +208,13 @@ export default function PricingPage() {
             </a>
             .
           </p>
+        </section>
+
+        <section
+          id="compute-pricing"
+          className="mx-auto max-w-[1440px] scroll-mt-16 border-x px-4 py-20 sm:px-6 lg:px-8"
+        >
+          <ComputePricingTable />
         </section>
 
         <section className="border-y bg-surface-1">

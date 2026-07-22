@@ -49,5 +49,15 @@ test("pricing plans are available before billing is enabled", async ({
   ).toBeVisible()
   await expect(page.getByText("$20", { exact: true })).toBeVisible()
   await expect(page.getByText("Modal compute cost + 5%")).toBeVisible()
+  await expect(
+    page.getByRole("heading", { name: "See exactly what compute costs." })
+  ).toBeVisible()
+  await expect(
+    page.locator("p:visible, td:visible").filter({ hasText: /^\$7\.45416$/ })
+  ).toBeVisible()
+  await page.getByRole("button", { name: "PER SECOND" }).click()
+  await expect(
+    page.locator("p:visible, td:visible").filter({ hasText: /^\$0\.0020706$/ })
+  ).toBeVisible()
   await expect(page.getByText("BILLING IS NOT ENABLED YET")).toBeVisible()
 })
