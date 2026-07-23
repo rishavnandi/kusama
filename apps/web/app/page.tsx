@@ -1,5 +1,4 @@
 import Link from "next/link"
-import { RiArrowRightLine } from "@remixicon/react"
 
 import { LandingMotion, Reveal } from "@/components/landing/landing-motion"
 import { LineageFigure } from "@/components/landing/lineage-figure"
@@ -84,7 +83,7 @@ export default function Page() {
                   "min-w-44 justify-between px-5 font-mono text-[11px] tracking-[0.08em]"
                 )}
               >
-                OPEN STUDIO <RiArrowRightLine data-icon="inline-end" />
+                OPEN STUDIO <MatrixGlyph name="arrow" size={16} />
               </Link>
               <a
                 href="#workflow"
@@ -93,7 +92,7 @@ export default function Page() {
                   "min-w-44 justify-between px-5 font-mono text-[11px] tracking-[0.08em]"
                 )}
               >
-                SEE HOW IT WORKS <RiArrowRightLine data-icon="inline-end" />
+                SEE HOW IT WORKS <MatrixGlyph name="arrow" size={16} />
               </a>
             </div>
           </Reveal>
@@ -129,7 +128,6 @@ export default function Page() {
                     <MatrixGlyph
                       name={icon}
                       size={22}
-                      dotSize={2}
                       animated
                       className="text-primary"
                     />
@@ -192,7 +190,6 @@ export default function Page() {
                       index === 0 ? "inspect" : index === 1 ? "agent" : "trace"
                     }
                     size={30}
-                    dotSize={3}
                     animated
                     label={`${principle.title} activity`}
                     className="text-primary"
@@ -233,7 +230,7 @@ export default function Page() {
                       "min-w-40 justify-between px-5 font-mono text-[10px] tracking-[0.1em]"
                     )}
                   >
-                    OPEN STUDIO <RiArrowRightLine data-icon="inline-end" />
+                    OPEN STUDIO <MatrixGlyph name="arrow" size={16} />
                   </Link>
                   <a
                     href="#workflow"
@@ -242,7 +239,7 @@ export default function Page() {
                       "min-w-40 justify-between px-5 font-mono text-[10px] tracking-[0.1em]"
                     )}
                   >
-                    VIEW WORKFLOW <RiArrowRightLine data-icon="inline-end" />
+                    VIEW WORKFLOW <MatrixGlyph name="arrow" size={16} />
                   </a>
                 </div>
               </div>

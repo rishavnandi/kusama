@@ -45,6 +45,10 @@ class PlanLimitError(Exception):
     pass
 
 
+class ExecutionLimitError(Exception):
+    pass
+
+
 class AgentThreadBusyError(Exception):
     pass
 
@@ -78,6 +82,20 @@ def get_client() -> Client:
             "SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured"
         )
     return create_client(url, key)
+
+
+@with_transient_retries
+def reconcile_admin_entitlement(user_id: str, enabled: bool) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "reconcile_admin_entitlement",
+            {"p_user_id": user_id, "p_enabled": enabled},
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise RuntimeError("Admin entitlement could not be reconciled")
 
 
 @with_transient_retries
@@ -722,6 +740,13 @@ def submit_run(
             raise WorkspacePermissionError(
                 "Workspace write access is required"
             ) from error
+        if error.code == "P0001" and error.message in {
+            "Compute selection exceeds the account plan",
+            "Daily compute run limit reached",
+            "Concurrent compute run limit reached",
+            "Workspace usage budget exceeded",
+        }:
+            raise ExecutionLimitError(error.message) from error
         if error.code in {"22023", "23503", "23514"}:
             raise ValueError("Invalid run command") from error
         raise
@@ -847,6 +872,238 @@ def mark_run_dispatched(run_id: str) -> None:
 
 
 @with_transient_retries
+def get_execution_policy(user_id: str) -> dict:
+    response = (
+        get_client().rpc("get_execution_policy", {"p_user_id": user_id}).execute()
+    )
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not return an execution policy")
+    return response.data
+
+
+@with_transient_retries
+def mark_run_external_execution(run_id: str, execution_id: str, kind: str) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "mark_run_external_execution",
+            {
+                "p_run_id": run_id,
+                "p_execution_id": execution_id,
+                "p_execution_kind": kind,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Run is no longer executing")
+
+
+@with_transient_retries
+def prepare_remote_execution(
+    completion_token: str,
+    execution_kind: str,
+    timeout_seconds: int,
+    *,
+    run_id: str | None = None,
+    dataset_version_id: str | None = None,
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "prepare_remote_execution",
+            {
+                "p_completion_token": completion_token,
+                "p_execution_kind": execution_kind,
+                "p_timeout_seconds": timeout_seconds,
+                "p_run_id": run_id,
+                "p_dataset_version_id": dataset_version_id,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Remote execution target is no longer active")
+
+
+@with_transient_retries
+def register_remote_execution(completion_token: str, execution_id: str) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "register_remote_execution",
+            {
+                "p_completion_token": completion_token,
+                "p_external_execution_id": execution_id,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Remote execution could not be registered")
+
+
+@with_transient_retries
+def claim_remote_dispatch(completion_token: str) -> bool:
+    response = (
+        get_client()
+        .rpc("claim_remote_dispatch", {"p_completion_token": completion_token})
+        .execute()
+    )
+    return bool(response and response.data is True)
+
+
+@with_transient_retries
+def register_remote_child_execution(
+    completion_token: str, execution_id: str
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "register_remote_child_execution",
+            {
+                "p_completion_token": completion_token,
+                "p_child_execution_id": execution_id,
+            },
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise ValueError("Remote child execution could not be registered")
+
+
+@with_transient_retries
+def consume_remote_execution(completion_token: str) -> bool:
+    response = (
+        get_client()
+        .rpc("consume_remote_execution", {"p_completion_token": completion_token})
+        .execute()
+    )
+    return bool(response and response.data is True)
+
+
+@with_transient_retries
+def expire_remote_execution(completion_token: str) -> dict | None:
+    response = (
+        get_client()
+        .rpc("expire_remote_execution", {"p_completion_token": completion_token})
+        .execute()
+    )
+    return response.data if response and isinstance(response.data, dict) else None
+
+
+def _require_remote_execution_list(response: object, operation: str) -> list[dict]:
+    data = getattr(response, "data", None)
+    if not isinstance(data, list):
+        raise RuntimeError(f"{operation} returned an invalid response")
+    return data
+
+
+@with_transient_retries
+def list_remote_completion_outbox(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .rpc("list_remote_completion_outbox", {"p_limit": limit})
+        .execute()
+    )
+    return _require_remote_execution_list(response, "list_remote_completion_outbox")
+
+
+@with_transient_retries
+def list_expired_remote_executions(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .rpc("list_expired_remote_executions", {"p_limit": limit})
+        .execute()
+    )
+    return _require_remote_execution_list(response, "list_expired_remote_executions")
+
+
+@with_transient_retries
+def list_pending_remote_cancellations(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .rpc("list_pending_remote_cancellations", {"p_limit": limit})
+        .execute()
+    )
+    return _require_remote_execution_list(
+        response, "list_pending_remote_cancellations"
+    )
+
+
+@with_transient_retries
+def acknowledge_remote_cancellation(completion_token: str) -> bool:
+    response = (
+        get_client()
+        .rpc(
+            "acknowledge_remote_cancellation",
+            {"p_completion_token": completion_token},
+        )
+        .execute()
+    )
+    return bool(response and response.data is True)
+
+
+@with_transient_retries
+def cancel_persisted_remote_execution(
+    *, run_id: str | None = None, dataset_version_id: str | None = None
+) -> dict | None:
+    response = (
+        get_client()
+        .rpc(
+            "cancel_persisted_remote_execution",
+            {"p_run_id": run_id, "p_dataset_version_id": dataset_version_id},
+        )
+        .execute()
+    )
+    return response.data if response and isinstance(response.data, dict) else None
+
+
+@with_transient_retries
+def reserve_agent_usage(user_id: str, project_id: str, dataset_version_id: str) -> dict:
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "reserve_agent_usage",
+                {
+                    "p_user_id": user_id,
+                    "p_project_id": project_id,
+                    "p_dataset_version_id": dataset_version_id,
+                },
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "P0001":
+            raise ExecutionLimitError(error.message) from error
+        raise
+    if response is None or not response.data:
+        raise RuntimeError("Supabase did not reserve agent usage")
+    return response.data
+
+
+@with_transient_retries
+def settle_agent_usage(
+    reservation_id: str,
+    status: str,
+    input_tokens: int,
+    output_tokens: int,
+    runtime_ms: int,
+) -> None:
+    get_client().rpc(
+        "settle_agent_usage",
+        {
+            "p_id": reservation_id,
+            "p_status": status,
+            "p_input_tokens": input_tokens,
+            "p_output_tokens": output_tokens,
+            "p_runtime_ms": runtime_ms,
+        },
+    ).execute()
+
+
+@with_transient_retries
 def list_pending_run_dispatches(limit: int = 100) -> list[dict]:
     response = (
         get_client()
@@ -873,13 +1130,28 @@ def complete_product_run(run_id: str, result: dict) -> None:
     response = (
         get_client()
         .rpc(
-            "complete_product_run",
+            "complete_product_run_v2",
             {"p_run_id": run_id, "p_result": result},
         )
         .execute()
     )
     if response is None or response.data is not True:
         raise ValueError("Product run could not be completed")
+
+
+@with_transient_retries
+def record_run_compute_usage(run_id: str, runtime_ms: int) -> dict:
+    response = (
+        get_client()
+        .rpc(
+            "record_run_compute_usage",
+            {"p_run_id": run_id, "p_runtime_ms": runtime_ms},
+        )
+        .execute()
+    )
+    if response is None or not isinstance(response.data, dict):
+        raise ValueError("Run compute usage could not be recorded")
+    return response.data
 
 
 @with_transient_retries

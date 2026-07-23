@@ -4,29 +4,48 @@ import asyncio
 import logging
 import os
 from datetime import timedelta
+from uuid import NAMESPACE_URL, uuid5
 
 import inngest
 import modal
 
 from kusama.datasets import query_dataset
-from kusama.operations import deliver_pending_notifications
-from kusama.product_execution import execute_python_analysis, execute_remote_product
+from kusama.operations import (
+    deliver_pending_compute_usage,
+    deliver_pending_notifications,
+)
+from kusama.product_execution import (
+    cancel_modal_execution,
+    cancel_remote_execution,
+    dispatch_remote_product,
+    execute_remote_product,
+)
 from kusama.run_logs import append_run_log
 from kusama.resilience import with_transient_retries
 from kusama.store import (
     complete_analysis_run,
     complete_product_run,
+    consume_remote_execution,
+    cancel_persisted_remote_execution,
+    claim_remote_dispatch,
     download_normalized,
     fail_run,
     finalize_dataset_ingestion,
     finalize_transform_run,
     get_dataset,
     get_run_for_execution,
+    expire_remote_execution,
+    list_expired_remote_executions,
+    list_pending_remote_cancellations,
+    list_remote_completion_outbox,
     list_pending_run_dispatches,
     mark_run_dispatched,
     mark_dataset_ingestion_failed,
     prepare_transform_run,
+    prepare_remote_execution,
     record_dataset_ingestion_step,
+    register_remote_execution,
+    acknowledge_remote_cancellation,
     start_run,
 )
 
@@ -34,9 +53,12 @@ DATASET_UPLOADED_EVENT = "kusama/dataset.uploaded"
 DATASET_CANCELLED_EVENT = "kusama/dataset.cancelled"
 RUN_SUBMITTED_EVENT = "kusama/run.submitted"
 RUN_CANCELLED_EVENT = "kusama/run.cancelled"
+REMOTE_COMPLETED_EVENT = "kusama/remote.completed"
 PROCESS_RETRIES = 3
 PROCESS_TIMEOUT = timedelta(minutes=20)
-RUN_TIMEOUT = timedelta(minutes=15)
+# Modal enforces each account-selected runtime. The durable workflow gets a
+# small cleanup margin beyond the longest supported run.
+RUN_TIMEOUT = timedelta(minutes=65)
 WORKSPACE_CONCURRENCY = int(os.environ.get("KUSAMA_INGESTION_CONCURRENCY", "2"))
 MODAL_APP_NAME = os.environ.get("KUSAMA_MODAL_APP_NAME", "kusama-ingestion")
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
@@ -56,6 +78,69 @@ inngest_client = inngest.Inngest(
     ),
     logger=logger,
 )
+
+
+def _remote_token(execution_kind: str, resource_id: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"kusama:{execution_kind}:{resource_id}"))
+
+
+async def _dispatch_dataset_ingestion(version_id: str, inngest_run_id: str) -> str:
+    timeout = int(PROCESS_TIMEOUT.total_seconds())
+    token = _remote_token("dataset.ingestion", version_id)
+    await asyncio.to_thread(
+        prepare_remote_execution,
+        token,
+        "dataset.ingestion",
+        timeout,
+        dataset_version_id=version_id,
+    )
+    if not await asyncio.to_thread(claim_remote_dispatch, token):
+        return token
+    function = modal.Function.from_name(
+        MODAL_APP_NAME,
+        "run_dataset_ingestion",
+        environment_name=MODAL_ENVIRONMENT,
+    )
+    call = await function.spawn.aio(
+        {
+            "version_id": version_id,
+            "inngest_run_id": inngest_run_id,
+            "_remote_completion_token": token,
+        }
+    )
+    try:
+        await asyncio.to_thread(register_remote_execution, token, call.object_id)
+    except BaseException:
+        await asyncio.to_thread(call.cancel, terminate_containers=True)
+        raise
+    return token
+
+
+async def _dispatch_transform(prepared: dict, run_id: str, timeout: int) -> str:
+    token = _remote_token("dataset.transform", run_id)
+    await asyncio.to_thread(
+        prepare_remote_execution,
+        token,
+        "dataset.transform",
+        timeout,
+        run_id=run_id,
+    )
+    if not await asyncio.to_thread(claim_remote_dispatch, token):
+        return token
+    function = modal.Function.from_name(
+        MODAL_APP_NAME,
+        "run_dataset_transform",
+        environment_name=MODAL_ENVIRONMENT,
+    ).with_options(timeout=timeout)
+    call = await function.spawn.aio(
+        {**prepared, "_remote_completion_token": token}
+    )
+    try:
+        await asyncio.to_thread(register_remote_execution, token, call.object_id)
+    except BaseException:
+        await asyncio.to_thread(call.cancel, terminate_containers=True)
+        raise
+    return token
 
 
 async def _finalize_dataset_failure(ctx: inngest.Context) -> dict[str, str]:
@@ -108,6 +193,15 @@ async def _finalize_dataset_failure(ctx: inngest.Context) -> dict[str, str]:
 async def process_dataset(ctx: inngest.Context) -> dict[str, str]:
     version_id = str(ctx.event.data["version_id"])
     run_id = str(ctx.run_id)
+
+    if INGESTION_BACKEND == "modal":
+        await ctx.step.run(
+            "dispatch-modal-ingestion",
+            lambda: _dispatch_dataset_ingestion(version_id, run_id),
+        )
+        return {"version_id": version_id, "status": "processing"}
+    if INGESTION_BACKEND != "local":
+        raise ValueError("KUSAMA_INGESTION_BACKEND must be 'modal' or 'local'")
 
     async def remote_stage(
         stage: str,
@@ -272,29 +366,16 @@ def execute_analysis_run(run: dict, user_id: str) -> None:
 
 
 async def run_remote_transform(prepared: dict) -> dict:
-    if INGESTION_BACKEND == "local":
-        from kusama.modal_ingestion import execute_transform_run
+    if INGESTION_BACKEND != "local":
+        raise ValueError(f"Unsupported synchronous backend: {INGESTION_BACKEND}")
+    from kusama.modal_ingestion import execute_transform_run
 
-        return await asyncio.to_thread(
-            execute_transform_run,
-            prepared["source_version_id"],
-            prepared["output_version_id"],
-            prepared["sql"],
-        )
-    if INGESTION_BACKEND != "modal":
-        raise ValueError(f"Unsupported ingestion backend: {INGESTION_BACKEND}")
-    function = modal.Function.from_name(
-        MODAL_APP_NAME,
-        "run_dataset_transform",
-        environment_name=MODAL_ENVIRONMENT,
-    )
-    return await function.remote.aio(
+    return await asyncio.to_thread(
+        execute_transform_run,
         prepared["source_version_id"],
         prepared["output_version_id"],
         prepared["sql"],
     )
-
-
 @inngest_client.create_function(
     fn_id="execute-run",
     name="Execute durable run",
@@ -331,33 +412,46 @@ async def process_run(ctx: inngest.Context) -> dict[str, str]:
             "prepare-transform",
             lambda: asyncio.to_thread(prepare_transform_run, run_id),
         )
-        result = await ctx.step.run(
-            "execute-transform", lambda: run_remote_transform(prepared)
-        )
-        await ctx.step.run(
-            "finalize-transform",
-            lambda: asyncio.to_thread(
-                finalize_transform_run,
-                run_id,
-                result["profile"],
-                result["preview"],
-            ),
-        )
+        if INGESTION_BACKEND == "modal":
+            timeout = int(
+                (run.get("compute_profile") or {}).get("timeout_seconds", 600)
+            )
+            await ctx.step.run(
+                "dispatch-transform",
+                lambda: _dispatch_transform(prepared, run_id, timeout),
+            )
+            result_status = "running"
+        else:
+            result = await ctx.step.run(
+                "execute-transform", lambda: run_remote_transform(prepared)
+            )
+            await ctx.step.run(
+                "finalize-transform",
+                lambda: asyncio.to_thread(
+                    finalize_transform_run,
+                    run_id,
+                    result["profile"],
+                    result["preview"],
+                ),
+            )
     elif run["command_type"] == "analysis.python":
-        result = await ctx.step.run(
-            "execute-python-analysis",
-            lambda: asyncio.to_thread(execute_python_analysis, run, user_id),
-        )
         await ctx.step.run(
-            "complete-python-analysis",
-            lambda: asyncio.to_thread(complete_product_run, run_id, result),
+            "dispatch-python-analysis", lambda: dispatch_remote_product(run)
         )
+        result_status = "running"
     elif run["command_type"] in {
         "training.start",
-        "model.register",
-        "deployment.promote",
         "prediction.batch",
         "connector.import",
+    }:
+        await ctx.step.run(
+            "dispatch-product-command", lambda: dispatch_remote_product(run)
+        )
+        result_status = "running"
+    elif run["command_type"] in {
+        "model.register",
+        "deployment.promote",
+        "connector.action",
     }:
         result = await ctx.step.run(
             "execute-product-command", lambda: execute_remote_product(run)
@@ -377,7 +471,8 @@ async def process_run(ctx: inngest.Context) -> dict[str, str]:
             ),
         )
         result_status = "failed"
-    await asyncio.to_thread(append_run_log, run_id, "info", f"Run {result_status}")
+    message = "Remote compute dispatched" if result_status == "running" else f"Run {result_status}"
+    await asyncio.to_thread(append_run_log, run_id, "info", message)
     return {"run_id": run_id, "status": result_status}
 
 
@@ -406,6 +501,159 @@ finalize_run_failure = inngest_client.create_function(
 )(_finalize_run_failure)
 
 
+async def _cleanup_cancelled_run(ctx: inngest.Context) -> dict[str, str]:
+    original = ctx.event.data.get("event", {})
+    run_id = str(original.get("data", {}).get("run_id", ""))
+    user_id = str(original.get("data", {}).get("user_id", ""))
+    if not run_id or not user_id:
+        return {"run_id": run_id, "status": "ignored"}
+    run = await asyncio.to_thread(get_run_for_execution, run_id, user_id)
+    await asyncio.to_thread(cancel_remote_execution, run)
+    return {"run_id": run_id, "status": "cancelled"}
+
+
+cleanup_cancelled_run = inngest_client.create_function(
+    fn_id="cleanup-cancelled-run",
+    name="Terminate cancelled run compute",
+    trigger=inngest.TriggerEvent(
+        event="inngest/function.cancelled",
+        expression=f"event.data.function_id == '{process_run.id}'",
+    ),
+    idempotency="event.id",
+    retries=PROCESS_RETRIES,
+)(_cleanup_cancelled_run)
+
+
+@inngest_client.create_function(
+    fn_id="complete-remote-execution",
+    name="Complete persisted remote execution",
+    trigger=inngest.TriggerEvent(event=REMOTE_COMPLETED_EVENT),
+    retries=PROCESS_RETRIES,
+)
+async def complete_remote_execution(ctx: inngest.Context) -> dict[str, str]:
+    token = str(ctx.event.data["completion_token"])
+    consumed = await ctx.step.run(
+        "consume-remote-result",
+        lambda: asyncio.to_thread(consume_remote_execution, token),
+    )
+    if not consumed:
+        raise RuntimeError("Remote result is not ready")
+    return {"completion_token": token, "status": "completed"}
+
+
+async def _cancel_persisted_remote(
+    *, run_id: str | None = None, dataset_version_id: str | None = None
+) -> None:
+    execution = await asyncio.to_thread(
+        cancel_persisted_remote_execution,
+        run_id=run_id,
+        dataset_version_id=dataset_version_id,
+    )
+    if execution:
+        await asyncio.to_thread(cancel_modal_execution, execution)
+        await asyncio.to_thread(
+            acknowledge_remote_cancellation,
+            str(execution["completion_token"]),
+        )
+
+
+@inngest_client.create_function(
+    fn_id="cancel-persisted-run-compute",
+    name="Cancel persisted run compute",
+    trigger=inngest.TriggerEvent(event=RUN_CANCELLED_EVENT),
+    idempotency="event.id",
+    retries=PROCESS_RETRIES,
+)
+async def cancel_persisted_run_compute(ctx: inngest.Context) -> dict[str, str]:
+    run_id = str(ctx.event.data["run_id"])
+    await ctx.step.run(
+        "cancel-modal-call", lambda: _cancel_persisted_remote(run_id=run_id)
+    )
+    return {"run_id": run_id, "status": "cancelled"}
+
+
+@inngest_client.create_function(
+    fn_id="cancel-persisted-dataset-compute",
+    name="Cancel persisted dataset compute",
+    trigger=inngest.TriggerEvent(event=DATASET_CANCELLED_EVENT),
+    idempotency="event.id",
+    retries=PROCESS_RETRIES,
+)
+async def cancel_persisted_dataset_compute(ctx: inngest.Context) -> dict[str, str]:
+    version_id = str(ctx.event.data["version_id"])
+    await ctx.step.run(
+        "cancel-modal-call",
+        lambda: _cancel_persisted_remote(dataset_version_id=version_id),
+    )
+    return {"version_id": version_id, "status": "cancelled"}
+
+
+@inngest_client.create_function(
+    fn_id="reconcile-remote-executions",
+    name="Reconcile Modal callbacks and timeouts",
+    trigger=inngest.TriggerCron(cron="*/1 * * * *"),
+    retries=PROCESS_RETRIES,
+)
+async def reconcile_remote_executions(ctx: inngest.Context) -> dict[str, int]:
+    completions = await ctx.step.run(
+        "load-completion-outbox",
+        lambda: asyncio.to_thread(list_remote_completion_outbox),
+    )
+    for completion in completions:
+        token = str(completion["completion_token"])
+        await ctx.step.run(
+            f"publish-completion-{token}",
+            lambda token=token: inngest_client.send(
+                inngest.Event(
+                    id=f"remote:{token}:reconcile:{ctx.run_id}",
+                    name=REMOTE_COMPLETED_EVENT,
+                    data={"completion_token": token},
+                )
+            ),
+        )
+
+    expired = await ctx.step.run(
+        "load-expired-executions",
+        lambda: asyncio.to_thread(list_expired_remote_executions),
+    )
+    for item in expired:
+        token = str(item["completion_token"])
+
+        async def expire(token: str = token) -> None:
+            execution = await asyncio.to_thread(expire_remote_execution, token)
+            if execution:
+                await asyncio.to_thread(cancel_modal_execution, execution)
+                await asyncio.to_thread(acknowledge_remote_cancellation, token)
+
+        await ctx.step.run(f"expire-{token}", expire)
+
+    cancellations = await ctx.step.run(
+        "load-pending-cancellations",
+        lambda: asyncio.to_thread(list_pending_remote_cancellations),
+    )
+    for execution in cancellations:
+        token = str(execution["completion_token"])
+
+        async def cancel(execution: dict = execution, token: str = token) -> None:
+            if execution.get("external_execution_id") or execution.get(
+                "child_execution_id"
+            ):
+                await asyncio.to_thread(cancel_modal_execution, execution)
+            if execution.get("can_forget") or execution.get("external_execution_id"):
+                acknowledged = await asyncio.to_thread(
+                    acknowledge_remote_cancellation, token
+                )
+                if not acknowledged:
+                    raise RuntimeError("Remote cancellation was not acknowledged")
+
+        await ctx.step.run(f"cancel-{token}", cancel)
+    return {
+        "republished": len(completions),
+        "expired": len(expired),
+        "cancelled": len(cancellations),
+    }
+
+
 @inngest_client.create_function(
     fn_id="deliver-run-notifications",
     name="Deliver run notifications",
@@ -420,19 +668,26 @@ async def deliver_run_notifications(ctx: inngest.Context) -> dict[str, int]:
     return {"delivered": delivered}
 
 
-async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
-    if INGESTION_BACKEND == "local":
-        from kusama.modal_ingestion import execute_ingestion_stage
-
-        return await asyncio.to_thread(execute_ingestion_stage, stage, version_id)
-    if INGESTION_BACKEND != "modal":
-        raise ValueError("KUSAMA_INGESTION_BACKEND must be 'modal' or 'local'")
-    function = modal.Function.from_name(
-        MODAL_APP_NAME,
-        "run_ingestion_stage",
-        environment_name=MODAL_ENVIRONMENT,
+@inngest_client.create_function(
+    fn_id="report-compute-usage",
+    name="Report metered compute usage",
+    trigger=inngest.TriggerCron(cron="*/2 * * * *"),
+    retries=PROCESS_RETRIES,
+)
+async def report_compute_usage(ctx: inngest.Context) -> dict[str, int]:
+    delivered = await ctx.step.run(
+        "deliver-meter-events",
+        lambda: asyncio.to_thread(deliver_pending_compute_usage),
     )
-    return await function.remote.aio(stage, version_id)
+    return {"delivered": delivered}
+
+
+async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
+    if INGESTION_BACKEND != "local":
+        raise ValueError("Synchronous ingestion stages require the local backend")
+    from kusama.modal_ingestion import execute_ingestion_stage
+
+    return await asyncio.to_thread(execute_ingestion_stage, stage, version_id)
 
 
 functions = [
@@ -441,5 +696,11 @@ functions = [
     reconcile_run_dispatches,
     process_run,
     finalize_run_failure,
+    cleanup_cancelled_run,
+    complete_remote_execution,
+    cancel_persisted_run_compute,
+    cancel_persisted_dataset_compute,
+    reconcile_remote_executions,
     deliver_run_notifications,
+    report_compute_usage,
 ]

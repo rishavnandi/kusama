@@ -1,6 +1,5 @@
 import type { Metadata } from "next"
 import Link from "next/link"
-import { RiArrowRightLine } from "@remixicon/react"
 
 import { ComputePricingTable } from "@/components/landing/compute-pricing-table"
 import { LandingMotion, Reveal } from "@/components/landing/landing-motion"
@@ -113,7 +112,7 @@ export default function PricingPage() {
                 projects.
               </p>
               <p className="mt-4 font-mono text-[9px] tracking-[0.1em] text-primary">
-                PRICING PREVIEW · BILLING IS NOT ENABLED YET
+                SECURE CHECKOUT · MANAGE OR CANCEL ANYTIME
               </p>
             </div>
           </Reveal>
@@ -144,7 +143,6 @@ export default function PricingPage() {
                           : "deploy"
                     }
                     size={26}
-                    dotSize={2}
                     animated
                     className="mt-0.5 text-primary"
                   />
@@ -176,7 +174,7 @@ export default function PricingPage() {
                     "w-full justify-between font-mono text-[10px] tracking-[0.1em]"
                   )}
                 >
-                  {plan.cta} <RiArrowRightLine data-icon="inline-end" />
+                  {plan.cta} <MatrixGlyph name="arrow" size={16} />
                 </Link>
                 <ul className="mt-5 divide-y font-mono text-[10px] text-muted-foreground">
                   {plan.features.map((feature) => (
@@ -187,7 +185,6 @@ export default function PricingPage() {
                       <MatrixGlyph
                         name="check"
                         size={13}
-                        dotSize={1}
                         className="text-primary"
                       />
                       {feature}
@@ -198,17 +195,8 @@ export default function PricingPage() {
             ))}
           </div>
           <p className="relative z-10 mt-4 max-w-3xl font-mono text-[9px] leading-5 text-muted-foreground">
-            COMPUTE USAGE ON EVERY PLAN IS BILLED AT MODAL&apos;S CURRENT
-            PUBLISHED RESOURCE COST + 5% SERVICE BUFFER. VIEW{" "}
-            <a
-              href="https://modal.com/pricing"
-              target="_blank"
-              rel="noreferrer"
-              className="text-primary underline underline-offset-4"
-            >
-              MODAL RESOURCE PRICING
-            </a>
-            .
+            PRO COMPUTE IS METERED AT THE PUBLISHED KUSAMA RESOURCE RATE. FREE
+            RUNS STAY WITHIN THE INCLUDED SHORT-RUN LIMITS.
           </p>
         </section>
 
@@ -285,7 +273,6 @@ export default function PricingPage() {
                     <MatrixGlyph
                       name="trace"
                       size={18}
-                      dotSize={2}
                       animated
                       className="text-primary"
                     />
@@ -321,7 +308,7 @@ export default function PricingPage() {
                     "min-w-48 justify-between font-mono text-[10px] tracking-[0.1em]"
                   )}
                 >
-                  GET STARTED <RiArrowRightLine data-icon="inline-end" />
+                  GET STARTED <MatrixGlyph name="arrow" size={16} />
                 </Link>
               </div>
             </Reveal>

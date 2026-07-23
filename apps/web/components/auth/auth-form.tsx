@@ -2,11 +2,11 @@
 
 import Link from "next/link"
 import { useActionState } from "react"
-import { RiArrowRightLine, RiLoader4Line } from "@remixicon/react"
 
 import type { AuthState } from "@/app/auth/actions"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 
 export function AuthForm({
   action,
@@ -69,9 +69,9 @@ export function AuthForm({
         disabled={pending || Boolean(state?.message)}
       >
         {pending ? (
-          <RiLoader4Line className="animate-spin" data-icon="inline-start" />
+          <MatrixGlyph name="sparkle" size={16} animated />
         ) : (
-          <RiArrowRightLine data-icon="inline-start" />
+          <MatrixGlyph name="arrow" size={16} />
         )}
         {pending
           ? "Working…"

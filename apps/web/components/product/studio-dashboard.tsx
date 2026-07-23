@@ -1,15 +1,16 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
-import { RiFlaskLine, RiPlayLine } from "@remixicon/react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { apiUrl } from "@/lib/datasets"
 import type { ProjectCatalog } from "@/lib/project-context"
-import type { ProductStudio } from "@/lib/studio"
+import type { ExecutionPolicy, ProductStudio, StudioRun } from "@/lib/studio"
 import { createClient } from "@/lib/supabase/client"
+import { useProjectLifecycle } from "@/lib/use-project-lifecycle"
 
 function timestamp(value: string) {
   return new Intl.DateTimeFormat(undefined, {
@@ -33,49 +34,72 @@ export function StudioDashboard({
   )
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const hasActiveRuns = studio.runs.some((run) =>
-    ["queued", "running"].includes(run.status)
+  const [policy, setPolicy] = useState<ExecutionPolicy | null>(null)
+  const [cpu, setCpu] = useState(1)
+  const [memoryMb, setMemoryMb] = useState(2048)
+  const [gpu, setGpu] = useState("none")
+  const [gpuCount, setGpuCount] = useState(1)
+  const [timeoutSeconds, setTimeoutSeconds] = useState(120)
+  const [driveFileId, setDriveFileId] = useState("")
+  const [recipientEmail, setRecipientEmail] = useState("")
+  const [emailSubject, setEmailSubject] = useState("Kusama analysis")
+  const [emailBody, setEmailBody] = useState("")
+  const driveConnection = studio.connections.find(
+    (connection) => connection.toolkit === "googledrive" && connection.status === "active"
   )
+  const gmailConnection = studio.connections.find(
+    (connection) => connection.toolkit === "gmail" && connection.status === "active"
+  )
+  const refresh = useCallback(async () => {
+    try {
+      const { data } = await createClient().auth.getSession()
+      const token = data.session?.access_token
+      if (!token) return
+      const response = await fetch(
+        `${apiUrl}/projects/${catalog.active.project_id}/studio`,
+        { headers: { authorization: `Bearer ${token}` } }
+      )
+      if (response.ok) setStudio((await response.json()) as ProductStudio)
+    } catch {
+      // Keep the last known state when a background refresh is interrupted.
+    }
+  }, [catalog.active.project_id])
+
+  useProjectLifecycle(catalog.active.project_id, refresh)
 
   useEffect(() => {
-    if (!hasActiveRuns) return
     let cancelled = false
-    let timer: number
-    async function poll() {
+    async function loadPolicy() {
       try {
         const { data } = await createClient().auth.getSession()
         const token = data.session?.access_token
         if (!token) return
-        const response = await fetch(
-          `${apiUrl}/projects/${catalog.active.project_id}/studio`,
-          { headers: { authorization: `Bearer ${token}` } }
-        )
-        if (response.ok && !cancelled) {
-          setStudio((await response.json()) as ProductStudio)
+        const response = await fetch(`${apiUrl}/execution-policy`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+        if (!cancelled && response.ok) {
+          const next = (await response.json()) as ExecutionPolicy
+          setPolicy(next)
+          setTimeoutSeconds((current) =>
+            Math.min(current, next.max_runtime_seconds)
+          )
+          setCpu((current) => Math.min(current, next.max_cpu))
+          setMemoryMb((current) => Math.min(current, next.max_memory_mb))
+          setGpu((current) =>
+            next.allowed_gpus.includes(current)
+              ? current
+              : (next.allowed_gpus[0] ?? "none")
+          )
         }
       } catch {
-        // Preserve the last successful snapshot and retry while work is active.
-      } finally {
-        if (!cancelled) timer = window.setTimeout(poll, 1500)
+        // Server-provided defaults remain usable during transient API outages.
       }
     }
-    timer = window.setTimeout(poll, 1500)
+    void loadPolicy()
     return () => {
       cancelled = true
-      window.clearTimeout(timer)
     }
-  }, [catalog.active.project_id, hasActiveRuns])
-
-  async function refresh() {
-    const { data } = await createClient().auth.getSession()
-    const token = data.session?.access_token
-    if (!token) return
-    const response = await fetch(
-      `${apiUrl}/projects/${catalog.active.project_id}/studio`,
-      { headers: { authorization: `Bearer ${token}` } }
-    )
-    if (response.ok) setStudio((await response.json()) as ProductStudio)
-  }
+  }, [])
 
   async function startTraining() {
     if (!datasetVersionId || !target.trim()) return
@@ -99,12 +123,28 @@ export function StudioDashboard({
             dataset_version_id: datasetVersionId,
             name: `${target.trim()} model`,
             approved: true,
-            config: { target: target.trim() },
+            config: {
+              target: target.trim(),
+              search: { timeout_seconds: timeoutSeconds },
+              compute: {
+                cpu,
+                memory_mb: memoryMb,
+                gpu,
+                gpu_count: gpuCount,
+                timeout_seconds: timeoutSeconds,
+              },
+            },
           },
         }),
       })
-      if (!response.ok) throw new Error("Training could not be submitted")
-      await refresh()
+      const body = await response.json().catch(() => null)
+      if (!response.ok) {
+        throw new Error(body?.detail ?? "Training could not be submitted")
+      }
+      setStudio((current) => ({
+        ...current,
+        runs: [body as StudioRun, ...current.runs.filter((run) => run.id !== body.id)],
+      }))
     } catch (submissionError) {
       setError(
         submissionError instanceof Error
@@ -135,8 +175,12 @@ export function StudioDashboard({
           command,
         }),
       })
-      if (!response.ok) throw new Error("Command could not be submitted")
-      await refresh()
+      const body = await response.json().catch(() => null)
+      if (!response.ok) throw new Error(body?.detail ?? "Command could not be submitted")
+      setStudio((current) => ({
+        ...current,
+        runs: [body as StudioRun, ...current.runs.filter((run) => run.id !== body.id)],
+      }))
     } catch (commandError) {
       setError(
         commandError instanceof Error ? commandError.message : "Command failed"
@@ -161,7 +205,13 @@ export function StudioDashboard({
       },
       body: JSON.stringify({ reason: `${action} requested from Model Studio` }),
     })
-    if (response.ok) await refresh()
+    if (response.ok) {
+      const run = (await response.json()) as StudioRun
+      setStudio((current) => ({
+        ...current,
+        runs: current.runs.map((item) => (item.id === run.id ? run : item)),
+      }))
+    }
   }
 
   return (
@@ -176,11 +226,16 @@ export function StudioDashboard({
           resource backed by the same durable run ledger.
         </p>
       </header>
+      {error && (
+        <p role="alert" className="border-b bg-destructive/5 px-5 py-3 text-xs text-destructive sm:px-8">
+          {error}
+        </p>
+      )}
 
       <section className="grid border-b lg:grid-cols-[minmax(0,1fr)_360px]">
         <div className="p-5 sm:p-8">
           <div className="mb-5 flex items-center gap-3">
-            <RiFlaskLine className="text-primary" />
+            <MatrixGlyph name="experiment" className="text-primary" />
             <h2 className="text-lg font-medium">New experiment</h2>
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -213,15 +268,99 @@ export function StudioDashboard({
               />
             </label>
           </div>
+          <div className="mt-4 grid gap-4 border p-4 sm:grid-cols-2 xl:grid-cols-5">
+            <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
+              CPU CORES
+              <select
+                className="h-10 border bg-background px-3 text-sm text-foreground"
+                value={cpu}
+                onChange={(event) => setCpu(Number(event.target.value))}
+              >
+                {[0.5, 1, 2, 4, 8, 16]
+                  .filter((value) => value <= (policy?.max_cpu ?? 1))
+                  .map((value) => <option key={value}>{value}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
+              MEMORY
+              <select
+                className="h-10 border bg-background px-3 text-sm text-foreground"
+                value={memoryMb}
+                onChange={(event) => setMemoryMb(Number(event.target.value))}
+              >
+                {[1024, 2048, 4096, 8192, 16384, 32768, 65536]
+                  .filter((value) => value <= (policy?.max_memory_mb ?? 2048))
+                  .map((value) => (
+                    <option key={value} value={value}>{value / 1024} GiB</option>
+                  ))}
+              </select>
+            </label>
+            <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
+              ACCELERATOR
+              <select
+                className="h-10 border bg-background px-3 text-sm text-foreground"
+                value={gpu}
+                onChange={(event) => {
+                  setGpu(event.target.value)
+                  setGpuCount(1)
+                }}
+              >
+                {(policy?.allowed_gpus ?? ["none"]).map((value) => (
+                  <option key={value} value={value}>
+                    {value === "none" ? "CPU only" : value}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
+              GPU COUNT
+              <select
+                className="h-10 border bg-background px-3 text-sm text-foreground"
+                value={gpuCount}
+                disabled={gpu === "none"}
+                onChange={(event) => setGpuCount(Number(event.target.value))}
+              >
+                {[1, 2, 4, 8]
+                  .filter((value) => {
+                    const hardwareLimit = gpu === "A10" ? 4 : gpu === "RTX-PRO-6000" ? 1 : 8
+                    return value <= Math.min(policy?.max_gpus ?? 1, hardwareLimit)
+                  })
+                  .map((value) => <option key={value}>{value}</option>)}
+              </select>
+            </label>
+            <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
+              MAX RUNTIME
+              <select
+                className="h-10 border bg-background px-3 text-sm text-foreground"
+                value={timeoutSeconds}
+                onChange={(event) => setTimeoutSeconds(Number(event.target.value))}
+              >
+                {[60, 120, 300, 600, 1800, 3600]
+                  .filter((value) => value <= (policy?.max_runtime_seconds ?? 120))
+                  .map((value) => (
+                    <option key={value} value={value}>
+                      {value < 60 ? `${value}s` : `${value / 60} min`}
+                    </option>
+                  ))}
+              </select>
+            </label>
+          </div>
           <div className="mt-5 flex items-center gap-3">
             <Button
               onClick={startTraining}
               disabled={submitting || !target.trim()}
             >
-              <RiPlayLine /> {submitting ? "Submitting…" : "Approve and train"}
+              <MatrixGlyph name="play" size={16} />
+              {submitting ? "Submitting…" : "Approve and train"}
             </Button>
-            {error && <p className="text-xs text-destructive">{error}</p>}
           </div>
+          {policy && (
+            <p className="mt-3 font-mono text-[9px] text-muted-foreground">
+              {policy.plan.toUpperCase()} · {policy.runs_used_today}/
+              {policy.daily_runs ?? "∞"} RUNS TODAY · {policy.active_runs}/
+              {policy.concurrent_runs ?? "∞"} ACTIVE
+            </p>
+          )}
         </div>
         <div className="border-t p-5 sm:p-8 lg:border-t-0 lg:border-l">
           <p className="font-mono text-[10px] text-muted-foreground">
@@ -398,7 +537,100 @@ export function StudioDashboard({
         </div>
       </section>
 
-      <section className="p-5 sm:p-8">
+      <section id="connections" className="grid border-b lg:grid-cols-2">
+        <div className="p-5 sm:p-8">
+          <p className="font-mono text-[10px] text-primary">CONNECTED DATA</p>
+          <h2 className="mt-2 text-lg font-medium">Import from Google Drive</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Paste a CSV, Parquet, or Excel file ID. The approved run downloads it
+            through your connected account and creates a versioned dataset.
+          </p>
+          <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            <input
+              className="h-10 min-w-0 flex-1 border bg-background px-3 text-sm"
+              placeholder="Google Drive file ID"
+              value={driveFileId}
+              onChange={(event) => setDriveFileId(event.target.value)}
+            />
+            <Button
+              variant="outline"
+              disabled={!driveConnection || !driveFileId.trim() || submitting}
+              onClick={() => driveConnection && void submitCommand({
+                kind: "connector.import",
+                connection_id: driveConnection.id,
+                resource: driveFileId.trim(),
+                name: "Drive import",
+                approved: true,
+              })}
+            >
+              Import
+            </Button>
+          </div>
+          {!driveConnection && (
+            <Link href="/settings#connections" className="mt-3 inline-block text-xs text-primary">
+              Connect Google Drive →
+            </Link>
+          )}
+        </div>
+        <div className="border-t p-5 sm:p-8 lg:border-t-0 lg:border-l">
+          <p className="font-mono text-[10px] text-primary">APPROVED DELIVERY</p>
+          <h2 className="mt-2 text-lg font-medium">Email an analysis</h2>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Delivery is an explicit, auditable command. Kusama never sends email
+            solely because a model suggested it.
+          </p>
+          <div className="mt-4 grid gap-2 sm:grid-cols-2">
+            <input
+              type="email"
+              className="h-10 min-w-0 flex-1 border bg-background px-3 text-sm"
+              placeholder="you@example.com"
+              value={recipientEmail}
+              onChange={(event) => setRecipientEmail(event.target.value)}
+            />
+            <input
+              className="h-10 min-w-0 border bg-background px-3 text-sm"
+              placeholder="Subject"
+              value={emailSubject}
+              onChange={(event) => setEmailSubject(event.target.value)}
+            />
+            <textarea
+              className="min-h-28 border bg-background p-3 text-sm sm:col-span-2"
+              placeholder="Paste the analysis or summary to send"
+              value={emailBody}
+              onChange={(event) => setEmailBody(event.target.value)}
+            />
+            <Button
+              variant="outline"
+              className="sm:col-span-2 sm:justify-self-start"
+              disabled={
+                !gmailConnection ||
+                !recipientEmail.trim() ||
+                !emailSubject.trim() ||
+                !emailBody.trim() ||
+                submitting
+              }
+              onClick={() => gmailConnection && void submitCommand({
+                kind: "connector.action",
+                connection_id: gmailConnection.id,
+                action: "email_analysis",
+                recipient_email: recipientEmail.trim(),
+                subject: emailSubject.trim(),
+                body: emailBody.trim(),
+                approved: true,
+              })}
+            >
+              Send
+            </Button>
+          </div>
+          {!gmailConnection && (
+            <Link href="/settings#connections" className="mt-3 inline-block text-xs text-primary">
+              Connect Gmail →
+            </Link>
+          )}
+        </div>
+      </section>
+
+      <section id="runs" className="p-5 sm:p-8">
         <div className="flex items-center justify-between gap-4">
           <div>
             <h2 className="text-lg font-medium">Run history</h2>

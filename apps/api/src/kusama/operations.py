@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import logging
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -13,11 +14,14 @@ from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 from postgrest.exceptions import APIError
+from uuid import uuid4
 
 from kusama.auth import authenticated_user_id
+from kusama.connectors import create_connect_link, read_connection_status
 from kusama.store import get_active_project, get_client, get_product_studio
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 
 
 def initialize_observability() -> None:
@@ -28,6 +32,73 @@ def initialize_observability() -> None:
         posthog.host = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
     resend.api_key = os.environ.get("RESEND_API_KEY", "")
     stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
+    stripe.api_version = "2026-06-24.dahlia"
+    stripe.max_network_retries = 2
+
+
+def _account_entitlement(user_id: str) -> dict:
+    response = (
+        get_client().rpc("get_account_entitlement", {"p_user_id": user_id}).execute()
+    )
+    if not response or not response.data:
+        raise HTTPException(503, "Billing status is unavailable")
+    return response.data
+
+
+def _stripe_object_id(value: object) -> str | None:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        identifier = value.get("id")
+        return identifier if isinstance(identifier, str) else None
+    return None
+
+
+def _stripe_dict(value: object) -> dict:
+    if isinstance(value, dict):
+        return value
+    converter = getattr(value, "_to_dict_recursive", None)
+    if callable(converter):
+        converted = converter()
+        if isinstance(converted, dict):
+            return converted
+    raise ValueError("Stripe object has an invalid shape")
+
+
+def _stripe_period_end(data: dict) -> str | None:
+    value = data.get("current_period_end")
+    if not isinstance(value, (int, float)):
+        items = data.get("items") or {}
+        rows = items.get("data") or [] if isinstance(items, dict) else []
+        value = rows[0].get("current_period_end") if rows else None
+    if not isinstance(value, (int, float)):
+        return None
+    return datetime.fromtimestamp(value, timezone.utc).isoformat()
+
+
+def _stripe_price_ids(data: dict) -> set[str]:
+    items = data.get("items") or {}
+    rows = items.get("data") or [] if isinstance(items, dict) else []
+    return {
+        price_id
+        for row in rows
+        if (price_id := _stripe_object_id(row.get("price"))) is not None
+    }
+
+
+def _stripe_expected_livemode() -> bool:
+    configured = os.environ.get("STRIPE_LIVEMODE")
+    if configured is not None:
+        return configured.lower() in {"1", "true", "yes"}
+    return str(stripe.api_key or "").startswith(("sk_live_", "rk_live_"))
+
+
+def _stripe_catalog_is_valid(data: dict) -> bool:
+    expected = {
+        os.environ.get("STRIPE_PRICE_ID"),
+        os.environ.get("STRIPE_COMPUTE_PRICE_ID"),
+    }
+    return None not in expected and _stripe_price_ids(data) == expected
 
 
 def deliver_pending_notifications(limit: int = 100) -> int:
@@ -67,6 +138,61 @@ def deliver_pending_notifications(limit: int = 100) -> int:
     return delivered
 
 
+def deliver_pending_compute_usage(limit: int = 100) -> int:
+    event_name = os.environ.get("STRIPE_COMPUTE_METER_EVENT_NAME")
+    if not stripe.api_key or not event_name:
+        return 0
+    worker_id = str(uuid4())
+    response = (
+        get_client()
+        .rpc(
+            "claim_billing_usage_events",
+            {"p_worker_id": worker_id, "p_limit": limit},
+        )
+        .execute()
+    )
+    delivered = 0
+    for event in response.data or []:
+        run_id = str(event["run_id"])
+        try:
+            stripe.billing.MeterEvent.create(
+                event_name=event_name,
+                identifier=run_id,
+                payload={
+                    "stripe_customer_id": event["stripe_customer_id"],
+                    "value": str(event["amount_microusd"]),
+                },
+                idempotency_key=f"compute-run-{run_id}",
+            )
+        except Exception:
+            logger.exception("Unable to report compute usage for run %s", run_id)
+            get_client().rpc(
+                "release_billing_usage_event",
+                {
+                    "p_run_id": run_id,
+                    "p_worker_id": worker_id,
+                    "p_error": "Stripe meter reporting failed.",
+                },
+            ).execute()
+            continue
+        completion = (
+            get_client()
+            .rpc(
+                "complete_billing_usage_event",
+                {"p_run_id": run_id, "p_worker_id": worker_id},
+            )
+            .execute()
+        )
+        if completion and completion.data:
+            delivered += 1
+        else:
+            logger.error(
+                "Compute usage was sent but its claim could not be completed for run %s",
+                run_id,
+            )
+    return delivered
+
+
 class InvitationRequest(BaseModel):
     email: str = Field(
         min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
@@ -78,6 +204,10 @@ class ConnectionRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     provider: str = Field(pattern="^postgres$")
     dsn: str = Field(min_length=10, max_length=4000)
+
+
+class ComposioConnectionRequest(BaseModel):
+    toolkit: str = Field(pattern="^(gmail|googledrive)$")
 
 
 class ApiKeyRequest(BaseModel):
@@ -129,10 +259,19 @@ def read_workspace_operations(
         .limit(100)
         .execute()
     )
+    connections = (
+        get_client()
+        .table("connections")
+        .select("id,name,provider,toolkit,status,created_at")
+        .eq("project_id", context.project_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
     return {
-        "budget": budget.data,
+        "budget": budget.data if budget else None,
         "usage": usage.data or [],
         "invitations": invitations.data or [],
+        "connections": connections.data or [],
     }
 
 
@@ -250,6 +389,74 @@ def create_connection(
         for key, value in response.data[0].items()
         if key != "encrypted_credentials"
     }
+
+
+@router.post("/projects/{project_id}/connections/composio", status_code=201)
+def connect_composio_account(
+    project_id: str,
+    request: ComposioConnectionRequest,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    _active_project(user_id, project_id)
+    callback = (
+        f"{os.environ.get('WEB_URL', 'http://localhost:3000')}"
+        "/settings?connection=complete"
+    )
+    try:
+        link = create_connect_link(user_id, request.toolkit, callback)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    except Exception as error:
+        raise HTTPException(503, "Connector authorization is unavailable") from error
+    response = (
+        get_client()
+        .table("connections")
+        .insert(
+            {
+                "project_id": project_id,
+                "provider": "composio",
+                "name": request.toolkit.replace("google", "Google ").title(),
+                "external_account_id": link["connected_account_id"],
+                "toolkit": request.toolkit,
+                "status": "pending",
+                "created_by": user_id,
+            }
+        )
+        .execute()
+    )
+    if not response.data:
+        raise HTTPException(503, "Connection could not be created")
+    return {**response.data[0], "redirect_url": link["redirect_url"]}
+
+
+@router.post("/connections/{connection_id}/refresh")
+def refresh_composio_connection(
+    connection_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    connection = (
+        get_client()
+        .table("connections")
+        .select("id,project_id,provider,external_account_id")
+        .eq("id", connection_id)
+        .single()
+        .execute()
+    )
+    if not connection.data or connection.data["provider"] != "composio":
+        raise HTTPException(404, "Connection not found")
+    _active_project(user_id, connection.data["project_id"])
+    try:
+        status_value = read_connection_status(connection.data["external_account_id"])
+    except Exception as error:
+        raise HTTPException(503, "Connection status is unavailable") from error
+    updated = (
+        get_client()
+        .table("connections")
+        .update({"status": status_value})
+        .eq("id", connection_id)
+        .execute()
+    )
+    return updated.data[0]
 
 
 @router.post("/deployments/{deployment_id}/keys", status_code=201)
@@ -435,19 +642,78 @@ def create_billing_checkout(
     context = get_active_project(user_id)
     if context.role != "owner":
         raise HTTPException(403, "Workspace owner access is required")
+    entitlement = _account_entitlement(user_id)
+    if entitlement["plan"] == "admin":
+        raise HTTPException(409, "Admin accounts already have unlimited access")
+    if entitlement["plan"] == "pro":
+        raise HTTPException(409, "Use the billing portal to manage this subscription")
     price = os.environ.get("STRIPE_PRICE_ID")
-    if not stripe.api_key or not price:
+    compute_price = os.environ.get("STRIPE_COMPUTE_PRICE_ID")
+    if not stripe.api_key or not price or not compute_price:
         raise HTTPException(503, "Billing is not configured")
-    session = stripe.checkout.Session.create(
-        mode="subscription",
-        line_items=[{"price": price, "quantity": 1}],
-        success_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/studio?billing=success",
-        cancel_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/studio?billing=cancelled",
-        client_reference_id=user_id,
-        metadata={"user_id": user_id, "workspace_id": context.workspace_id},
-        subscription_data={
+    values = {
+        "mode": "subscription",
+        "line_items": [
+            {"price": price, "quantity": 1},
+            {"price": compute_price},
+        ],
+        "success_url": f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/settings?billing=success",
+        "cancel_url": f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/settings?billing=cancelled",
+        "client_reference_id": user_id,
+        "allow_promotion_codes": True,
+        "metadata": {"user_id": user_id, "workspace_id": context.workspace_id},
+        "subscription_data": {
             "metadata": {"user_id": user_id, "workspace_id": context.workspace_id}
         },
+    }
+    if customer_id := entitlement.get("stripe_customer_id"):
+        values["customer"] = customer_id
+    else:
+        auth_user = get_client().auth.admin.get_user_by_id(user_id)
+        if auth_user and auth_user.user and auth_user.user.email:
+            values["customer_email"] = auth_user.user.email
+    idempotency_window = int(datetime.now(timezone.utc).timestamp()) // 1800
+    session = stripe.checkout.Session.create(
+        **values,
+        idempotency_key=f"checkout-{user_id}-{idempotency_window}",
+    )
+    return {"url": session.url}
+
+
+@router.get("/billing/status")
+def read_billing_status(
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    entitlement = _account_entitlement(user_id)
+    return {
+        **{
+            key: value
+            for key, value in entitlement.items()
+            if not key.startswith("stripe_")
+        },
+        "checkout_configured": bool(
+            stripe.api_key
+            and os.environ.get("STRIPE_PRICE_ID")
+            and os.environ.get("STRIPE_COMPUTE_PRICE_ID")
+        ),
+        "portal_available": bool(entitlement.get("stripe_customer_id")),
+    }
+
+
+@router.post("/billing/portal")
+def create_billing_portal(
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    context = get_active_project(user_id)
+    if context.role != "owner":
+        raise HTTPException(403, "Workspace owner access is required")
+    entitlement = _account_entitlement(user_id)
+    customer_id = entitlement.get("stripe_customer_id")
+    if not stripe.api_key or not customer_id:
+        raise HTTPException(409, "No Stripe subscription is available to manage")
+    session = stripe.billing_portal.Session.create(
+        customer=customer_id,
+        return_url=f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/settings",
     )
     return {"url": session.url}
 
@@ -466,44 +732,83 @@ async def stripe_webhook(
         )
     except (ValueError, stripe.SignatureVerificationError) as error:
         raise HTTPException(400, "Invalid Stripe webhook") from error
-    if event["type"] in {
-        "checkout.session.completed",
+    event_data = _stripe_dict(event)
+    if bool(event_data.get("livemode", False)) != _stripe_expected_livemode():
+        logger.warning("Ignored Stripe webhook from the wrong API mode")
+        return {"received": True}
+    if event_data["type"] in {
         "customer.subscription.created",
         "customer.subscription.updated",
         "customer.subscription.deleted",
         "customer.subscription.paused",
         "customer.subscription.resumed",
     }:
-        data = event["data"]["object"]
+        data = _stripe_dict(event_data["data"]["object"])
+        if event_data["type"] != "customer.subscription.deleted" and (
+            subscription_id := _stripe_object_id(data.get("id"))
+        ):
+            try:
+                data = _stripe_dict(
+                    stripe.Subscription.retrieve(
+                        subscription_id,
+                        expand=["items.data.price"],
+                    )
+                )
+            except stripe.StripeError as error:
+                logger.exception(
+                    "Unable to reconcile Stripe subscription %s", subscription_id
+                )
+                raise HTTPException(
+                    503, "Billing subscription could not be reconciled"
+                ) from error
         metadata = data.get("metadata") or {}
         user_id = metadata.get("user_id") or data.get("client_reference_id")
         workspace_id = metadata.get("workspace_id")
-        subscription_event = event["type"].startswith("customer.subscription.")
-        subscription_status = (
-            data.get("status", "inactive") if subscription_event else "active"
-        )
+        subscription_event = event_data["type"].startswith("customer.subscription.")
+        subscription_status = data.get("status", "inactive")
         subscription_id = (
             data.get("id") if subscription_event else data.get("subscription")
         )
-        if subscription_event and user_id:
-            get_client().table("account_entitlements").upsert(
-                {
-                    "user_id": user_id,
-                    "plan": (
-                        "pro"
-                        if subscription_status in {"active", "trialing"}
-                        else "free"
-                    ),
-                    "subscription_status": subscription_status,
-                    "stripe_customer_id": data.get("customer"),
-                    "stripe_subscription_id": subscription_id,
-                }
-            ).execute()
-        if workspace_id:
-            get_client().table("workspace_budgets").upsert(
-                {
-                    "workspace_id": workspace_id,
-                    "stripe_customer_id": data.get("customer"),
-                }
-            ).execute()
+        if user_id and isinstance(event_data.get("created"), (int, float)):
+            catalog_valid = _stripe_catalog_is_valid(data)
+            is_paid = subscription_status in {"active", "trialing"} and catalog_valid
+            if subscription_status in {"active", "trialing"} and not catalog_valid:
+                logger.error(
+                    "Subscription %s does not contain the configured Kusama prices",
+                    subscription_id,
+                )
+            result = (
+                get_client()
+                .rpc(
+                    "apply_billing_event",
+                    {
+                        "p_event_id": event_data["id"],
+                        "p_event_type": event_data["type"],
+                        "p_event_created": int(event_data["created"]),
+                        "p_livemode": bool(event_data.get("livemode", False)),
+                        "p_user_id": user_id,
+                        "p_workspace_id": workspace_id,
+                        "p_plan": "pro" if is_paid else "free",
+                        "p_subscription_status": subscription_status,
+                        "p_customer_id": _stripe_object_id(data.get("customer")),
+                        "p_subscription_id": _stripe_object_id(subscription_id),
+                        "p_price_id": (
+                            os.environ.get("STRIPE_PRICE_ID") if catalog_valid else None
+                        ),
+                        "p_current_period_end": (
+                            _stripe_period_end(data) if subscription_event else None
+                        ),
+                        "p_cancel_at_period_end": bool(
+                            data.get("cancel_at_period_end", False)
+                        ),
+                    },
+                )
+                .execute()
+            )
+            if result is None:
+                raise HTTPException(503, "Billing event could not be persisted")
+        elif user_id:
+            logger.error(
+                "Stripe webhook %s has no valid creation time", event_data["id"]
+            )
     return {"received": True}

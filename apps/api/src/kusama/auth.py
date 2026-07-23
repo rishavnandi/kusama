@@ -57,4 +57,18 @@ def authenticated_user_id(
             "A valid bearer token is required",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    admin_emails = {
+        value.strip().lower()
+        for value in os.environ.get("KUSAMA_ADMIN_EMAILS", "").split(",")
+        if value.strip()
+    }
+    admin_enabled = bool(
+        user.email
+        and user.email_confirmed_at
+        and user.email.lower() in admin_emails
+    )
+    # Import lazily to keep the auth client independent from the service client.
+    from kusama.store import reconcile_admin_entitlement
+
+    reconcile_admin_entitlement(str(user.id), admin_enabled)
     return str(user.id)

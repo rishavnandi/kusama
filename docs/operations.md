@@ -17,6 +17,14 @@ The production dashboard should alert on failed/cancelled run rate, ingestion
 latency, training latency, prediction error/latency, schema failures, outbox
 backlog, and workspace budget rejections.
 
+Modal completion is database-backed. Alert when `remote_executions` has an
+unconsumed terminal row older than five minutes or an active row past
+`expires_at`. `reconcile-remote-executions` runs every minute and should publish
+`kusama/remote.completed` or cancel the provider call. Never manually mark a
+row consumed: replay the deterministic completion event, then inspect the
+corresponding Inngest run and resource terminal state. The Modal Event Key is a
+wake-up credential; rotate it without changing persisted completion tokens.
+
 ## Database and storage
 
 Supabase migrations are forward-only and replayed in CI. Enable hosted daily

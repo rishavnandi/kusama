@@ -25,9 +25,11 @@ from kusama.datasets import (
     query_dataset,
 )
 from kusama.operations import initialize_observability, router as operations_router
+from kusama.product_execution import cancel_remote_execution
 from kusama.run_logs import read_run_logs
 from kusama.store import (
     DatasetNotFoundError,
+    ExecutionLimitError,
     PlanLimitError,
     ProjectNotFoundError,
     WorkspacePermissionError,
@@ -47,6 +49,7 @@ from kusama.store import (
     get_dataset,
     get_dataset_distributions,
     get_dataset_lineage,
+    get_execution_policy,
     get_normalized_signed_url,
     get_project_catalog,
     get_product_studio,
@@ -157,6 +160,8 @@ async def submit_user_run(
         return run
     except WorkspacePermissionError as error:
         raise HTTPException(403, "Workspace write access is required") from error
+    except ExecutionLimitError as error:
+        raise HTTPException(429, str(error)) from error
     except ValueError as error:
         raise HTTPException(400, str(error)) from error
     except Exception as error:
@@ -202,6 +207,14 @@ async def cancel_user_run(
         run = await run_in_threadpool(
             control_run, user_id, run_id, "cancel", request.reason
         )
+        try:
+            await run_in_threadpool(cancel_remote_execution, run)
+        except Exception:
+            logger.exception(
+                "Immediate remote cancellation failed for run %s; "
+                "durable cancellation will retry",
+                run_id,
+            )
         await enqueue_run_cancellation(run_id, user_id)
         return run
     except WorkspacePermissionError as error:
@@ -284,7 +297,19 @@ def _project_http_error(error: Exception) -> HTTPException:
 
 @app.get("/health")
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {
+        "status": "ok",
+        "revision": os.environ.get(
+            "KUSAMA_GIT_SHA", os.environ.get("VERCEL_GIT_COMMIT_SHA", "unknown")
+        ),
+    }
+
+
+@app.get("/execution-policy")
+def read_execution_policy(
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    return get_execution_policy(user_id)
 
 
 @app.get("/project-context")
@@ -638,9 +663,12 @@ def create_agent_message(
             async for event in stream_dataset_chat(
                 version_id,
                 user_id,
+                str(dataset["datasets"]["project_id"]),
                 prompt.message,
             ):
                 yield json.dumps(event) + "\n"
+        except ExecutionLimitError as error:
+            yield json.dumps({"type": "error", "message": str(error)}) + "\n"
         except Exception:
             logger.exception("Agent chat stream failed for dataset %s", version_id)
             yield (

@@ -1,9 +1,8 @@
 "use client"
 
-import type { ReactNode } from "react"
+import { useCallback, useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { RiLogoutBoxRLine, RiMenuLine } from "@remixicon/react"
 
 import { logout } from "@/app/auth/actions"
 import { BrandMark } from "@/components/brand-mark"
@@ -26,6 +25,9 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import type { ProjectCatalog } from "@/lib/project-context"
+import type { ProductStudio } from "@/lib/studio"
+import { apiUrl } from "@/lib/datasets"
+import { createClient } from "@/lib/supabase/client"
 import { cn } from "@/lib/utils"
 
 type NavItem = {
@@ -35,28 +37,36 @@ type NavItem = {
 }
 
 const navigation: NavItem[] = [
-  { label: "Overview", href: "/overview", icon: "overview" },
-  { label: "Datasets", href: "/overview#datasets", icon: "database" },
-  { label: "Analysis", href: "/overview#analyses", icon: "agent" },
-  { label: "Experiments", href: "/studio#experiments", icon: "experiment" },
-  { label: "Models", href: "/studio#models", icon: "model" },
-  { label: "Deployments", href: "/studio#deployments", icon: "deploy" },
+  { label: "Home", href: "/overview", icon: "home" },
+  { label: "Data", href: "/overview#datasets", icon: "database" },
+  { label: "Analyses", href: "/overview#analyses", icon: "agent" },
+  { label: "Studio", href: "/studio", icon: "experiment" },
+  { label: "Connections", href: "/settings#connections", icon: "connections" },
   { label: "Settings", href: "/settings", icon: "settings" },
 ]
 
-function isActive(pathname: string, item: NavItem) {
-  if (item.label === "Overview") return pathname === "/overview"
-  if (item.label === "Datasets") return pathname.startsWith("/datasets")
-  if (item.label === "Analysis") return pathname.startsWith("/analysis")
-  if (["Experiments", "Models", "Deployments"].includes(item.label)) {
-    return pathname.startsWith("/studio")
-  }
-  if (item.label === "Settings") return pathname.startsWith("/settings")
+function isActive(pathname: string, hash: string, item: NavItem) {
+  if (item.label === "Home") return pathname === "/overview"
+  if (item.label === "Data") return pathname.startsWith("/datasets")
+  if (item.label === "Analyses") return pathname.startsWith("/analysis")
+  if (item.label === "Studio") return pathname.startsWith("/studio")
+  if (item.label === "Connections")
+    return pathname.startsWith("/settings") && hash === "#connections"
+  if (item.label === "Settings")
+    return pathname.startsWith("/settings") && hash !== "#connections"
   return false
 }
 
 function Navigation({ compact = false }: { compact?: boolean }) {
   const pathname = usePathname()
+  const [hash, setHash] = useState("")
+
+  useEffect(() => {
+    const updateHash = () => setHash(window.location.hash)
+    updateHash()
+    window.addEventListener("hashchange", updateHash)
+    return () => window.removeEventListener("hashchange", updateHash)
+  }, [])
 
   return (
     <nav
@@ -64,10 +74,10 @@ function Navigation({ compact = false }: { compact?: boolean }) {
       aria-label="Studio navigation"
     >
       {navigation.map((item) => {
-        const active = isActive(pathname, item)
+        const active = isActive(pathname, hash, item)
         const className = cn(
           "flex h-9 items-center gap-3 border-l border-transparent px-3 font-mono text-[11px] text-muted-foreground transition-colors",
-          compact && "size-10 justify-center border-l-0 px-0",
+          compact && "size-10 justify-center px-0",
           item.href ? "hover:bg-muted/50 hover:text-foreground" : "opacity-40",
           active && "border-primary bg-primary/8 text-primary"
         )
@@ -76,14 +86,17 @@ function Navigation({ compact = false }: { compact?: boolean }) {
             <MatrixGlyph
               name={item.icon}
               size={18}
-              dotSize={1.5}
-              animated={active}
             />
             {!compact && <span>{item.label}</span>}
           </>
         )
         const control = item.href ? (
-          <Link key={item.label} href={item.href} className={className}>
+          <Link
+            key={item.label}
+            href={item.href}
+            className={className}
+            aria-label={compact ? item.label : undefined}
+          >
             {content}
           </Link>
         ) : (
@@ -107,7 +120,80 @@ function Navigation({ compact = false }: { compact?: boolean }) {
   )
 }
 
+function ResourceGroup({
+  label,
+  children,
+  defaultOpen = false,
+  className,
+  onOpen,
+}: {
+  label: string
+  children: ReactNode
+  defaultOpen?: boolean
+  className?: string
+  onOpen?: () => void
+}) {
+  const [open, setOpen] = useState(defaultOpen)
+
+  return (
+    <div className={className}>
+      <button
+        type="button"
+        aria-expanded={open}
+        className="flex w-full items-center gap-2 border-l border-transparent py-1.5 pl-2 text-left text-muted-foreground transition-colors hover:border-primary hover:bg-primary/5 hover:text-foreground"
+        onClick={() => {
+          const next = !open
+          setOpen(next)
+          if (next) onOpen?.()
+        }}
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "inline-block text-primary transition-transform",
+            open && "rotate-90"
+          )}
+        >
+          ›
+        </span>
+        <span className="truncate">{label}</span>
+      </button>
+      {open ? <div className="pl-3">{children}</div> : null}
+    </div>
+  )
+}
+
 function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
+  const [studio, setStudio] = useState<ProductStudio | null>(null)
+  const [loadingStudio, setLoadingStudio] = useState(false)
+  const [studioError, setStudioError] = useState(false)
+  const loadStudio = useCallback(async () => {
+    if (!catalog || studio || loadingStudio) return
+    setLoadingStudio(true)
+    setStudioError(false)
+    try {
+      const { data } = await createClient().auth.getSession()
+      const token = data.session?.access_token
+      if (!token) {
+        setStudioError(true)
+        return
+      }
+      const response = await fetch(
+        `${apiUrl}/projects/${catalog.active.project_id}/studio`,
+        { headers: { authorization: `Bearer ${token}` } }
+      )
+      if (response.ok) {
+        setStudio((await response.json()) as ProductStudio)
+      } else {
+        setStudioError(true)
+      }
+    } catch {
+      setStudioError(true)
+    } finally {
+      setLoadingStudio(false)
+    }
+  }, [catalog, loadingStudio, studio])
+
   if (!catalog) {
     return (
       <p role="status" className="text-xs leading-5 text-muted-foreground">
@@ -118,60 +204,98 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
   }
 
   const datasets = catalog.datasets.filter((dataset) => dataset.version_id)
+  const resourceItem =
+    "block w-full truncate border-l border-transparent py-1.5 pl-3 text-left text-muted-foreground transition-colors hover:border-primary hover:bg-primary/5 hover:text-foreground"
+  const studioGroups = [
+    {
+      label: "Experiments",
+      href: "/studio#experiments",
+      resources: studio?.experiments.map((item) => item.name) ?? [],
+    },
+    {
+      label: "Models",
+      href: "/studio#models",
+      resources: studio?.models.map((item) => `${item.name} · v${item.version}`) ?? [],
+    },
+    {
+      label: "Deployments",
+      href: "/studio#deployments",
+      resources: studio?.deployments.map((item) => item.name) ?? [],
+    },
+  ]
 
   return (
     <div className="font-mono text-[11px]">
-      <p className="mb-3 truncate text-muted-foreground">
-        ⌄ {catalog.active.project_name}
-      </p>
-      <div className="flex flex-col gap-1">
-        <p className="pl-3 text-muted-foreground">⌄ Datasets</p>
-        {datasets.length === 0 ? (
-          <p className="py-1 pl-6 text-muted-foreground/70">No datasets yet</p>
-        ) : (
-          datasets.map((dataset) => (
-            <Link
-              key={dataset.id}
-              href={`/datasets/${dataset.version_id}`}
-              className="truncate border-l border-transparent py-1.5 pl-6 text-muted-foreground hover:border-primary hover:text-foreground"
+      <ResourceGroup label={catalog.active.project_name}>
+        <div className="flex flex-col gap-1">
+          <ResourceGroup label="Datasets">
+            {datasets.length === 0 ? (
+              <p className={cn(resourceItem, "text-muted-foreground/70")}>
+                None yet
+              </p>
+            ) : (
+              datasets.map((dataset) => (
+                <Link
+                  key={dataset.id}
+                  href={`/datasets/${dataset.version_id}`}
+                  className={resourceItem}
+                >
+                  {dataset.name}
+                </Link>
+              ))
+            )}
+          </ResourceGroup>
+          <ResourceGroup label="Analyses">
+            {catalog.analyses.length === 0 ? (
+              <p className={cn(resourceItem, "text-muted-foreground/70")}>
+                None yet
+              </p>
+            ) : (
+              catalog.analyses.map((analysis) => (
+                <Link
+                  key={analysis.id}
+                  href={`/analysis/${analysis.version_id}`}
+                  className={resourceItem}
+                >
+                  {analysis.title}
+                </Link>
+              ))
+            )}
+          </ResourceGroup>
+          {studioGroups.map((group) => (
+            <ResourceGroup
+              key={group.label}
+              label={group.label}
+              onOpen={() => void loadStudio()}
+              defaultOpen={false}
             >
-              {dataset.name}
-            </Link>
-          ))
-        )}
-        <p className="mt-2 pl-3 text-muted-foreground">⌄ Analyses</p>
-        {catalog.analyses.length === 0 ? (
-          <p className="py-1 pl-6 text-muted-foreground/70">No analyses yet</p>
-        ) : (
-          catalog.analyses.map((analysis) => (
-            <Link
-              key={analysis.id}
-              href={`/analysis/${analysis.version_id}`}
-              className="truncate py-1.5 pl-6 text-muted-foreground hover:text-foreground"
-            >
-              {analysis.title}
-            </Link>
-          ))
-        )}
-        <Link
-          href="/studio#experiments"
-          className="mt-2 pl-3 text-muted-foreground hover:text-foreground"
-        >
-          › Experiments
-        </Link>
-        <Link
-          href="/studio#models"
-          className="pl-3 text-muted-foreground hover:text-foreground"
-        >
-          › Models
-        </Link>
-        <Link
-          href="/studio#deployments"
-          className="pl-3 text-muted-foreground hover:text-foreground"
-        >
-          › Deployments
-        </Link>
-      </div>
+              {studioError && !studio ? (
+                <p className={cn(resourceItem, "text-destructive")}>
+                  Unavailable
+                </p>
+              ) : loadingStudio && !studio ? (
+                <p className={cn(resourceItem, "text-muted-foreground/70")}>
+                  Loading…
+                </p>
+              ) : group.resources.length ? (
+                group.resources.map((resource, resourceIndex) => (
+                  <Link
+                    key={`${resource}-${resourceIndex}`}
+                    href={group.href}
+                    className={resourceItem}
+                  >
+                    {resource}
+                  </Link>
+                ))
+              ) : (
+                <p className={cn(resourceItem, "text-muted-foreground/70")}>
+                  None yet
+                </p>
+              )}
+            </ResourceGroup>
+          ))}
+        </div>
+      </ResourceGroup>
     </div>
   )
 }
@@ -225,7 +349,7 @@ export function AppShell({
                   aria-label="Sign out"
                   className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
                 >
-                  <RiLogoutBoxRLine />
+                  <MatrixGlyph name="logout" size={18} />
                 </button>
               </form>
               <Sheet>
@@ -236,7 +360,7 @@ export function AppShell({
                     className: "lg:hidden",
                   })}
                 >
-                  <RiMenuLine />
+                  <MatrixGlyph name="menu" size={18} />
                   <span className="sr-only">Open navigation</span>
                 </SheetTrigger>
                 <SheetContent side="left" className="w-[280px] bg-background">
@@ -260,12 +384,15 @@ export function AppShell({
                           aria-label="Sign out"
                           className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
                         >
-                          <RiLogoutBoxRLine />
+                          <MatrixGlyph name="logout" size={18} />
                         </button>
                       </form>
                     </div>
                     <Navigation />
-                    <ResourceTree catalog={catalog} />
+                    <ResourceTree
+                      key={catalog?.active.project_id}
+                      catalog={catalog}
+                    />
                   </div>
                 </SheetContent>
               </Sheet>
@@ -289,7 +416,10 @@ export function AppShell({
               +
             </Link>
           </div>
-          <ResourceTree catalog={catalog} />
+          <ResourceTree
+            key={catalog?.active.project_id}
+            catalog={catalog}
+          />
         </aside>
 
         <main className="pt-[52px] lg:pl-14 xl:pl-[240px]">{children}</main>

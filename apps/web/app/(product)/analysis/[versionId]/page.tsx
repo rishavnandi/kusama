@@ -6,10 +6,13 @@ import { getDataset } from "@/lib/datasets"
 
 export default async function DatasetAnalysisPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ versionId: string }>
+  searchParams: Promise<{ prompt?: string }>
 }) {
   const { versionId } = await params
+  const { prompt = "" } = await searchParams
   const { accessToken } = await requireUser()
   let dataset
   try {
@@ -18,5 +21,5 @@ export default async function DatasetAnalysisPage({
     notFound()
   }
   if (dataset.status !== "ready") notFound()
-  return <AgentChat dataset={dataset} />
+  return <AgentChat dataset={dataset} initialPrompt={prompt.slice(0, 4000)} />
 }

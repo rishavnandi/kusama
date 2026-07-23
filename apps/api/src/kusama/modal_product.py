@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import tarfile
@@ -9,22 +10,35 @@ from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
+from urllib.parse import urlparse
 
 import modal
+
+from kusama.remote_execution import reports_remote_completion
+from kusama.store import register_remote_child_execution
 
 APP_NAME = "kusama-product"
 ARTIFACT_BUCKET = "artifacts"
 MAX_BATCH_ROWS = 1_000_000
+MAX_CONNECTOR_SOURCE_BYTES = 50 * 1024 * 1024
 _MODEL_CACHE: dict[str, object] = {}
+logger = logging.getLogger(__name__)
 
-image = modal.Image.debian_slim(python_version="3.12").uv_pip_install(
-    "autogluon.tabular==1.5.0",
-    "cryptography==46.0.5",
-    "fastapi==0.139.0",
-    "psycopg[binary]==3.3.3",
-    "pyarrow==20.0.0",
-    "redis==8.0.1",
-    "supabase==2.31.0",
+image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .uv_pip_install(
+        "autogluon.tabular==1.5.0",
+        "cryptography==46.0.5",
+        "composio==0.18.0",
+        "duckdb==1.5.4",
+        "fastapi==0.139.0",
+        "openpyxl==3.1.5",
+        "psycopg[binary]==3.3.3",
+        "pyarrow==20.0.0",
+        "redis==8.0.1",
+        "supabase==2.31.0",
+    )
+    .add_local_python_source("kusama")
 )
 app = modal.App(APP_NAME)
 
@@ -78,17 +92,43 @@ def _artifact(path: str, source: Path, kind: str, media_type: str) -> dict:
     return {**_upload(path, source, media_type), "kind": kind, "metadata": {}}
 
 
+def _dataset_metadata(source: Path, dataset_path: str) -> dict:
+    from kusama.datasets import (
+        build_dataset_distributions,
+        profile_normalized_dataset,
+        sample_dataset,
+    )
+
+    profile = profile_normalized_dataset(source).model_dump(mode="json")
+    distributions = build_dataset_distributions(source)
+    distribution_path = dataset_path.rsplit("/", 1)[0] + "/distributions.json"
+    distribution_file = source.with_name("distributions.json")
+    distribution_file.write_text(
+        json.dumps(distributions, separators=(",", ":")), encoding="utf-8"
+    )
+    _upload_to("datasets", distribution_path, distribution_file, "application/json")
+    profile.update(
+        distribution_path=distribution_path,
+        distribution_status=distributions["status"],
+    )
+    return {"profile": profile, "preview": sample_dataset(source)}
+
+
 def _emit_log(run_id: str, message: str) -> None:
     if not os.environ.get("REDIS_URL"):
         return
     from redis import Redis
+    from redis.exceptions import RedisError
 
-    Redis.from_url(os.environ["REDIS_URL"], decode_responses=True).xadd(
-        f"kusama:run:{run_id}:logs",
-        {"level": "info", "message": message, "metadata": "{}"},
-        maxlen=2000,
-        approximate=True,
-    )
+    try:
+        Redis.from_url(os.environ["REDIS_URL"], decode_responses=True).xadd(
+            f"kusama:run:{run_id}:logs",
+            {"level": "info", "message": message, "metadata": "{}"},
+            maxlen=2000,
+            approximate=True,
+        )
+    except RedisError:
+        logger.warning("Unable to append live logs for run %s", run_id, exc_info=True)
 
 
 @app.function(
@@ -96,16 +136,19 @@ def _emit_log(run_id: str, message: str) -> None:
     secrets=[
         modal.Secret.from_name("kusama-supabase"),
         modal.Secret.from_name("kusama-redis"),
+        modal.Secret.from_name("kusama-inngest"),
     ],
     cpu=4,
     memory=16384,
     timeout=3600,
     max_containers=2,
 )
+@reports_remote_completion
 def train_model(run: dict) -> dict:
     import pandas as pd
     from autogluon.tabular import TabularPredictor
 
+    started = perf_counter()
     payload = run["command_payload"]
     config = payload["config"]
     target = config["target"]
@@ -131,7 +174,6 @@ def train_model(run: dict) -> dict:
         if not features:
             raise ValueError("Training requires at least one feature")
         training_frame = frame[[*features, target]]
-        started = perf_counter()
         predictor = TabularPredictor(
             label=target,
             path=str(model_dir),
@@ -141,8 +183,8 @@ def train_model(run: dict) -> dict:
             time_limit=config.get("search", {}).get("timeout_seconds", 600),
             presets="medium_quality",
         )
-        runtime_ms = int((perf_counter() - started) * 1000)
-        logs.append(f"Training completed in {runtime_ms}ms")
+        fit_runtime_ms = int((perf_counter() - started) * 1000)
+        logs.append(f"Training completed in {fit_runtime_ms}ms")
         _emit_log(run["id"], logs[-1])
         leaderboard = predictor.leaderboard(training_frame, silent=True)
         archive = root / "model.tar.gz"
@@ -191,7 +233,7 @@ def train_model(run: dict) -> dict:
             "artifacts": [model_artifact, metrics_artifact, logs_artifact],
             "candidates": candidates,
             "cost_usd": 0,
-            "runtime_ms": runtime_ms,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
 
 
@@ -257,15 +299,20 @@ def _load_cached_deployment(deployment_id: str):
 
 @app.function(
     image=image,
-    secrets=[modal.Secret.from_name("kusama-supabase")],
+    secrets=[
+        modal.Secret.from_name("kusama-supabase"),
+        modal.Secret.from_name("kusama-inngest"),
+    ],
     cpu=2,
     memory=8192,
     timeout=1800,
     max_containers=4,
 )
+@reports_remote_completion
 def run_batch_prediction(run: dict) -> dict:
     import pandas as pd
 
+    started = perf_counter()
     payload = run["command_payload"]
     with TemporaryDirectory() as directory:
         root = Path(directory)
@@ -300,7 +347,9 @@ def run_batch_prediction(run: dict) -> dict:
             "column_count": len(result.columns),
             "size_bytes": output.stat().st_size,
             "dataset_storage_path": dataset_path,
+            **_dataset_metadata(output, dataset_path),
             "cost_usd": 0,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
 
 
@@ -309,17 +358,20 @@ def run_batch_prediction(run: dict) -> dict:
     secrets=[
         modal.Secret.from_name("kusama-supabase"),
         modal.Secret.from_name("kusama-connectors"),
+        modal.Secret.from_name("kusama-inngest"),
     ],
     cpu=2,
     memory=4096,
     timeout=900,
     max_containers=2,
 )
+@reports_remote_completion
 def import_postgres_resource(run: dict) -> dict:
     import pandas as pd
     import psycopg
     from cryptography.fernet import Fernet
 
+    started = perf_counter()
     payload = run["command_payload"]
     resource = payload["resource"]
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*", resource):
@@ -330,6 +382,7 @@ def import_postgres_resource(run: dict) -> dict:
         .select("encrypted_credentials")
         .eq("id", payload["connection_id"])
         .eq("project_id", run["project_id"])
+        .eq("created_by", run["actor_id"])
         .single()
         .execute()
     )
@@ -343,7 +396,8 @@ def import_postgres_resource(run: dict) -> dict:
     with TemporaryDirectory() as directory, psycopg.connect(dsn) as connection:
         output = Path(directory) / "connector.parquet"
         frame = pd.read_sql_query(
-            f'SELECT * FROM "{resource.split(".")[0]}"."{resource.split(".")[1]}"',
+            f'SELECT * FROM "{resource.split(".")[0]}"."{resource.split(".")[1]}" '
+            f"LIMIT {MAX_BATCH_ROWS + 1}",
             connection,
         )
         if len(frame) > MAX_BATCH_ROWS:
@@ -362,8 +416,276 @@ def import_postgres_resource(run: dict) -> dict:
             "column_count": len(frame.columns),
             "size_bytes": output.stat().st_size,
             "dataset_storage_path": dataset_path,
+            **_dataset_metadata(output, dataset_path),
             "cost_usd": 0,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
+
+
+def _find_downloaded_path(value: object, directory: Path) -> Path | None:
+    if isinstance(value, str):
+        candidate = Path(value)
+        if not candidate.is_absolute():
+            candidate = directory / candidate
+        try:
+            candidate = candidate.resolve(strict=True)
+            candidate.relative_to(directory.resolve())
+            return candidate if candidate.is_file() else None
+        except (OSError, ValueError):
+            return None
+    if isinstance(value, dict):
+        for key in ("file_path", "path", "local_path"):
+            path = value.get(key)
+            if isinstance(path, str):
+                if found := _find_downloaded_path(path, directory):
+                    return found
+        for nested in value.values():
+            if found := _find_downloaded_path(nested, directory):
+                return found
+    if isinstance(value, list):
+        for nested in value:
+            if found := _find_downloaded_path(nested, directory):
+                return found
+    return None
+
+
+def _validate_connector_source(source: Path) -> None:
+    if source.stat().st_size > MAX_CONNECTOR_SOURCE_BYTES:
+        raise ValueError("Connector source exceeds the 50 MB import limit")
+    suffix = source.suffix.lower()
+    if suffix == ".csv":
+        with source.open("rb") as stream:
+            rows = sum(
+                chunk.count(b"\n")
+                for chunk in iter(lambda: stream.read(1024 * 1024), b"")
+            )
+        if rows > MAX_BATCH_ROWS + 1:
+            raise ValueError("Connector import row limit exceeded")
+    elif suffix in {".parquet", ".pq"}:
+        import pyarrow.parquet as parquet
+
+        if parquet.ParquetFile(source).metadata.num_rows > MAX_BATCH_ROWS:
+            raise ValueError("Connector import row limit exceeded")
+    elif suffix == ".xlsx":
+        from openpyxl import load_workbook
+
+        workbook = load_workbook(source, read_only=True, data_only=True)
+        try:
+            if any(
+                (sheet.max_row or 0) > MAX_BATCH_ROWS + 1
+                for sheet in workbook.worksheets
+            ):
+                raise ValueError("Connector import row limit exceeded")
+        finally:
+            workbook.close()
+
+
+@app.function(
+    image=image,
+    secrets=[
+        modal.Secret.from_name("kusama-supabase"),
+        modal.Secret.from_name("kusama-composio"),
+        modal.Secret.from_name("kusama-inngest"),
+    ],
+    cpu=2,
+    memory=4096,
+    timeout=900,
+    max_containers=2,
+)
+@reports_remote_completion
+def run_composio_command(run: dict) -> dict:
+    os.environ.setdefault("COMPOSIO_CACHE_DIR", "/tmp/kusama-composio-cache")
+    import pandas as pd
+    from composio import Composio
+    from kusama.connectors import toolkit_version
+
+    started = perf_counter()
+    payload = run["command_payload"]
+    connection = (
+        _client()
+        .table("connections")
+        .select("external_account_id,toolkit,status")
+        .eq("id", payload["connection_id"])
+        .eq("project_id", run["project_id"])
+        .eq("provider", "composio")
+        .eq("created_by", run["actor_id"])
+        .single()
+        .execute()
+    )
+    if not connection.data or connection.data["status"] != "active":
+        raise ValueError("Composio connection is not active")
+    account_id = connection.data["external_account_id"]
+    with TemporaryDirectory() as directory:
+        composio = Composio(
+            api_key=os.environ["COMPOSIO_API_KEY"],
+            dangerously_allow_auto_upload_download_files=True,
+            file_download_dir=directory,
+        )
+        if run["command_type"] == "connector.action":
+            if payload.get("action") != "email_analysis":
+                raise ValueError("Unsupported connector action")
+            result = composio.tools.execute(
+                "GMAIL_SEND_EMAIL",
+                version=toolkit_version("gmail"),
+                user_id=run["actor_id"],
+                connected_account_id=account_id,
+                arguments={
+                    "recipient_email": payload["recipient_email"],
+                    "subject": payload["subject"],
+                    "body": payload["body"],
+                    "is_html": False,
+                },
+            )
+            if not result.get("successful"):
+                raise RuntimeError("Email delivery failed")
+            return {
+                "artifacts": [],
+                "outputs": [
+                    {
+                        "position": 0,
+                        "output_type": "markdown",
+                        "payload": {"content": "Analysis email sent."},
+                    }
+                ],
+                "cost_usd": 0,
+            }
+
+        result = composio.tools.execute(
+            "GOOGLEDRIVE_DOWNLOAD_FILE",
+            version=toolkit_version("googledrive"),
+            user_id=run["actor_id"],
+            connected_account_id=account_id,
+            arguments={"file_id": payload["resource"]},
+        )
+        if not result.get("successful"):
+            raise RuntimeError("Google Drive download failed")
+        source = _find_downloaded_path(result.get("data"), Path(directory))
+        if source is None:
+            raise RuntimeError("Google Drive did not return a downloaded file")
+        _validate_connector_source(source)
+        suffix = source.suffix.lower()
+        if suffix == ".csv":
+            frame = pd.read_csv(source)
+        elif suffix in {".parquet", ".pq"}:
+            frame = pd.read_parquet(source)
+        elif suffix == ".xlsx":
+            frame = pd.read_excel(source)
+        else:
+            raise ValueError("Drive import supports CSV, Parquet, and Excel files")
+        if len(frame) > MAX_BATCH_ROWS:
+            raise ValueError("Connector import row limit exceeded")
+        output = Path(directory) / "connector.parquet"
+        frame.to_parquet(output, index=False)
+        artifact_path = f"{run['project_id']}/{run['id']}/connector.parquet"
+        dataset_path = f"{run['project_id']}/connector/{run['id']}/normalized.parquet"
+        _upload_to("datasets", dataset_path, output, "application/vnd.apache.parquet")
+        return {
+            "artifacts": [
+                _artifact(
+                    artifact_path,
+                    output,
+                    "analysis_result",
+                    "application/vnd.apache.parquet",
+                )
+            ],
+            "row_count": len(frame),
+            "column_count": len(frame.columns),
+            "size_bytes": output.stat().st_size,
+            "dataset_storage_path": dataset_path,
+            **_dataset_metadata(output, dataset_path),
+            "cost_usd": 0,
+            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+        }
+
+
+@app.function(
+    image=image,
+    secrets=[
+        modal.Secret.from_name("kusama-supabase"),
+        modal.Secret.from_name("kusama-inngest"),
+    ],
+    cpu=1,
+    memory=1024,
+    timeout=3600,
+    max_containers=4,
+)
+@reports_remote_completion
+def run_python_analysis(run: dict) -> dict:
+    started = perf_counter()
+    payload = run["command_payload"]
+    compute = run.get("compute_profile") or {}
+    timeout = int(compute.get("timeout_seconds", 120))
+    path = _dataset_path(payload["dataset_version_id"])
+    signed = _client().storage.from_("datasets").create_signed_url(path, timeout + 300)
+    dataset_url = signed.get("signedURL") if signed else None
+    if not dataset_url:
+        raise ValueError("Dataset URL is unavailable")
+    host = urlparse(dataset_url).hostname
+    if not host:
+        raise ValueError("Dataset URL is invalid")
+    sandbox_image = modal.Image.debian_slim(python_version="3.12").uv_pip_install(
+        "duckdb==1.5.4",
+        "pandas==3.0.3",
+        "pyarrow==20.0.0",
+        "plotly==6.9.0",
+    )
+    wrapper = """
+import os
+import urllib.request
+
+dataset_path = "/tmp/dataset.parquet"
+urllib.request.urlretrieve(os.environ["KUSAMA_DATASET_URL"], dataset_path)
+os.environ["KUSAMA_DATASET_PATH"] = dataset_path
+exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {})
+"""
+    gpu = compute.get("gpu", "none")
+    gpu_count = int(compute.get("gpu_count", 1))
+    sandbox = modal.Sandbox.create(
+        "python",
+        "-c",
+        wrapper,
+        app=modal.App.lookup(APP_NAME),
+        image=sandbox_image,
+        env={
+            "KUSAMA_DATASET_URL": dataset_url,
+            "KUSAMA_ANALYSIS_CODE": payload["code"],
+        },
+        timeout=timeout,
+        cpu=float(compute.get("cpu", 1)),
+        memory=int(compute.get("memory_mb", 2048)),
+        gpu=None if gpu == "none" else gpu if gpu_count == 1 else f"{gpu}:{gpu_count}",
+        outbound_domain_allowlist=[host],
+    )
+    try:
+        register_remote_child_execution(
+            run["_remote_completion_token"], sandbox.object_id
+        )
+    except BaseException:
+        sandbox.terminate()
+        raise
+    try:
+        sandbox.wait()
+        stdout = sandbox.stdout.read()
+        stderr = sandbox.stderr.read()
+        if sandbox.returncode != 0:
+            raise RuntimeError(f"Python analysis failed: {stderr[-2000:]}")
+    finally:
+        sandbox.terminate()
+    if len(stdout.encode()) > 1024 * 1024:
+        raise ValueError("Python analysis output is too large")
+    return {
+        "artifacts": [],
+        "outputs": [
+            {
+                "position": 0,
+                "output_type": "markdown",
+                "payload": {
+                    "content": stdout or "Analysis completed without text output."
+                },
+            }
+        ],
+        "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+    }
 
 
 @app.function(

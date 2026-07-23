@@ -3,12 +3,6 @@
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { useEffect, useRef, useState } from "react"
-import {
-  RiAddLine,
-  RiLoader4Line,
-  RiPlayFill,
-  RiSaveLine,
-} from "@remixicon/react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -26,6 +20,7 @@ import {
 } from "@/components/ui/table"
 import { apiUrl, DatasetVersion, formatBytes } from "@/lib/datasets"
 import { authenticatedFetch } from "@/lib/api-client"
+import { createClient } from "@/lib/supabase/client"
 
 type QueryResult = { columns: string[]; rows: unknown[][]; truncated: boolean }
 type VersionSummary = {
@@ -63,6 +58,11 @@ type LineageEdge = {
   downstream_id: string
   relationship: string
 }
+type RunLifecycle = {
+  status: string
+  error_message?: string | null
+  output_version_id?: string | null
+}
 
 function formatValue(value: unknown) {
   if (value === null) return "NULL"
@@ -70,17 +70,69 @@ function formatValue(value: unknown) {
   return String(value)
 }
 
-function pollingDelay(signal: AbortSignal) {
-  return new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(resolve, 2000)
-    signal.addEventListener(
-      "abort",
-      () => {
-        window.clearTimeout(timer)
-        reject(new DOMException("Polling aborted", "AbortError"))
-      },
-      { once: true }
-    )
+async function waitForRunLifecycle(
+  projectId: string,
+  runId: string,
+  onActive: (status: "queued" | "running") => void
+) {
+  const supabase = createClient()
+  await supabase.realtime.setAuth()
+  const topic = `project:${projectId}:lifecycle`
+
+  return new Promise<RunLifecycle | null>((resolve, reject) => {
+    let settled = false
+    let checking = false
+    const channel = supabase.channel(topic, { config: { private: true } })
+    const timeout = window.setTimeout(() => finish(null), 5 * 60 * 1000)
+
+    function finish(run: RunLifecycle | null) {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timeout)
+      void supabase.removeChannel(channel)
+      resolve(run)
+    }
+
+    function fail(reason: unknown) {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timeout)
+      void supabase.removeChannel(channel)
+      reject(reason)
+    }
+
+    async function check() {
+      if (settled || checking) return
+      checking = true
+      try {
+        const response = await authenticatedFetch(`${apiUrl}/runs/${runId}`)
+        if (!response.ok) return
+        const run = (await response.json()) as RunLifecycle
+        if (run.status === "queued" || run.status === "running") {
+          onActive(run.status)
+          return
+        }
+        finish(run)
+      } catch (reason) {
+        if (
+          reason instanceof Error &&
+          reason.message === "Your session has expired. Sign in again."
+        ) {
+          fail(reason)
+        }
+        // Other transient failures can be retried by the next lifecycle event.
+      } finally {
+        checking = false
+      }
+    }
+
+    channel
+      .on("broadcast", { event: "lifecycle_changed" }, (message) => {
+        if (message.payload?.id === runId) void check()
+      })
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") void check()
+      })
   })
 }
 
@@ -90,16 +142,17 @@ export function DatasetVersionExplorer({
   dataset: DatasetVersion
 }) {
   const [currentDataset, setCurrentDataset] = useState(dataset)
-  const [pollError, setPollError] = useState("")
+  const [refreshError, setRefreshError] = useState("")
 
   useEffect(() => {
     if (currentDataset.status !== "processing") return
 
+    const supabase = createClient()
+    const topic = `project:${currentDataset.datasets.project_id}:dataset-status`
+    let channel: ReturnType<typeof supabase.channel> | undefined
     let cancelled = false
-    let timer = 0
 
-    async function poll() {
-      let continuePolling = true
+    async function refresh() {
       try {
         const response = await authenticatedFetch(
           `${apiUrl}/datasets/${currentDataset.id}`
@@ -108,8 +161,8 @@ export function DatasetVersionExplorer({
           const next = (await response.json()) as DatasetVersion
           next.dataset_columns.sort((a, b) => a.position - b.position)
           setCurrentDataset(next)
+          setRefreshError("")
         } else if (!response.ok && response.status < 500 && !cancelled) {
-          continuePolling = false
           let message = "Could not refresh this dataset."
           try {
             const body = (await response.json()) as { detail?: string }
@@ -117,34 +170,53 @@ export function DatasetVersionExplorer({
           } catch {
             // Use the generic message when the error response is not JSON.
           }
-          setPollError(message)
+          setRefreshError(message)
         }
       } catch (reason) {
         if (
           reason instanceof Error &&
           reason.message === "Your session has expired. Sign in again."
         ) {
-          continuePolling = false
-          if (!cancelled) setPollError(reason.message)
-        }
-        // Keep polling through transient network failures.
-      } finally {
-        if (!cancelled && continuePolling) {
-          timer = window.setTimeout(poll, 1500)
+          if (!cancelled) setRefreshError(reason.message)
         }
       }
     }
 
-    timer = window.setTimeout(poll, 1500)
+    async function connect() {
+      await supabase.realtime.setAuth()
+      if (cancelled) return
+      channel = supabase
+        .channel(topic, { config: { private: true } })
+        .on("broadcast", { event: "dataset_status_changed" }, (message) => {
+          if (message.payload?.version_id === currentDataset.id) void refresh()
+        })
+        .subscribe((status) => {
+          if (status === "SUBSCRIBED") void refresh()
+        })
+    }
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === "visible") void refresh()
+    }
+
+    void connect().catch(() => undefined)
+    document.addEventListener("visibilitychange", refreshWhenVisible)
+    window.addEventListener("online", refreshWhenVisible)
 
     return () => {
       cancelled = true
-      window.clearTimeout(timer)
+      document.removeEventListener("visibilitychange", refreshWhenVisible)
+      window.removeEventListener("online", refreshWhenVisible)
+      if (channel) void supabase.removeChannel(channel)
     }
-  }, [currentDataset.id, currentDataset.status])
+  }, [
+    currentDataset.datasets.project_id,
+    currentDataset.id,
+    currentDataset.status,
+  ])
 
-  if (pollError) {
-    return <DatasetPollingError dataset={currentDataset} message={pollError} />
+  if (refreshError) {
+    return <DatasetRefreshError dataset={currentDataset} message={refreshError} />
   }
 
   if (currentDataset.status !== "ready") {
@@ -154,7 +226,7 @@ export function DatasetVersionExplorer({
   return <ReadyDatasetVersionExplorer dataset={currentDataset} />
 }
 
-function DatasetPollingError({
+function DatasetRefreshError({
   dataset,
   message,
 }: {
@@ -184,7 +256,11 @@ function DatasetProcessing({ dataset }: { dataset: DatasetVersion }) {
       <section className="w-full max-w-2xl border bg-background">
         <div className="flex items-center gap-3 border-b p-4">
           <span className="grid size-9 place-items-center border text-primary">
-            <RiLoader4Line className={failed ? "" : "animate-spin"} />
+            <MatrixGlyph
+              name="database"
+              animated={!failed}
+              className={failed ? "text-destructive" : undefined}
+            />
           </span>
           <div>
             <p className="font-mono text-[9px] text-primary">
@@ -227,7 +303,6 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
   const [submitting, setSubmitting] = useState(false)
   const submissionKey = useRef<string | null>(null)
   const submissionKind = useRef<string | null>(null)
-  const pollController = useRef<AbortController | null>(null)
   const columns = dataset.dataset_columns
 
   useEffect(() => {
@@ -273,7 +348,6 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
     })
     return () => {
       controller.abort()
-      pollController.current?.abort()
     }
   }, [dataset.id, dataset.version_number])
 
@@ -335,27 +409,13 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
         throw new Error(body.detail ?? "Run could not be submitted")
       }
       setRunMessage("Run queued…")
-      pollController.current?.abort()
-      const controller = new AbortController()
-      pollController.current = controller
-      for (let attempt = 0; attempt < 150; attempt += 1) {
-        await pollingDelay(controller.signal)
-        const runResponse = await authenticatedFetch(
-          `${apiUrl}/runs/${body.id}`,
-          { signal: controller.signal }
-        )
-        if (!runResponse.ok) continue
-        const run = (await runResponse.json()) as {
-          status: string
-          error_message?: string | null
-          output_version_id?: string | null
-        }
-        if (run.status === "queued" || run.status === "running") {
-          setRunMessage(
-            run.status === "queued" ? "Run queued…" : "Run running…"
-          )
-          continue
-        }
+      const run = await waitForRunLifecycle(
+        dataset.datasets.project_id,
+        body.id,
+        (status) =>
+          setRunMessage(status === "queued" ? "Run queued…" : "Run running…")
+      )
+      if (run) {
         submissionKey.current = null
         submissionKind.current = null
         if (run.status === "succeeded") {
@@ -376,7 +436,6 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
         "Run is still processing. Its status is saved in the project ledger."
       )
     } catch (reason) {
-      if (reason instanceof DOMException && reason.name === "AbortError") return
       setRunMessage(
         reason instanceof Error ? reason.message : "Run could not be submitted"
       )
@@ -411,14 +470,14 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
             href={`/analysis/${dataset.id}`}
             className={buttonVariants({ size: "sm" })}
           >
-            <MatrixGlyph name="agent" size={15} dotSize={1} animated /> Ask
+            <MatrixGlyph name="agent" size={15} animated /> Ask
             agent
           </Link>
           <Link
             href={`/datasets/new?datasetId=${dataset.dataset_id}&name=${encodeURIComponent(dataset.datasets.name)}`}
             className={buttonVariants({ size: "sm" })}
           >
-            <RiAddLine data-icon="inline-start" /> Add version
+            <MatrixGlyph name="add" size={15} /> Add version
           </Link>
         </div>
       </div>
@@ -613,7 +672,6 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
                 <MatrixGlyph
                   name="branch"
                   size={16}
-                  dotSize={1}
                   className="text-primary"
                 />
                 <span>{edge.upstream_type}</span>
@@ -651,7 +709,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
               onClick={() => submitSqlRun("analysis.sql")}
               disabled={submitting || !sql.trim() || !runName.trim()}
             >
-              <RiSaveLine data-icon="inline-start" /> Save analysis
+              <MatrixGlyph name="save" size={15} /> Save analysis
             </Button>
             <Button
               size="xs"
@@ -659,7 +717,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
               onClick={() => submitSqlRun("dataset.transform")}
               disabled={submitting || !sql.trim() || !runName.trim()}
             >
-              <MatrixGlyph name="branch" size={15} dotSize={1} /> Create version
+              <MatrixGlyph name="branch" size={15} /> Create version
             </Button>
             <Button
               size="xs"
@@ -667,7 +725,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
               onClick={runQuery}
               disabled={querying || !sql.trim()}
             >
-              <RiPlayFill data-icon="inline-start" />{" "}
+              <MatrixGlyph name="play" size={15} />{" "}
               {querying ? "Running…" : "Run query"}
             </Button>
           </div>

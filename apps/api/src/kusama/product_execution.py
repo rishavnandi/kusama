@@ -1,17 +1,102 @@
 from __future__ import annotations
 
 import json
+import asyncio
 import os
 from hashlib import sha256
-from urllib.parse import urlparse
+from uuid import NAMESPACE_URL, uuid5
 
 import modal
 
-from kusama.store import get_client, get_normalized_signed_url
+from kusama.connector_execution import execute_connector_action
+from kusama.store import (
+    claim_remote_dispatch,
+    get_client,
+    prepare_remote_execution,
+    register_remote_execution,
+)
 
-MAX_SANDBOX_OUTPUT_BYTES = 1024 * 1024
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
 PRODUCT_APP_NAME = os.environ.get("KUSAMA_PRODUCT_MODAL_APP_NAME", "kusama-product")
+
+
+def _completion_token(execution_kind: str, resource_id: str) -> str:
+    return str(uuid5(NAMESPACE_URL, f"kusama:{execution_kind}:{resource_id}"))
+
+
+def _remote_function_name(run: dict) -> str | None:
+    command_type = run["command_type"]
+    function_name = {
+        "analysis.python": "run_python_analysis",
+        "training.start": "train_model",
+        "prediction.batch": "run_batch_prediction",
+    }.get(command_type)
+    if command_type == "connector.import":
+        connection = (
+            get_client()
+            .table("connections")
+            .select("provider")
+            .eq("id", run["command_payload"]["connection_id"])
+            .eq("project_id", run["project_id"])
+            .eq("created_by", run["actor_id"])
+            .single()
+            .execute()
+        )
+        if not connection.data:
+            raise ValueError("Connection is not available")
+        function_name = (
+            "run_composio_command"
+            if connection.data["provider"] == "composio"
+            else "import_postgres_resource"
+        )
+    return function_name
+
+
+async def dispatch_remote_product(run: dict) -> str:
+    function_name = await asyncio.to_thread(_remote_function_name, run)
+    if not function_name:
+        raise ValueError("Command does not require remote compute")
+    compute = run.get("compute_profile") or {}
+    timeout = int(compute.get("timeout_seconds", 120))
+    completion_token = _completion_token(run["command_type"], run["id"])
+    await asyncio.to_thread(
+        prepare_remote_execution,
+        completion_token,
+        run["command_type"],
+        timeout,
+        run_id=run["id"],
+    )
+    if not await asyncio.to_thread(claim_remote_dispatch, completion_token):
+        return completion_token
+    function = modal.Function.from_name(
+        PRODUCT_APP_NAME,
+        function_name,
+        environment_name=MODAL_ENVIRONMENT,
+    )
+    if run["command_type"] != "analysis.python":
+        gpu = compute.get("gpu", "none")
+        gpu_count = int(compute.get("gpu_count", 1))
+        function = function.with_options(
+            cpu=float(compute.get("cpu", 1)),
+            memory=int(compute.get("memory_mb", 2048)),
+            gpu=(
+                None
+                if gpu == "none"
+                else gpu if gpu_count == 1 else f"{gpu}:{gpu_count}"
+            ),
+            timeout=timeout,
+        )
+    call = await function.spawn.aio(
+        {**run, "_remote_completion_token": completion_token}
+    )
+    try:
+        await asyncio.to_thread(
+            register_remote_execution, completion_token, call.object_id
+        )
+    except BaseException:
+        await asyncio.to_thread(call.cancel, terminate_containers=True)
+        raise
+    return completion_token
 
 
 def _provenance(run: dict, outputs: list[dict]) -> dict:
@@ -38,115 +123,78 @@ def _provenance(run: dict, outputs: list[dict]) -> dict:
     }
 
 
-def execute_python_analysis(run: dict, user_id: str) -> dict:
-    payload = run["command_payload"]
-    dataset_url = get_normalized_signed_url(
-        payload["dataset_version_id"], user_id, expires_in=600
+def _registration_experiment(run: dict) -> dict | None:
+    response = (
+        get_client()
+        .table("experiments")
+        .select("task,target_column,dataset_versions(dataset_columns(name,data_type))")
+        .eq("id", run["command_payload"]["experiment_id"])
+        .eq("project_id", run["project_id"])
+        .single()
+        .execute()
     )
-    host = urlparse(dataset_url).hostname
-    if not host:
-        raise ValueError("Dataset URL is invalid")
-
-    image = modal.Image.debian_slim(python_version="3.14").uv_pip_install(
-        "duckdb==1.5.4",
-        "pandas==3.0.3",
-        "pyarrow==25.0.0",
-        "plotly==6.9.0",
-    )
-    app = modal.App.lookup(PRODUCT_APP_NAME, create_if_missing=True)
-    wrapper = """
-import os
-import urllib.request
-
-dataset_path = "/tmp/dataset.parquet"
-urllib.request.urlretrieve(os.environ["KUSAMA_DATASET_URL"], dataset_path)
-os.environ["KUSAMA_DATASET_PATH"] = dataset_path
-exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {})
-"""
-    sandbox = modal.Sandbox.create(
-        "python",
-        "-c",
-        wrapper,
-        app=app,
-        image=image,
-        env={
-            "KUSAMA_DATASET_URL": dataset_url,
-            "KUSAMA_ANALYSIS_CODE": payload["code"],
-        },
-        timeout=300,
-        cpu=(1.0, 2.0),
-        memory=(1024, 2048),
-        outbound_domain_allowlist=[host],
-    )
-    sandbox.wait()
-    stdout = sandbox.stdout.read()
-    stderr = sandbox.stderr.read()
-    if sandbox.returncode != 0:
-        raise RuntimeError(f"Python analysis failed: {stderr[-2000:]}")
-    if len(stdout.encode()) > MAX_SANDBOX_OUTPUT_BYTES:
-        raise ValueError("Python analysis output is too large")
-    outputs = [
-        {
-            "position": 0,
-            "output_type": "markdown",
-            "payload": {"content": stdout or "Analysis completed without text output."},
-        }
-    ]
-    return {
-        "artifacts": [],
-        "outputs": outputs,
-        "provenance": _provenance(run, outputs),
-        "cost_usd": 0,
-    }
+    return response.data
 
 
 async def execute_remote_product(run: dict) -> dict:
     command_type = run["command_type"]
-    function_name = {
-        "training.start": "train_model",
-        "prediction.batch": "run_batch_prediction",
-        "connector.import": "import_postgres_resource",
-    }.get(command_type)
+    if command_type == "connector.action":
+        timeout = int((run.get("compute_profile") or {}).get("timeout_seconds", 60))
+        result = await asyncio.wait_for(
+            asyncio.to_thread(execute_connector_action, run), timeout=timeout
+        )
+        result["provenance"] = _provenance(run, result.get("artifacts", []))
+        result["provenance"]["environment"]["executor"] = "inngest"
+        return result
+    function_name = await asyncio.to_thread(_remote_function_name, run)
     if not function_name:
         result: dict = {"artifacts": [], "outputs": []}
         if command_type == "model.register":
-            experiment = (
-                get_client()
-                .table("experiments")
-                .select(
-                    "task,target_column,dataset_versions(dataset_columns(name,data_type))"
-                )
-                .eq("id", run["command_payload"]["experiment_id"])
-                .eq("project_id", run["project_id"])
-                .single()
-                .execute()
+            experiment = await asyncio.to_thread(
+                _registration_experiment,
+                run,
             )
-            if not experiment.data:
+            if not experiment:
                 raise ValueError("Experiment is not available")
-            columns = experiment.data["dataset_versions"]["dataset_columns"]
+            columns = experiment["dataset_versions"]["dataset_columns"]
             result["input_schema"] = {
                 "type": "object",
                 "properties": {
                     column["name"]: {"type": column["data_type"]}
                     for column in columns
-                    if column["name"] != experiment.data["target_column"]
+                    if column["name"] != experiment["target_column"]
                 },
             }
             result["output_schema"] = {
-                "task": experiment.data["task"],
+                "task": experiment["task"],
                 "prediction": "number"
-                if experiment.data["task"] == "regression"
+                if experiment["task"] == "regression"
                 else "string",
                 "probabilities": experiment.data["task"] != "regression",
             }
         result["provenance"] = _provenance(run, [])
         result["cost_usd"] = 0
         return result
-    function = modal.Function.from_name(
-        PRODUCT_APP_NAME,
-        function_name,
-        environment_name=MODAL_ENVIRONMENT,
-    )
-    result = await function.remote.aio(run)
-    result["provenance"] = _provenance(run, result.get("artifacts", []))
-    return result
+    raise ValueError("Remote compute must use dispatch_remote_product")
+
+
+def cancel_remote_execution(run: dict) -> None:
+    execution_id = run.get("external_execution_id")
+    if not execution_id:
+        return
+    if run.get("external_execution_kind") == "function_call":
+        modal.FunctionCall.from_id(execution_id).cancel(terminate_containers=True)
+    elif run.get("external_execution_kind") == "sandbox":
+        modal.Sandbox.from_id(execution_id).terminate()
+
+
+def cancel_modal_call(execution_id: str | None) -> None:
+    if execution_id:
+        modal.FunctionCall.from_id(execution_id).cancel(terminate_containers=True)
+
+
+def cancel_modal_execution(execution: dict) -> None:
+    child_id = execution.get("child_execution_id")
+    if child_id:
+        modal.Sandbox.from_id(child_id).terminate()
+    cancel_modal_call(execution.get("external_execution_id"))

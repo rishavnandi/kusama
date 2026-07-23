@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import asyncio
 import os
+from time import perf_counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import AsyncIterator
 from uuid import uuid4
 
-from pydantic_ai import Agent, ModelMessagesTypeAdapter, RunContext, UsageLimits
+from pydantic_ai import (
+    Agent,
+    ModelMessagesTypeAdapter,
+    RunContext,
+    RunUsage,
+    UsageLimits,
+)
 from pydantic_ai.messages import (
     PartDeltaEvent,
     TextPartDelta,
@@ -29,6 +36,8 @@ from kusama.store import (
     get_or_create_agent_thread,
     list_dataset_versions,
     release_agent_thread,
+    reserve_agent_usage,
+    settle_agent_usage,
     update_agent_history,
 )
 
@@ -86,12 +95,24 @@ dataset_agent = Agent(
 
 
 @with_transient_retries
-async def request_is_in_scope(prompt: str) -> bool:
-    result = await scope_agent.run(
-        f"Classify this user request:\n\n{prompt}",
-        usage_limits=UsageLimits(request_limit=2),
-    )
-    return result.output.in_scope
+async def request_is_in_scope(
+    prompt: str, token_budget: int, usage_totals: dict[str, int]
+) -> bool:
+    tracked_usage = RunUsage()
+    try:
+        result = await scope_agent.run(
+            f"Classify this user request:\n\n{prompt}",
+            usage_limits=UsageLimits(
+                request_limit=2,
+                total_tokens_limit=token_budget,
+            ),
+            usage=tracked_usage,
+            model_settings={"max_tokens": min(256, token_budget)},
+        )
+        return result.output.in_scope
+    finally:
+        usage_totals["input_tokens"] += int(tracked_usage.input_tokens or 0)
+        usage_totals["output_tokens"] += int(tracked_usage.output_tokens or 0)
 
 
 @dataset_agent.tool
@@ -158,32 +179,64 @@ def save_analysis_plan(
 async def stream_dataset_chat(
     version_id: str,
     user_id: str,
+    project_id: str,
     prompt: str,
 ) -> AsyncIterator[dict]:
-    thread = await asyncio.to_thread(
-        get_or_create_agent_thread,
-        version_id,
+    reservation = await asyncio.to_thread(
+        reserve_agent_usage,
         user_id,
+        project_id,
+        version_id,
     )
-    thread_id = thread["id"]
-    lock_token = str(uuid4())
-    history_data = await asyncio.to_thread(
-        claim_agent_thread,
-        thread_id,
-        lock_token,
-    )
+    started = perf_counter()
+    usage = {"input_tokens": 0, "output_tokens": 0}
+    settlement_status = "failed"
+    thread_id: str | None = None
+    lock_token: str | None = None
     try:
-        async for event in _stream_claimed_chat(
-            thread_id,
+        thread = await asyncio.to_thread(
+            get_or_create_agent_thread,
             version_id,
             user_id,
-            prompt,
-            history_data,
+        )
+        thread_id = thread["id"]
+        lock_token = str(uuid4())
+        history_data = await asyncio.to_thread(
+            claim_agent_thread,
+            thread_id,
             lock_token,
-        ):
-            yield event
+        )
+        try:
+            async with asyncio.timeout(int(reservation["max_seconds"])):
+                async for event in _stream_claimed_chat(
+                    thread_id,
+                    version_id,
+                    user_id,
+                    prompt,
+                    history_data,
+                    lock_token,
+                    usage,
+                    int(reservation["remaining_tokens"]),
+                ):
+                    yield event
+            settlement_status = "succeeded"
+        except TimeoutError:
+            settlement_status = "cancelled"
+            yield {
+                "type": "error",
+                "message": "The analysis reached your plan's time limit.",
+            }
     finally:
-        await asyncio.to_thread(release_agent_thread, thread_id, lock_token)
+        if thread_id and lock_token:
+            await asyncio.to_thread(release_agent_thread, thread_id, lock_token)
+        await asyncio.to_thread(
+            settle_agent_usage,
+            str(reservation["id"]),
+            settlement_status,
+            usage["input_tokens"],
+            usage["output_tokens"],
+            int((perf_counter() - started) * 1000),
+        )
 
 
 async def _stream_claimed_chat(
@@ -193,6 +246,8 @@ async def _stream_claimed_chat(
     prompt: str,
     history_data: list[dict],
     lock_token: str,
+    usage_totals: dict[str, int],
+    token_budget: int,
 ) -> AsyncIterator[dict]:
     await asyncio.to_thread(append_agent_message, thread_id, "user", prompt)
     history = ModelMessagesTypeAdapter.validate_python(history_data)
@@ -205,7 +260,8 @@ async def _stream_claimed_chat(
         "tool_call_id": scope_call_id,
         "tool": "check_dataset_scope",
     }
-    in_scope = await request_is_in_scope(prompt)
+    scope_budget = min(1_024, token_budget)
+    in_scope = await request_is_in_scope(prompt, scope_budget, usage_totals)
     yield {
         "type": "tool-end",
         "tool_call_id": scope_call_id,
@@ -224,37 +280,51 @@ async def _stream_claimed_chat(
         yield {"type": "done", "message": message}
         return
 
+    remaining_tokens = token_budget - sum(usage_totals.values())
+    if remaining_tokens <= 0:
+        raise RuntimeError("The analysis reached your plan's token limit")
     run_result = None
-    async with dataset_agent.run_stream_events(
-        prompt,
-        deps=deps,
-        message_history=history,
-        usage_limits=UsageLimits(request_limit=8, tool_calls_limit=8),
-    ) as events:
-        async for event in events:
-            if isinstance(event, ToolCallEvent):
-                yield {
-                    "type": "tool-start",
-                    "tool_call_id": event.tool_call_id,
-                    "tool": event.part.tool_name,
-                }
-            elif isinstance(event, ToolResultEvent):
-                yield {
-                    "type": "tool-end",
-                    "tool_call_id": event.tool_call_id,
-                    "tool": event.part.tool_name,
-                    "status": event.part.outcome,
-                }
-            elif isinstance(event, PartDeltaEvent) and isinstance(
-                event.delta, TextPartDelta
-            ):
-                if event.delta.content_delta:
+    tracked_usage = RunUsage()
+    try:
+        async with dataset_agent.run_stream_events(
+            prompt,
+            deps=deps,
+            message_history=history,
+            usage_limits=UsageLimits(
+                request_limit=8,
+                tool_calls_limit=8,
+                total_tokens_limit=remaining_tokens,
+            ),
+            usage=tracked_usage,
+            model_settings={"max_tokens": min(4_096, remaining_tokens)},
+        ) as events:
+            async for event in events:
+                if isinstance(event, ToolCallEvent):
                     yield {
-                        "type": "delta",
-                        "content": event.delta.content_delta,
+                        "type": "tool-start",
+                        "tool_call_id": event.tool_call_id,
+                        "tool": event.part.tool_name,
                     }
-            elif isinstance(event, AgentRunResultEvent):
-                run_result = event.result
+                elif isinstance(event, ToolResultEvent):
+                    yield {
+                        "type": "tool-end",
+                        "tool_call_id": event.tool_call_id,
+                        "tool": event.part.tool_name,
+                        "status": event.part.outcome,
+                    }
+                elif isinstance(event, PartDeltaEvent) and isinstance(
+                    event.delta, TextPartDelta
+                ):
+                    if event.delta.content_delta:
+                        yield {
+                            "type": "delta",
+                            "content": event.delta.content_delta,
+                        }
+                elif isinstance(event, AgentRunResultEvent):
+                    run_result = event.result
+    finally:
+        usage_totals["input_tokens"] += int(tracked_usage.input_tokens or 0)
+        usage_totals["output_tokens"] += int(tracked_usage.output_tokens or 0)
 
     if run_result is None:
         raise RuntimeError("Agent completed without a result")

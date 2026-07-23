@@ -57,12 +57,17 @@ Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
 `KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
 
-Production ingestion, isolated Python, training, connectors, and inference use
-deployed Modal applications. Create a Modal secret
+Production ingestion, isolated Python, training, Drive/Postgres imports, and
+inference use deployed Modal applications. Create a Modal secret
 named `kusama-supabase` containing the hosted `SUPABASE_URL` and
 `SUPABASE_SERVICE_ROLE_KEY`. For Postgres connectors, create
 `kusama-connectors` with `KUSAMA_CREDENTIAL_KEY`; create `kusama-redis` with the
-production `REDIS_URL` for live training logs. Then deploy from `apps/api`:
+production `REDIS_URL` for live training logs; and create `kusama-composio` with
+`COMPOSIO_API_KEY` for approved Drive imports. Create `kusama-inngest` with the
+production `INNGEST_EVENT_KEY` and `INNGEST_EVENT_API_BASE=https://inn.gs` so
+Modal can wake the durable completion function. Gmail actions execute directly
+in the durable Inngest worker using the API host's Composio key. Then deploy
+from `apps/api`:
 
 ```bash
 uv run modal deploy -m kusama.modal_ingestion
@@ -81,6 +86,14 @@ uv run --package kusama-api python -c 'from cryptography.fernet import Fernet; p
 
 Optional production integrations are configured with `RESEND_API_KEY`, Stripe
 keys, `SENTRY_DSN`, and `POSTHOG_API_KEY`; see `.env.example`.
+Set `KUSAMA_ADMIN_EMAILS` to a comma-separated owner allowlist for internal
+accounts that should bypass product quotas and customer billing.
+
+For local Stripe Checkout, create the sandbox catalog with
+`scripts/setup-stripe-sandbox.py`, run `stripe listen` against
+`/billing/webhooks/stripe`, and keep the local Inngest server running for
+meter-event delivery. The exact local and production billing procedure is in
+[docs/deployment.md](docs/deployment.md#9-plan-entitlements-and-stripe).
 
 ## MCP
 

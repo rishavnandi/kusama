@@ -1,22 +1,14 @@
 "use client"
 
-import { FormEvent, useEffect, useRef, useState } from "react"
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
-import {
-  RiArrowLeftLine,
-  RiArrowDownSLine,
-  RiArrowRightSLine,
-  RiAddLine,
-  RiLoader4Line,
-  RiSendPlane2Line,
-  RiSparkling2Line,
-} from "@remixicon/react"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { authenticatedFetch } from "@/lib/api-client"
 import { apiUrl, DatasetVersion } from "@/lib/datasets"
 
@@ -106,17 +98,12 @@ function AgentWorkSummary({ message }: { message: ChatMessage }) {
           aria-expanded={expanded}
         >
           <span>{label}</span>
-          {expanded ? (
-            <RiArrowDownSLine
-              className="size-3 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          ) : (
-            <RiArrowRightSLine
-              className="size-3 shrink-0 text-muted-foreground"
-              aria-hidden="true"
-            />
-          )}
+          <span
+            aria-hidden="true"
+            className={`text-[11px] text-current transition-transform ${expanded ? "rotate-90" : ""}`}
+          >
+            ›
+          </span>
         </button>
       ) : (
         <p className="font-mono text-[11px]">{label}</p>
@@ -149,7 +136,13 @@ function AgentWorkSummary({ message }: { message: ChatMessage }) {
   )
 }
 
-export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
+export function AgentChat({
+  dataset,
+  initialPrompt = "",
+}: {
+  dataset: DatasetVersion
+  initialPrompt?: string
+}) {
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState("")
   const [loading, setLoading] = useState(true)
@@ -157,6 +150,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
   const [error, setError] = useState("")
   const [deleting, setDeleting] = useState(false)
   const streamController = useRef<AbortController | null>(null)
+  const initialPromptSent = useRef(false)
 
   useEffect(
     () => () => {
@@ -227,7 +221,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     }
   }
 
-  function applyStreamEvent(event: StreamEvent, assistantId: string) {
+  const applyStreamEvent = useCallback((event: StreamEvent, assistantId: string) => {
     if (event.type === "delta") {
       setMessages((current) =>
         current.map((message) =>
@@ -284,11 +278,10 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
     } else if (event.type === "error") {
       throw new Error(event.message)
     }
-  }
+  }, [])
 
-  async function send(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const prompt = input.trim()
+  const sendPrompt = useCallback(async (promptValue: string) => {
+    const prompt = promptValue.trim()
     if (!prompt || running) return
 
     const stamp = Date.now()
@@ -354,7 +347,20 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
       }
       setRunning(false)
     }
+  }, [applyStreamEvent, dataset.id, running])
+
+  function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    void sendPrompt(input)
   }
+
+  useEffect(() => {
+    if (loading || running || !initialPrompt.trim() || initialPromptSent.current) {
+      return
+    }
+    initialPromptSent.current = true
+    void sendPrompt(initialPrompt)
+  }, [initialPrompt, loading, running, sendPrompt])
 
   return (
     <div className="mx-auto flex min-h-[calc(100svh-52px)] max-w-5xl flex-col p-3 sm:p-4">
@@ -381,12 +387,9 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
             disabled={running || loading || deleting}
           >
             {deleting ? (
-              <RiLoader4Line
-                className="animate-spin"
-                data-icon="inline-start"
-              />
+              <MatrixGlyph name="history" size={15} animated />
             ) : (
-              <RiAddLine data-icon="inline-start" />
+              <MatrixGlyph name="add" size={15} />
             )}
             New chat
           </Button>
@@ -394,7 +397,7 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
             href={`/datasets/${dataset.id}`}
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
-            <RiArrowLeftLine data-icon="inline-start" /> Dataset
+            <MatrixGlyph name="arrow" size={15} className="rotate-180" /> Dataset
           </Link>
         </div>
       </header>
@@ -406,12 +409,12 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4 sm:p-6">
           {loading ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
-              <RiLoader4Line className="animate-spin" /> Loading analysis…
+              <MatrixGlyph name="agent" size={16} animated /> Loading analysis…
             </p>
           ) : messages.length === 0 ? (
             <div className="max-w-xl border-l border-primary pl-4">
               <p className="flex items-center gap-2 text-sm font-medium">
-                <RiSparkling2Line className="text-primary" /> Ask about this
+                <MatrixGlyph name="sparkle" size={16} className="text-primary" /> Ask about this
                 dataset
               </p>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
@@ -538,9 +541,9 @@ export function AgentChat({ dataset }: { dataset: DatasetVersion }) {
             disabled={!input.trim() || running || loading}
           >
             {running ? (
-              <RiLoader4Line className="animate-spin" />
+              <MatrixGlyph name="agent" size={16} animated />
             ) : (
-              <RiSendPlane2Line />
+              <MatrixGlyph name="send" size={16} />
             )}
           </Button>
         </form>

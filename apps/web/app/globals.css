@@ -178,29 +178,13 @@
   }
 
   .matrix-glyph {
-    display: inline-grid;
+    display: inline-block;
     flex: none;
-    grid-template-columns: repeat(5, var(--matrix-glyph-dot));
-    grid-template-rows: repeat(5, var(--matrix-glyph-dot));
-    align-content: center;
-    justify-content: center;
-    gap: 2px;
+    shape-rendering: crispedges;
   }
 
-  .matrix-glyph-dot {
-    width: var(--matrix-glyph-dot);
-    height: var(--matrix-glyph-dot);
-    background: currentColor;
-    opacity: 0.08;
-  }
-
-  .matrix-glyph-dot-visible {
-    opacity: 0.92;
-  }
-
-  .matrix-glyph-active .matrix-glyph-dot-visible {
+  .matrix-glyph-active {
     animation: matrix-glyph-pulse 1.8s ease-in-out infinite;
-    animation-delay: calc(var(--matrix-glyph-order) * 32ms);
   }
 
   .lineage-figure {
@@ -337,7 +321,7 @@
   .workflow-track::after,
   .lineage-figure::after,
   .lineage-paths path,
-  .matrix-glyph-active .matrix-glyph-dot-visible,
+  .matrix-glyph-active,
   [style*="beui-text-shimmer"] {
     animation: none !important;
   }

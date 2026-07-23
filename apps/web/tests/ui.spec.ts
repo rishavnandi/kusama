@@ -31,9 +31,7 @@ test("signup form is available", async ({ page }) => {
   await expect(page.getByLabel("PASSWORD")).toBeVisible()
 })
 
-test("pricing plans are available before billing is enabled", async ({
-  page,
-}) => {
+test("pricing plans and billing terms are available", async ({ page }) => {
   await page.goto("/pricing")
   await expect(
     page.getByRole("heading", { name: "Plans that scale with the work." })
@@ -73,5 +71,7 @@ test("pricing plans are available before billing is enabled", async ({
   await expect(
     page.locator("p:visible, td:visible").filter({ hasText: /^\$0\.0020706$/ })
   ).toBeVisible()
-  await expect(page.getByText("BILLING IS NOT ENABLED YET")).toBeVisible()
+  await expect(
+    page.getByText("SECURE CHECKOUT · MANAGE OR CANCEL ANYTIME")
+  ).toBeVisible()
 })

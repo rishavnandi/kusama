@@ -16,6 +16,29 @@ def _uuid_string(value: str) -> str:
 UUIDString = Annotated[str, AfterValidator(_uuid_string)]
 
 
+class ExecutionComputeConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    cpu: float = Field(default=1, ge=0.25, le=16)
+    memory_mb: int = Field(default=2048, ge=512, le=65_536)
+    gpu: Literal[
+        "none",
+        "T4",
+        "L4",
+        "A10",
+        "L40S",
+        "A100-40GB",
+        "A100-80GB",
+        "H100",
+        "H200",
+        "B200",
+        "B300",
+        "RTX-PRO-6000",
+    ] = "none"
+    gpu_count: int = Field(default=1, ge=1, le=8)
+    timeout_seconds: int = Field(default=120, ge=30, le=3600)
+
+
 class AnalysisSqlCommand(BaseModel):
     kind: Literal["analysis.sql"] = "analysis.sql"
     dataset_version_id: UUIDString
@@ -31,6 +54,7 @@ class AnalysisPythonCommand(BaseModel):
     expected_outputs: list[Literal["markdown", "table", "plotly", "file"]] = Field(
         default_factory=lambda: ["markdown"], min_length=1, max_length=8
     )
+    compute: ExecutionComputeConfig = Field(default_factory=ExecutionComputeConfig)
     approved: bool = False
 
 
@@ -55,7 +79,7 @@ class TrainingSearchConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     max_trials: int = Field(default=20, ge=1, le=100)
-    timeout_seconds: int = Field(default=600, ge=30, le=3600)
+    timeout_seconds: int = Field(default=120, ge=30, le=3600)
 
 
 class TrainingSplitConfig(BaseModel):
@@ -73,12 +97,7 @@ class TrainingSplitConfig(BaseModel):
         return self
 
 
-class TrainingComputeConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    cpu: float = Field(default=2, ge=0.25, le=16)
-    memory_mb: int = Field(default=4096, ge=512, le=65_536)
-    gpu: Literal["none", "T4", "L4", "A10G"] = "none"
+TrainingComputeConfig = ExecutionComputeConfig
 
 
 class TrainingConfig(BaseModel):
@@ -111,6 +130,8 @@ class TrainingConfig(BaseModel):
             raise ValueError("Target cannot be a feature or excluded column")
         if set(self.feature_columns) & set(self.excluded_columns):
             raise ValueError("Feature and excluded columns cannot overlap")
+        if self.search.timeout_seconds > self.compute.timeout_seconds:
+            raise ValueError("Training search timeout cannot exceed run timeout")
         return self
 
 
@@ -155,6 +176,20 @@ class ConnectorImportCommand(BaseModel):
     approved: bool
 
 
+class ConnectorActionCommand(BaseModel):
+    kind: Literal["connector.action"] = "connector.action"
+    connection_id: UUIDString
+    action: Literal["email_analysis"]
+    recipient_email: str = Field(
+        min_length=3,
+        max_length=320,
+        pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
+    )
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=20_000)
+    approved: bool
+
+
 RunCommand = Annotated[
     AnalysisSqlCommand
     | AnalysisPythonCommand
@@ -163,7 +198,8 @@ RunCommand = Annotated[
     | ModelRegisterCommand
     | DeploymentPromoteCommand
     | BatchPredictionCommand
-    | ConnectorImportCommand,
+    | ConnectorImportCommand
+    | ConnectorActionCommand,
     Field(discriminator="kind"),
 ]
 

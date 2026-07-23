@@ -1,69 +1,88 @@
-import type { CSSProperties } from "react"
+import type { ComponentType, SVGProps } from "react"
+import { ArrowRight } from "pixelarticons/react/ArrowRight"
+import { Box } from "pixelarticons/react/Box"
+import { Chart } from "pixelarticons/react/Chart"
+import { Check } from "pixelarticons/react/Check"
+import { Clock } from "pixelarticons/react/Clock"
+import { Database } from "pixelarticons/react/Database"
+import { Folder } from "pixelarticons/react/Folder"
+import { GitBranch } from "pixelarticons/react/GitBranch"
+import { Home } from "pixelarticons/react/Home"
+import { Link } from "pixelarticons/react/Link"
+import { Logout } from "pixelarticons/react/Logout"
+import { Menu } from "pixelarticons/react/Menu"
+import { Play } from "pixelarticons/react/Play"
+import { Plus } from "pixelarticons/react/Plus"
+import { Robot } from "pixelarticons/react/Robot"
+import { Save } from "pixelarticons/react/Save"
+import { Search } from "pixelarticons/react/Search"
+import { Send } from "pixelarticons/react/Send"
+import { Server } from "pixelarticons/react/Server"
+import { Settings2 } from "pixelarticons/react/Settings2"
+import { Sparkle } from "pixelarticons/react/Sparkle"
+import { Terminal } from "pixelarticons/react/Terminal"
+import { TestTube } from "pixelarticons/react/TestTube"
+import { Upload } from "pixelarticons/react/Upload"
 
 import { cn } from "@/lib/utils"
 
 const glyphs = {
-  overview: ["10101", "01110", "11111", "01110", "10101"],
-  database: ["01110", "10001", "11111", "10001", "01110"],
-  inspect: ["01100", "10010", "10010", "01110", "00011"],
-  agent: ["01010", "11111", "10101", "11111", "01010"],
-  experiment: ["00100", "00100", "01110", "11011", "11111"],
-  model: ["01110", "11011", "10101", "11011", "01110"],
-  deploy: ["00100", "01110", "10101", "00100", "01110"],
-  branch: ["10010", "10010", "11110", "00100", "00100"],
-  settings: ["10101", "01110", "11011", "01110", "10101"],
-  history: ["01110", "10001", "10111", "10000", "01110"],
-  check: ["00001", "00010", "10100", "01000", "00000"],
-  trace: ["10001", "01010", "00100", "01010", "10001"],
-} as const
+  home: Home,
+  overview: Chart,
+  database: Database,
+  project: Folder,
+  inspect: Search,
+  agent: Robot,
+  experiment: TestTube,
+  model: Box,
+  deploy: Server,
+  branch: GitBranch,
+  settings: Settings2,
+  history: Clock,
+  check: Check,
+  trace: Terminal,
+  runs: Play,
+  connections: Link,
+  menu: Menu,
+  logout: Logout,
+  play: Play,
+  upload: Upload,
+  add: Plus,
+  save: Save,
+  send: Send,
+  arrow: ArrowRight,
+  sparkle: Sparkle,
+} satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>
 
 export type MatrixGlyphName = keyof typeof glyphs
 
 export function MatrixGlyph({
   name,
-  size = 20,
-  dotSize = 2,
+  size = 24,
   animated = false,
   label,
   className,
 }: {
   name: MatrixGlyphName
   size?: number
-  dotSize?: number
   animated?: boolean
   label?: string
   className?: string
 }) {
-  const cells = glyphs[name].join("")
+  const Icon = glyphs[name]
 
   return (
-    <span
+    <Icon
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
+      width={size}
+      height={size}
       className={cn(
         "matrix-glyph",
         animated && "matrix-glyph-active",
         className
       )}
-      style={
-        {
-          width: size,
-          height: size,
-          "--matrix-glyph-dot": `${dotSize}px`,
-        } as CSSProperties
-      }
-    >
-      {Array.from({ length: 25 }, (_, index) => (
-        <span
-          key={index}
-          className={cn(
-            "matrix-glyph-dot",
-            cells[index] === "1" && "matrix-glyph-dot-visible"
-          )}
-          style={{ "--matrix-glyph-order": index } as CSSProperties}
-        />
-      ))}
-    </span>
+    />
   )
 }

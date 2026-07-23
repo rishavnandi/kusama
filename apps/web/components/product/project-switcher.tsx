@@ -2,10 +2,10 @@
 
 import { FormEvent, useState } from "react"
 import { useRouter } from "next/navigation"
-import { RiAddLine, RiLoader4Line, RiSettings4Line } from "@remixicon/react"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import {
   Sheet,
   SheetContent,
@@ -53,8 +53,10 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
   )
   const projectLimitReached =
     selectedWorkspace?.role === "owner" &&
+    catalog.entitlement.project_limit !== null &&
     catalog.entitlement.projects_used >= catalog.entitlement.project_limit
   const workspaceLimitReached =
+    catalog.entitlement.workspace_limit !== null &&
     catalog.entitlement.workspaces_used >= catalog.entitlement.workspace_limit
 
   async function run(
@@ -146,7 +148,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
           className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
           aria-label="Manage projects"
         >
-          <RiSettings4Line />
+          <MatrixGlyph name="project" size={17} />
         </SheetTrigger>
         <SheetContent className="w-full overflow-y-auto bg-background sm:max-w-md">
           <SheetHeader>
@@ -172,9 +174,9 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                 <p className="mt-1 font-mono text-[9px] text-muted-foreground">
                   {catalog.entitlement.plan.toUpperCase()} · PROJECTS{" "}
                   {catalog.entitlement.projects_used}/
-                  {catalog.entitlement.project_limit} · WORKSPACES{" "}
+                  {catalog.entitlement.project_limit ?? "∞"} · WORKSPACES{" "}
                   {catalog.entitlement.workspaces_used}/
-                  {catalog.entitlement.workspace_limit}
+                  {catalog.entitlement.workspace_limit ?? "∞"}
                 </p>
               </div>
               {canEdit && (
@@ -254,7 +256,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                         pending || projectLimitReached || !projectName.trim()
                       }
                     >
-                      <RiAddLine data-icon="inline-start" /> Create
+                      <MatrixGlyph name="add" size={15} /> Create
                     </Button>
                   </div>
                 </form>
@@ -302,12 +304,9 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                   }
                 >
                   {pending ? (
-                    <RiLoader4Line
-                      className="animate-spin"
-                      data-icon="inline-start"
-                    />
+                    <MatrixGlyph name="settings" size={15} animated />
                   ) : (
-                    <RiAddLine data-icon="inline-start" />
+                    <MatrixGlyph name="add" size={15} />
                   )}
                   Create workspace
                 </Button>

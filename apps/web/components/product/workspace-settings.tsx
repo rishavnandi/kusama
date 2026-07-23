@@ -1,8 +1,9 @@
 "use client"
 
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 
 import { Button } from "@/components/ui/button"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { apiUrl } from "@/lib/datasets"
 import type { ProjectCatalog } from "@/lib/project-context"
 import { createClient } from "@/lib/supabase/client"
@@ -17,6 +18,22 @@ type Operations = {
     accepted_at: string | null
     expires_at: string
   }>
+  connections: Array<{
+    id: string
+    name: string
+    provider: "postgres" | "composio"
+    toolkit: string | null
+    status: "pending" | "active" | "failed" | "revoked"
+  }>
+}
+
+type BillingStatus = {
+  plan: "free" | "pro" | "admin"
+  subscription_status: string
+  current_period_end: string | null
+  cancel_at_period_end: boolean
+  checkout_configured: boolean
+  portal_available: boolean
 }
 
 export function WorkspaceSettings({
@@ -32,8 +49,12 @@ export function WorkspaceSettings({
     String(operations?.budget?.monthly_limit_usd ?? 25)
   )
   const [message, setMessage] = useState<string | null>(null)
+  const [connections, setConnections] = useState(
+    operations?.connections ?? []
+  )
+  const [billing, setBilling] = useState<BillingStatus | null>(null)
 
-  async function request(path: string, method: string, body?: unknown) {
+  const request = useCallback(async (path: string, method: string, body?: unknown) => {
     const { data } = await createClient().auth.getSession()
     const token = data.session?.access_token
     if (!token) throw new Error("Your session expired")
@@ -48,7 +69,75 @@ export function WorkspaceSettings({
     if (!response.ok)
       throw new Error((await response.json()).detail ?? "Request failed")
     return response.json()
-  }
+  }, [])
+
+  const refreshConnection = useCallback(
+    async (connectionId: string) => {
+      const result = (await request(
+        `/connections/${connectionId}/refresh`,
+        "POST"
+      )) as Operations["connections"][number]
+      setConnections((current) =>
+        current.map((connection) =>
+          connection.id === result.id ? { ...connection, ...result } : connection
+        )
+      )
+      return result
+    },
+    [request]
+  )
+
+  useEffect(() => {
+    void request("/billing/status", "GET")
+      .then((result: BillingStatus) => setBilling(result))
+      .catch((error: Error) => setMessage(error.message))
+  }, [request])
+
+  useEffect(() => {
+    const client = createClient()
+    let active = true
+    const channel = client.channel("account-billing")
+    void client.auth.getUser().then(({ data }) => {
+      if (!active || !data.user) return
+      channel
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "account_entitlements",
+            filter: `user_id=eq.${data.user.id}`,
+          },
+          () => {
+            void request("/billing/status", "GET")
+              .then((result: BillingStatus) => setBilling(result))
+              .catch((error: Error) => setMessage(error.message))
+          }
+        )
+        .subscribe()
+    })
+    return () => {
+      active = false
+      void client.removeChannel(channel)
+    }
+  }, [request])
+
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("connection") !== "complete")
+      return
+    const pending = connections.filter(
+      (connection) =>
+        connection.provider === "composio" && connection.status === "pending"
+    )
+    void Promise.all(pending.map((connection) => refreshConnection(connection.id)))
+      .then(() => setMessage("Connection status updated"))
+      .catch((error: Error) => setMessage(error.message))
+      .finally(() => {
+        const url = new URL(window.location.href)
+        url.searchParams.delete("connection")
+        window.history.replaceState(null, "", url)
+      })
+  }, [connections, refreshConnection])
 
   if (catalog.active.role !== "owner") {
     return (
@@ -124,7 +213,19 @@ export function WorkspaceSettings({
           </div>
         </section>
         <section className="border-b p-5 sm:p-8">
-          <h2 className="text-lg font-medium">Usage budget</h2>
+          <div className="flex items-center gap-3">
+            <MatrixGlyph name="runs" className="text-primary" />
+            <h2 className="text-lg font-medium">Usage and billing</h2>
+          </div>
+          <p className="mt-3 font-mono text-[10px] text-muted-foreground">
+            {billing ? `${billing.plan.toUpperCase()} · ${billing.subscription_status.toUpperCase()}` : "LOADING PLAN…"}
+          </p>
+          {billing?.current_period_end && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {billing.cancel_at_period_end ? "Access ends" : "Renews"}{" "}
+              {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(billing.current_period_end))}
+            </p>
+          )}
           <p className="mt-2 text-sm text-muted-foreground">
             ${used.toFixed(2)} used this month
           </p>
@@ -153,23 +254,83 @@ export function WorkspaceSettings({
           <Button
             variant="outline"
             className="mt-3"
+            disabled={
+              !billing ||
+              billing.plan === "admin" ||
+              (!billing.portal_available && !billing.checkout_configured)
+            }
             onClick={() =>
-              void request("/billing/checkout", "POST")
+              void request(
+                billing?.portal_available ? "/billing/portal" : "/billing/checkout",
+                "POST"
+              )
                 .then((result: { url: string }) => {
                   window.location.href = result.url
                 })
                 .catch((error: Error) => setMessage(error.message))
             }
           >
-            Manage subscription
+            {billing?.plan === "admin"
+              ? "Unlimited admin account"
+              : billing?.portal_available
+                ? "Manage subscription"
+                : "Upgrade to Pro · $20/month"}
           </Button>
         </section>
-        <section className="p-5 sm:p-8 lg:col-span-2">
-          <h2 className="text-lg font-medium">Postgres connector</h2>
+        <section id="connections" className="p-5 sm:p-8 lg:col-span-2">
+          <p className="font-mono text-[10px] text-primary">CONNECTIONS</p>
+          <h2 className="mt-2 text-lg font-medium">Bring data in. Send results out.</h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            Credentials are encrypted before storage and are never returned by
-            the API.
+            Connect Google Drive for dataset imports, Gmail for approved delivery,
+            or a Postgres source. OAuth credentials remain in Composio.
           </p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            {(["googledrive", "gmail"] as const).map((toolkit) => (
+              <Button
+                key={toolkit}
+                variant="outline"
+                onClick={() =>
+                  void request(
+                    `/projects/${catalog.active.project_id}/connections/composio`,
+                    "POST",
+                    { toolkit }
+                  )
+                    .then((result: { redirect_url: string }) => {
+                      window.location.href = result.redirect_url
+                    })
+                    .catch((error: Error) => setMessage(error.message))
+                }
+              >
+                Connect {toolkit === "gmail" ? "Gmail" : "Google Drive"}
+              </Button>
+            ))}
+          </div>
+          {!!connections.length && (
+            <div className="mt-4 divide-y border">
+              {connections.map((connection) => (
+                <div key={connection.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
+                  <span>{connection.name}</span>
+                  <div className="flex items-center gap-2 font-mono text-[9px] text-muted-foreground">
+                    <span>{connection.status.toUpperCase()}</span>
+                    {connection.provider === "composio" && (
+                      <button
+                        type="button"
+                        className="border px-2 py-1 hover:text-primary"
+                        onClick={() =>
+                          void refreshConnection(connection.id)
+                            .then((result: { status: string }) => setMessage(`${connection.name}: ${result.status}`))
+                            .catch((error: Error) => setMessage(error.message))
+                        }
+                      >
+                        Refresh
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+          <h3 className="mt-7 text-sm font-medium">Postgres source</h3>
           <div className="mt-4 flex gap-2">
             <input
               type="password"

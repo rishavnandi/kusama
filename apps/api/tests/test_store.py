@@ -7,6 +7,7 @@ import pytest
 from kusama import store
 from kusama.store import (
     DatasetNotFoundError,
+    ExecutionLimitError,
     PlanLimitError,
     ProjectContext,
     WorkspacePermissionError,
@@ -319,6 +320,61 @@ def test_project_mutations_call_scoped_database_functions(monkeypatch):
             {"p_user_id": "user-id", "p_project_id": "project-id"},
         ),
     ]
+
+
+def test_submit_run_maps_workspace_budget_limit(monkeypatch):
+    class Rpc:
+        def execute(self):
+            from postgrest.exceptions import APIError
+
+            raise APIError(
+                {
+                    "code": "P0001",
+                    "message": "Workspace usage budget exceeded",
+                    "hint": None,
+                    "details": None,
+                }
+            )
+
+    class Client:
+        def rpc(self, _name, _values):
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    with pytest.raises(ExecutionLimitError, match="budget exceeded"):
+        store.submit_run(
+            "user-id",
+            "project-id",
+            "training.start",
+            {"compute": {}},
+            "submission-id",
+        )
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        store.list_remote_completion_outbox,
+        store.list_expired_remote_executions,
+        store.list_pending_remote_cancellations,
+    ],
+)
+def test_remote_reconciliation_lists_reject_malformed_payloads(
+    monkeypatch, operation
+):
+    class Rpc:
+        def execute(self):
+            return SimpleNamespace(data=None)
+
+    class Client:
+        def rpc(self, _name, _values):
+            return Rpc()
+
+    monkeypatch.setattr(store, "get_client", Client)
+
+    with pytest.raises(RuntimeError, match="invalid response"):
+        operation()
 
 
 class FakeStorageBucket:

@@ -49,9 +49,9 @@ export type ProjectCatalog = {
   analyses: AnalysisResource[]
   activity: ActivityResource[]
   entitlement: {
-    plan: "free" | "pro"
-    workspace_limit: number
-    project_limit: number
+    plan: "free" | "pro" | "admin"
+    workspace_limit: number | null
+    project_limit: number | null
     workspaces_used: number
     projects_used: number
   }

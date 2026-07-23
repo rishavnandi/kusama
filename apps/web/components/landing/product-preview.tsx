@@ -34,7 +34,7 @@ export function ProductPreview() {
       <div className="grid min-h-[500px] lg:grid-cols-[190px_1fr_300px]">
         <aside className="hidden border-r p-3 lg:block">
           <div className="mb-5 flex items-center gap-2 font-mono text-[9px] tracking-[0.1em] text-muted-foreground">
-            <MatrixGlyph name="database" size={16} dotSize={1} /> WORKSPACE
+            <MatrixGlyph name="database" size={16} /> WORKSPACE
           </div>
           {[
             "datasets",
@@ -81,7 +81,7 @@ export function ProductPreview() {
               </p>
             </div>
             <div className="flex items-center gap-2 font-mono text-[9px] text-primary">
-              <MatrixGlyph name="agent" size={16} dotSize={1} animated />{" "}
+              <MatrixGlyph name="agent" size={16} animated />{" "}
               ANALYZE
             </div>
           </div>
@@ -135,7 +135,7 @@ export function ProductPreview() {
         <aside className="hidden border-l lg:grid lg:grid-rows-[1fr_auto]">
           <div className="p-4">
             <div className="flex items-center gap-2 font-mono text-[9px] tracking-[0.08em] text-muted-foreground">
-              <MatrixGlyph name="branch" size={16} dotSize={1} /> PROVENANCE
+            <MatrixGlyph name="branch" size={16} /> PROVENANCE
             </div>
             <div className="mt-5 border-l border-dashed pl-4 font-mono text-[8px] text-muted-foreground">
               {[
@@ -200,7 +200,6 @@ export function ProductPreview() {
               <MatrixGlyph
                 name="check"
                 size={12}
-                dotSize={1}
                 className="text-success"
               />{" "}
               {item}

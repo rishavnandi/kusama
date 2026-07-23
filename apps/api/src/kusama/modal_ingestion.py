@@ -4,6 +4,7 @@ import json
 from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 
 import modal
 
@@ -16,7 +17,13 @@ from kusama.datasets import (
     validate_dataset,
 )
 from kusama.resilience import retry_transient
-from kusama.store import BUCKET, download_storage_object, get_client
+from kusama.remote_execution import reports_remote_completion
+from kusama.store import (
+    BUCKET,
+    download_storage_object,
+    get_client,
+    record_dataset_ingestion_step,
+)
 
 APP_NAME = "kusama-ingestion"
 MAX_SOURCE_BYTES = 50 * 1024 * 1024
@@ -205,27 +212,62 @@ def execute_transform_run(
 
 @app.function(
     image=image,
-    secrets=[modal.Secret.from_name("kusama-supabase")],
+    secrets=[
+        modal.Secret.from_name("kusama-supabase"),
+        modal.Secret.from_name("kusama-inngest"),
+    ],
     cpu=2.0,
     memory=2048,
-    timeout=600,
+    timeout=1200,
     max_containers=4,
 )
-def run_ingestion_stage(stage: str, version_id: str) -> dict:
-    return execute_ingestion_stage(stage, version_id)
+@reports_remote_completion
+def run_dataset_ingestion(request: dict) -> dict:
+    started_at = perf_counter()
+    version_id = request["version_id"]
+    stages = (
+        ("validate", "validating", 10, 20),
+        ("normalize", "normalizing", 25, 45),
+        ("profile", "profiling", 50, 75),
+        ("sample", "sampling", 80, 90),
+    )
+    results: dict[str, dict] = {}
+    for stage, step, started, completed in stages:
+        record_dataset_ingestion_step(
+            version_id,
+            step,
+            started,
+            run_id=request.get("inngest_run_id") if stage == "validate" else None,
+        )
+        result = execute_ingestion_stage(stage, version_id)
+        details = (
+            {"source_checksum": result["source_checksum"]}
+            if stage == "validate"
+            else {}
+        )
+        record_dataset_ingestion_step(version_id, step, completed, **details)
+        results[stage] = result
+    record_dataset_ingestion_step(version_id, "finalizing", 95)
+    return {
+        "profile": results["profile"],
+        "preview": results["sample"]["preview"],
+        "runtime_ms": max(0, int((perf_counter() - started_at) * 1000)),
+    }
 
 
 @app.function(
     image=image,
-    secrets=[modal.Secret.from_name("kusama-supabase")],
+    secrets=[
+        modal.Secret.from_name("kusama-supabase"),
+        modal.Secret.from_name("kusama-inngest"),
+    ],
     cpu=2.0,
     memory=2048,
     timeout=600,
     max_containers=4,
 )
-def run_dataset_transform(
-    source_version_id: str,
-    output_version_id: str,
-    sql: str,
-) -> dict:
-    return execute_transform_run(source_version_id, output_version_id, sql)
+@reports_remote_completion
+def run_dataset_transform(request: dict) -> dict:
+    return execute_transform_run(
+        request["source_version_id"], request["output_version_id"], request["sql"]
+    )
