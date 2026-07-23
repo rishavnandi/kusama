@@ -382,6 +382,7 @@ def import_postgres_resource(run: dict) -> dict:
         .select("encrypted_credentials")
         .eq("id", payload["connection_id"])
         .eq("project_id", run["project_id"])
+        .eq("created_by", run["actor_id"])
         .single()
         .execute()
     )
@@ -421,28 +422,29 @@ def import_postgres_resource(run: dict) -> dict:
         }
 
 
-def _find_downloaded_path(value: object) -> Path | None:
+def _find_downloaded_path(value: object, directory: Path) -> Path | None:
     if isinstance(value, str):
         candidate = Path(value)
+        if not candidate.is_absolute():
+            candidate = directory / candidate
         try:
+            candidate = candidate.resolve(strict=True)
+            candidate.relative_to(directory.resolve())
             return candidate if candidate.is_file() else None
-        except OSError:
+        except (OSError, ValueError):
             return None
     if isinstance(value, dict):
         for key in ("file_path", "path", "local_path"):
             path = value.get(key)
             if isinstance(path, str):
-                try:
-                    if Path(path).is_file():
-                        return Path(path)
-                except OSError:
-                    pass
+                if found := _find_downloaded_path(path, directory):
+                    return found
         for nested in value.values():
-            if found := _find_downloaded_path(nested):
+            if found := _find_downloaded_path(nested, directory):
                 return found
     if isinstance(value, list):
         for nested in value:
-            if found := _find_downloaded_path(nested):
+            if found := _find_downloaded_path(nested, directory):
                 return found
     return None
 
@@ -469,7 +471,10 @@ def _validate_connector_source(source: Path) -> None:
 
         workbook = load_workbook(source, read_only=True, data_only=True)
         try:
-            if any(sheet.max_row > MAX_BATCH_ROWS + 1 for sheet in workbook.worksheets):
+            if any(
+                (sheet.max_row or 0) > MAX_BATCH_ROWS + 1
+                for sheet in workbook.worksheets
+            ):
                 raise ValueError("Connector import row limit exceeded")
         finally:
             workbook.close()
@@ -503,6 +508,7 @@ def run_composio_command(run: dict) -> dict:
         .eq("id", payload["connection_id"])
         .eq("project_id", run["project_id"])
         .eq("provider", "composio")
+        .eq("created_by", run["actor_id"])
         .single()
         .execute()
     )
@@ -553,7 +559,7 @@ def run_composio_command(run: dict) -> dict:
         )
         if not result.get("successful"):
             raise RuntimeError("Google Drive download failed")
-        source = _find_downloaded_path(result.get("data"))
+        source = _find_downloaded_path(result.get("data"), Path(directory))
         if source is None:
             raise RuntimeError("Google Drive did not return a downloaded file")
         _validate_connector_source(source)

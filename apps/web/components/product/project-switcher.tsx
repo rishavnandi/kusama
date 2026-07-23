@@ -148,7 +148,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
           className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
           aria-label="Manage projects"
         >
-          <MatrixGlyph name="project" size={17} dotSize={1.25} />
+          <MatrixGlyph name="project" size={17} />
         </SheetTrigger>
         <SheetContent className="w-full overflow-y-auto bg-background sm:max-w-md">
           <SheetHeader>
@@ -256,7 +256,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                         pending || projectLimitReached || !projectName.trim()
                       }
                     >
-                      <MatrixGlyph name="add" size={15} dotSize={1} /> Create
+                      <MatrixGlyph name="add" size={15} /> Create
                     </Button>
                   </div>
                 </form>
@@ -304,9 +304,9 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                   }
                 >
                   {pending ? (
-                    <MatrixGlyph name="settings" size={15} dotSize={1} animated />
+                    <MatrixGlyph name="settings" size={15} animated />
                   ) : (
-                    <MatrixGlyph name="add" size={15} dotSize={1} />
+                    <MatrixGlyph name="add" size={15} />
                   )}
                   Create workspace
                 </Button>

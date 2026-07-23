@@ -387,9 +387,9 @@ export function AgentChat({
             disabled={running || loading || deleting}
           >
             {deleting ? (
-              <MatrixGlyph name="history" size={15} dotSize={1} animated />
+              <MatrixGlyph name="history" size={15} animated />
             ) : (
-              <MatrixGlyph name="add" size={15} dotSize={1} />
+              <MatrixGlyph name="add" size={15} />
             )}
             New chat
           </Button>
@@ -397,7 +397,7 @@ export function AgentChat({
             href={`/datasets/${dataset.id}`}
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
-            <MatrixGlyph name="arrow" size={15} dotSize={1} className="rotate-180" /> Dataset
+            <MatrixGlyph name="arrow" size={15} className="rotate-180" /> Dataset
           </Link>
         </div>
       </header>
@@ -409,12 +409,12 @@ export function AgentChat({
         <div className="flex flex-1 flex-col gap-5 overflow-y-auto p-4 sm:p-6">
           {loading ? (
             <p className="flex items-center gap-2 text-sm text-muted-foreground">
-              <MatrixGlyph name="agent" size={16} dotSize={1.25} animated /> Loading analysis…
+              <MatrixGlyph name="agent" size={16} animated /> Loading analysis…
             </p>
           ) : messages.length === 0 ? (
             <div className="max-w-xl border-l border-primary pl-4">
               <p className="flex items-center gap-2 text-sm font-medium">
-                <MatrixGlyph name="sparkle" size={16} dotSize={1.25} className="text-primary" /> Ask about this
+                <MatrixGlyph name="sparkle" size={16} className="text-primary" /> Ask about this
                 dataset
               </p>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
@@ -541,9 +541,9 @@ export function AgentChat({
             disabled={!input.trim() || running || loading}
           >
             {running ? (
-              <MatrixGlyph name="agent" size={16} dotSize={1.25} animated />
+              <MatrixGlyph name="agent" size={16} animated />
             ) : (
-              <MatrixGlyph name="send" size={16} dotSize={1.25} />
+              <MatrixGlyph name="send" size={16} />
             )}
           </Button>
         </form>

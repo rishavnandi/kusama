@@ -65,7 +65,6 @@ export function MatrixGlyph({
 }: {
   name: MatrixGlyphName
   size?: number
-  dotSize?: number
   animated?: boolean
   label?: string
   className?: string

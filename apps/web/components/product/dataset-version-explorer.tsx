@@ -79,7 +79,7 @@ async function waitForRunLifecycle(
   await supabase.realtime.setAuth()
   const topic = `project:${projectId}:lifecycle`
 
-  return new Promise<RunLifecycle | null>((resolve) => {
+  return new Promise<RunLifecycle | null>((resolve, reject) => {
     let settled = false
     let checking = false
     const channel = supabase.channel(topic, { config: { private: true } })
@@ -91,6 +91,14 @@ async function waitForRunLifecycle(
       window.clearTimeout(timeout)
       void supabase.removeChannel(channel)
       resolve(run)
+    }
+
+    function fail(reason: unknown) {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timeout)
+      void supabase.removeChannel(channel)
+      reject(reason)
     }
 
     async function check() {
@@ -105,8 +113,14 @@ async function waitForRunLifecycle(
           return
         }
         finish(run)
-      } catch {
-        // Realtime will trigger another check on the next lifecycle event.
+      } catch (reason) {
+        if (
+          reason instanceof Error &&
+          reason.message === "Your session has expired. Sign in again."
+        ) {
+          fail(reason)
+        }
+        // Other transient failures can be retried by the next lifecycle event.
       } finally {
         checking = false
       }
@@ -147,6 +161,7 @@ export function DatasetVersionExplorer({
           const next = (await response.json()) as DatasetVersion
           next.dataset_columns.sort((a, b) => a.position - b.position)
           setCurrentDataset(next)
+          setRefreshError("")
         } else if (!response.ok && response.status < 500 && !cancelled) {
           let message = "Could not refresh this dataset."
           try {
@@ -455,14 +470,14 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
             href={`/analysis/${dataset.id}`}
             className={buttonVariants({ size: "sm" })}
           >
-            <MatrixGlyph name="agent" size={15} dotSize={1} animated /> Ask
+            <MatrixGlyph name="agent" size={15} animated /> Ask
             agent
           </Link>
           <Link
             href={`/datasets/new?datasetId=${dataset.dataset_id}&name=${encodeURIComponent(dataset.datasets.name)}`}
             className={buttonVariants({ size: "sm" })}
           >
-            <MatrixGlyph name="add" size={15} dotSize={1} /> Add version
+            <MatrixGlyph name="add" size={15} /> Add version
           </Link>
         </div>
       </div>
@@ -657,7 +672,6 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
                 <MatrixGlyph
                   name="branch"
                   size={16}
-                  dotSize={1}
                   className="text-primary"
                 />
                 <span>{edge.upstream_type}</span>
@@ -695,7 +709,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
               onClick={() => submitSqlRun("analysis.sql")}
               disabled={submitting || !sql.trim() || !runName.trim()}
             >
-              <MatrixGlyph name="save" size={15} dotSize={1} /> Save analysis
+              <MatrixGlyph name="save" size={15} /> Save analysis
             </Button>
             <Button
               size="xs"
@@ -703,7 +717,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
               onClick={() => submitSqlRun("dataset.transform")}
               disabled={submitting || !sql.trim() || !runName.trim()}
             >
-              <MatrixGlyph name="branch" size={15} dotSize={1} /> Create version
+              <MatrixGlyph name="branch" size={15} /> Create version
             </Button>
             <Button
               size="xs"
@@ -711,7 +725,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
               onClick={runQuery}
               disabled={querying || !sql.trim()}
             >
-              <MatrixGlyph name="play" size={15} dotSize={1} />{" "}
+              <MatrixGlyph name="play" size={15} />{" "}
               {querying ? "Running…" : "Run query"}
             </Button>
           </div>

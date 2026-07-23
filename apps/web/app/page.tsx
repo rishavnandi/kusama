@@ -128,7 +128,6 @@ export default function Page() {
                     <MatrixGlyph
                       name={icon}
                       size={22}
-                      dotSize={2}
                       animated
                       className="text-primary"
                     />
@@ -191,7 +190,6 @@ export default function Page() {
                       index === 0 ? "inspect" : index === 1 ? "agent" : "trace"
                     }
                     size={30}
-                    dotSize={3}
                     animated
                     label={`${principle.title} activity`}
                     className="text-primary"

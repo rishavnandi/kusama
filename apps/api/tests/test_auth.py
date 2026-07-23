@@ -44,7 +44,7 @@ def test_auth_service_failure_is_not_unauthorized(monkeypatch):
 
 
 def test_admin_allowlist_provisions_unlimited_entitlement(monkeypatch):
-    provisioned = []
+    reconciled = []
     monkeypatch.setenv("KUSAMA_ADMIN_EMAILS", "owner@example.com")
     monkeypatch.setattr(
         auth,
@@ -58,8 +58,34 @@ def test_admin_allowlist_provisions_unlimited_entitlement(monkeypatch):
         ),
     )
     monkeypatch.setattr(
-        store, "ensure_admin_entitlement", lambda user_id: provisioned.append(user_id)
+        store,
+        "reconcile_admin_entitlement",
+        lambda user_id, enabled: reconciled.append((user_id, enabled)),
     )
 
     assert auth.authenticated_user_id("Bearer token") == "user-1"
-    assert provisioned == ["user-1"]
+    assert reconciled == [("user-1", True)]
+
+
+def test_admin_allowlist_removal_revokes_override(monkeypatch):
+    reconciled = []
+    monkeypatch.setenv("KUSAMA_ADMIN_EMAILS", "another@example.com")
+    monkeypatch.setattr(
+        auth,
+        "_get_user",
+        lambda _token: SimpleNamespace(
+            user=SimpleNamespace(
+                id="user-1",
+                email="owner@example.com",
+                email_confirmed_at="2026-07-23T00:00:00Z",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        store,
+        "reconcile_admin_entitlement",
+        lambda user_id, enabled: reconciled.append((user_id, enabled)),
+    )
+
+    assert auth.authenticated_user_id("Bearer token") == "user-1"
+    assert reconciled == [("user-1", False)]

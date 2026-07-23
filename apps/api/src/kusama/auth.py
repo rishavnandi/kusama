@@ -62,13 +62,13 @@ def authenticated_user_id(
         for value in os.environ.get("KUSAMA_ADMIN_EMAILS", "").split(",")
         if value.strip()
     }
-    if (
+    admin_enabled = bool(
         user.email
         and user.email_confirmed_at
         and user.email.lower() in admin_emails
-    ):
-        # Import lazily to keep the auth client independent from the service client.
-        from kusama.store import ensure_admin_entitlement
+    )
+    # Import lazily to keep the auth client independent from the service client.
+    from kusama.store import reconcile_admin_entitlement
 
-        ensure_admin_entitlement(str(user.id))
+    reconcile_admin_entitlement(str(user.id), admin_enabled)
     return str(user.id)

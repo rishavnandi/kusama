@@ -143,7 +143,6 @@ export default function PricingPage() {
                           : "deploy"
                     }
                     size={26}
-                    dotSize={2}
                     animated
                     className="mt-0.5 text-primary"
                   />
@@ -186,7 +185,6 @@ export default function PricingPage() {
                       <MatrixGlyph
                         name="check"
                         size={13}
-                        dotSize={1}
                         className="text-primary"
                       />
                       {feature}
@@ -275,7 +273,6 @@ export default function PricingPage() {
                     <MatrixGlyph
                       name="trace"
                       size={18}
-                      dotSize={2}
                       animated
                       className="text-primary"
                     />

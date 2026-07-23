@@ -22,7 +22,7 @@ it; run only Caddy and the API. Modal handles ingestion, isolated Python,
 training, Drive/Postgres imports, and prediction compute. Bounded Gmail actions
 run in the durable Inngest worker.
 
-### Why the FastAPI project is now serverless-safe
+## Why the FastAPI project is now serverless-safe
 
 Kusama implements an event-triggered detached protocol instead of holding a
 FastAPI or Inngest request open for Modal:
@@ -696,11 +696,12 @@ actor-scoped limits atomically; Modal enforces the selected hard runtime and
 the API records external execution IDs so cancellation terminates containers.
 Redis is used for live logs, not as the durable quota authority.
 
-Set `KUSAMA_ADMIN_EMAILS=rishavnandi2@gmail.com` on the API host for the
+Set `KUSAMA_ADMIN_EMAILS=owner@your-domain.example` on the API host for the
 internal owner account. Authentication idempotently provisions that account as
 `admin`; admin accounts bypass workspace, project, run, chat, and budget quotas,
 but still retain technical per-run safety ceilings. Keep this allowlist limited
-to addresses you control.
+to addresses you control. Removing an address revokes its admin override on the
+next authenticated request and restores its underlying paid or Free entitlement.
 
 To enable upgrades, create a Stripe product named `Kusama Pro` with one
 recurring USD price of `$20 / month`. Then create a Billing Meter with event

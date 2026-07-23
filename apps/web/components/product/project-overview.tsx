@@ -106,7 +106,7 @@ export function ProjectOverview() {
             {catalog.active.workspace_name.toUpperCase()} · {catalog.active.project_name.toUpperCase()}
           </p>
           <div className="mt-4 flex items-center gap-3">
-            <MatrixGlyph name="agent" size={32} dotSize={2.4} animated className="text-primary" />
+            <MatrixGlyph name="agent" size={32} animated className="text-primary" />
             <h1 className="text-3xl font-medium tracking-tight sm:text-4xl">
               What should Kusama investigate?
             </h1>
@@ -143,7 +143,7 @@ export function ProjectOverview() {
                 disabled={!effectiveVersionId || !prompt.trim()}
                 className={buttonVariants({ size: "sm" })}
               >
-                Ask Kusama <MatrixGlyph name="arrow" size={15} dotSize={1} />
+                Ask Kusama <MatrixGlyph name="arrow" size={15} />
               </button>
             </div>
           </form>
@@ -172,7 +172,6 @@ export function ProjectOverview() {
               <MatrixGlyph
                 name="database"
                 size={22}
-                dotSize={2}
                 className="text-primary"
               />
               <div>
@@ -241,7 +240,6 @@ export function ProjectOverview() {
               <MatrixGlyph
                 name="agent"
                 size={22}
-                dotSize={2}
                 animated
                 className="text-primary"
               />
@@ -273,7 +271,7 @@ export function ProjectOverview() {
                         {formatTimestamp(analysis.updated_at)}
                       </p>
                     </div>
-                    <MatrixGlyph name="arrow" size={15} dotSize={1} className="shrink-0 text-muted-foreground" />
+                    <MatrixGlyph name="arrow" size={15} className="shrink-0 text-muted-foreground" />
                   </Link>
                 ))}
               </div>
@@ -286,7 +284,6 @@ export function ProjectOverview() {
             <MatrixGlyph
               name="history"
               size={22}
-              dotSize={2}
               className="text-primary"
             />
             <div>

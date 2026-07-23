@@ -86,7 +86,6 @@ function Navigation({ compact = false }: { compact?: boolean }) {
             <MatrixGlyph
               name={item.icon}
               size={18}
-              dotSize={1.5}
             />
             {!compact && <span>{item.label}</span>}
           </>
@@ -167,18 +166,29 @@ function ResourceGroup({
 function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
   const [studio, setStudio] = useState<ProductStudio | null>(null)
   const [loadingStudio, setLoadingStudio] = useState(false)
+  const [studioError, setStudioError] = useState(false)
   const loadStudio = useCallback(async () => {
     if (!catalog || studio || loadingStudio) return
     setLoadingStudio(true)
+    setStudioError(false)
     try {
       const { data } = await createClient().auth.getSession()
       const token = data.session?.access_token
-      if (!token) return
+      if (!token) {
+        setStudioError(true)
+        return
+      }
       const response = await fetch(
         `${apiUrl}/projects/${catalog.active.project_id}/studio`,
         { headers: { authorization: `Bearer ${token}` } }
       )
-      if (response.ok) setStudio((await response.json()) as ProductStudio)
+      if (response.ok) {
+        setStudio((await response.json()) as ProductStudio)
+      } else {
+        setStudioError(true)
+      }
+    } catch {
+      setStudioError(true)
     } finally {
       setLoadingStudio(false)
     }
@@ -259,7 +269,11 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
               onOpen={() => void loadStudio()}
               defaultOpen={false}
             >
-              {loadingStudio && !studio ? (
+              {studioError && !studio ? (
+                <p className={cn(resourceItem, "text-destructive")}>
+                  Unavailable
+                </p>
+              ) : loadingStudio && !studio ? (
                 <p className={cn(resourceItem, "text-muted-foreground/70")}>
                   Loading…
                 </p>
@@ -335,7 +349,7 @@ export function AppShell({
                   aria-label="Sign out"
                   className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
                 >
-                  <MatrixGlyph name="logout" size={18} dotSize={1.5} />
+                  <MatrixGlyph name="logout" size={18} />
                 </button>
               </form>
               <Sheet>
@@ -346,7 +360,7 @@ export function AppShell({
                     className: "lg:hidden",
                   })}
                 >
-                  <MatrixGlyph name="menu" size={18} dotSize={1.5} />
+                  <MatrixGlyph name="menu" size={18} />
                   <span className="sr-only">Open navigation</span>
                 </SheetTrigger>
                 <SheetContent side="left" className="w-[280px] bg-background">
@@ -370,7 +384,7 @@ export function AppShell({
                           aria-label="Sign out"
                           className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
                         >
-                          <MatrixGlyph name="logout" size={18} dotSize={1.5} />
+                          <MatrixGlyph name="logout" size={18} />
                         </button>
                       </form>
                     </div>

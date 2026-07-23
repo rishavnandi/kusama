@@ -83,6 +83,13 @@ export function StudioDashboard({
           setTimeoutSeconds((current) =>
             Math.min(current, next.max_runtime_seconds)
           )
+          setCpu((current) => Math.min(current, next.max_cpu))
+          setMemoryMb((current) => Math.min(current, next.max_memory_mb))
+          setGpu((current) =>
+            next.allowed_gpus.includes(current)
+              ? current
+              : (next.allowed_gpus[0] ?? "none")
+          )
         }
       } catch {
         // Server-provided defaults remain usable during transient API outages.
@@ -343,7 +350,7 @@ export function StudioDashboard({
               onClick={startTraining}
               disabled={submitting || !target.trim()}
             >
-              <MatrixGlyph name="play" size={16} dotSize={1.25} />
+              <MatrixGlyph name="play" size={16} />
               {submitting ? "Submitting…" : "Approve and train"}
             </Button>
           </div>

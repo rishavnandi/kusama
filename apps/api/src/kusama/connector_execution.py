@@ -12,10 +12,11 @@ def execute_connector_action(run: dict) -> dict:
     response = (
         get_client()
         .table("connections")
-        .select("external_account_id,status")
+        .select("external_account_id,status,created_by")
         .eq("id", payload["connection_id"])
         .eq("project_id", run["project_id"])
         .eq("provider", "composio")
+        .eq("created_by", run["actor_id"])
         .single()
         .execute()
     )

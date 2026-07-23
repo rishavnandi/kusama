@@ -85,14 +85,17 @@ def get_client() -> Client:
 
 
 @with_transient_retries
-def ensure_admin_entitlement(user_id: str) -> None:
-    get_client().table("account_entitlements").upsert(
-        {
-            "user_id": user_id,
-            "plan": "admin",
-            "subscription_status": "active",
-        }
-    ).execute()
+def reconcile_admin_entitlement(user_id: str, enabled: bool) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "reconcile_admin_entitlement",
+            {"p_user_id": user_id, "p_enabled": enabled},
+        )
+        .execute()
+    )
+    if response is None or response.data is not True:
+        raise RuntimeError("Admin entitlement could not be reconciled")
 
 
 @with_transient_retries
@@ -741,6 +744,7 @@ def submit_run(
             "Compute selection exceeds the account plan",
             "Daily compute run limit reached",
             "Concurrent compute run limit reached",
+            "Workspace usage budget exceeded",
         }:
             raise ExecutionLimitError(error.message) from error
         if error.code in {"22023", "23503", "23514"}:
@@ -988,6 +992,13 @@ def expire_remote_execution(completion_token: str) -> dict | None:
     return response.data if response and isinstance(response.data, dict) else None
 
 
+def _require_remote_execution_list(response: object, operation: str) -> list[dict]:
+    data = getattr(response, "data", None)
+    if not isinstance(data, list):
+        raise RuntimeError(f"{operation} returned an invalid response")
+    return data
+
+
 @with_transient_retries
 def list_remote_completion_outbox(limit: int = 100) -> list[dict]:
     response = (
@@ -995,7 +1006,7 @@ def list_remote_completion_outbox(limit: int = 100) -> list[dict]:
         .rpc("list_remote_completion_outbox", {"p_limit": limit})
         .execute()
     )
-    return response.data if response and isinstance(response.data, list) else []
+    return _require_remote_execution_list(response, "list_remote_completion_outbox")
 
 
 @with_transient_retries
@@ -1005,7 +1016,7 @@ def list_expired_remote_executions(limit: int = 100) -> list[dict]:
         .rpc("list_expired_remote_executions", {"p_limit": limit})
         .execute()
     )
-    return response.data if response and isinstance(response.data, list) else []
+    return _require_remote_execution_list(response, "list_expired_remote_executions")
 
 
 @with_transient_retries
@@ -1015,7 +1026,9 @@ def list_pending_remote_cancellations(limit: int = 100) -> list[dict]:
         .rpc("list_pending_remote_cancellations", {"p_limit": limit})
         .execute()
     )
-    return response.data if response and isinstance(response.data, list) else []
+    return _require_remote_execution_list(
+        response, "list_pending_remote_cancellations"
+    )
 
 
 @with_transient_retries

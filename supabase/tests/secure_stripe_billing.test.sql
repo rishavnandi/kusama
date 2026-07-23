@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(11);
+select plan(16);
 
 insert into auth.users (id, email) values
   ('1b000000-0000-0000-0000-000000000001', 'billing@kusama.test');
@@ -40,6 +40,14 @@ select ok(
   ),
   'authenticated users cannot claim metered billing events'
 );
+select ok(
+  not has_function_privilege(
+    'authenticated',
+    'public.reconcile_admin_entitlement(uuid,boolean)',
+    'EXECUTE'
+  ),
+  'authenticated users cannot grant themselves an admin override'
+);
 
 set local role service_role;
 
@@ -48,6 +56,30 @@ select ok(public.apply_billing_event(
   '1b000000-0000-0000-0000-000000000001', null, 'pro', 'active',
   'cus_secure', 'sub_secure', 'price_pro', null, false
 ), 'a valid active subscription grants Pro');
+
+select ok(public.reconcile_admin_entitlement(
+  '1b000000-0000-0000-0000-000000000001', true
+), 'the service role can grant an allowlist admin override');
+
+select results_eq(
+  $$select plan, admin_override, admin_previous_plan
+    from public.account_entitlements
+    where user_id = '1b000000-0000-0000-0000-000000000001'$$,
+  $$values ('admin'::text, true, 'pro'::text)$$,
+  'the override preserves the paid plan provenance'
+);
+
+select ok(public.reconcile_admin_entitlement(
+  '1b000000-0000-0000-0000-000000000001', false
+), 'removing the address from the allowlist revokes its override');
+
+select results_eq(
+  $$select plan, subscription_status, admin_override
+    from public.account_entitlements
+    where user_id = '1b000000-0000-0000-0000-000000000001'$$,
+  $$values ('pro'::text, 'active'::text, false)$$,
+  'revocation restores the legitimate paid entitlement'
+);
 
 select is(public.apply_billing_event(
   'evt_stale', 'customer.subscription.deleted', 100, false,

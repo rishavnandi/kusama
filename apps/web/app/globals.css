@@ -180,7 +180,7 @@
   .matrix-glyph {
     display: inline-block;
     flex: none;
-    shape-rendering: crispEdges;
+    shape-rendering: crispedges;
   }
 
   .matrix-glyph-active {

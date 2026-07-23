@@ -38,6 +38,7 @@ def _remote_function_name(run: dict) -> str | None:
             .select("provider")
             .eq("id", run["command_payload"]["connection_id"])
             .eq("project_id", run["project_id"])
+            .eq("created_by", run["actor_id"])
             .single()
             .execute()
         )
@@ -52,7 +53,7 @@ def _remote_function_name(run: dict) -> str | None:
 
 
 async def dispatch_remote_product(run: dict) -> str:
-    function_name = _remote_function_name(run)
+    function_name = await asyncio.to_thread(_remote_function_name, run)
     if not function_name:
         raise ValueError("Command does not require remote compute")
     compute = run.get("compute_profile") or {}
@@ -122,6 +123,19 @@ def _provenance(run: dict, outputs: list[dict]) -> dict:
     }
 
 
+def _registration_experiment(run: dict) -> dict | None:
+    response = (
+        get_client()
+        .table("experiments")
+        .select("task,target_column,dataset_versions(dataset_columns(name,data_type))")
+        .eq("id", run["command_payload"]["experiment_id"])
+        .eq("project_id", run["project_id"])
+        .single()
+        .execute()
+    )
+    return response.data
+
+
 async def execute_remote_product(run: dict) -> dict:
     command_type = run["command_type"]
     if command_type == "connector.action":
@@ -132,36 +146,29 @@ async def execute_remote_product(run: dict) -> dict:
         result["provenance"] = _provenance(run, result.get("artifacts", []))
         result["provenance"]["environment"]["executor"] = "inngest"
         return result
-    function_name = _remote_function_name(run)
+    function_name = await asyncio.to_thread(_remote_function_name, run)
     if not function_name:
         result: dict = {"artifacts": [], "outputs": []}
         if command_type == "model.register":
-            experiment = (
-                get_client()
-                .table("experiments")
-                .select(
-                    "task,target_column,dataset_versions(dataset_columns(name,data_type))"
-                )
-                .eq("id", run["command_payload"]["experiment_id"])
-                .eq("project_id", run["project_id"])
-                .single()
-                .execute()
+            experiment = await asyncio.to_thread(
+                _registration_experiment,
+                run,
             )
-            if not experiment.data:
+            if not experiment:
                 raise ValueError("Experiment is not available")
-            columns = experiment.data["dataset_versions"]["dataset_columns"]
+            columns = experiment["dataset_versions"]["dataset_columns"]
             result["input_schema"] = {
                 "type": "object",
                 "properties": {
                     column["name"]: {"type": column["data_type"]}
                     for column in columns
-                    if column["name"] != experiment.data["target_column"]
+                    if column["name"] != experiment["target_column"]
                 },
             }
             result["output_schema"] = {
-                "task": experiment.data["task"],
+                "task": experiment["task"],
                 "prediction": "number"
-                if experiment.data["task"] == "regression"
+                if experiment["task"] == "regression"
                 else "string",
                 "probabilities": experiment.data["task"] != "regression",
             }
