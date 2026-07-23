@@ -89,6 +89,12 @@ keys, `SENTRY_DSN`, and `POSTHOG_API_KEY`; see `.env.example`.
 Set `KUSAMA_ADMIN_EMAILS` to a comma-separated owner allowlist for internal
 accounts that should bypass product quotas and customer billing.
 
+For local Stripe Checkout, create the sandbox catalog with
+`scripts/setup-stripe-sandbox.py`, run `stripe listen` against
+`/billing/webhooks/stripe`, and keep the local Inngest server running for
+meter-event delivery. The exact local and production billing procedure is in
+[docs/deployment.md](docs/deployment.md#9-plan-entitlements-and-stripe).
+
 ## MCP
 
 Kusama ships a deliberately narrow MCP server: dataset inspection, durable SQL,

@@ -112,7 +112,7 @@ export default function PricingPage() {
                 projects.
               </p>
               <p className="mt-4 font-mono text-[9px] tracking-[0.1em] text-primary">
-                PRICING PREVIEW · BILLING IS NOT ENABLED YET
+                SECURE CHECKOUT · MANAGE OR CANCEL ANYTIME
               </p>
             </div>
           </Reveal>
@@ -197,17 +197,8 @@ export default function PricingPage() {
             ))}
           </div>
           <p className="relative z-10 mt-4 max-w-3xl font-mono text-[9px] leading-5 text-muted-foreground">
-            COMPUTE USAGE ON EVERY PLAN IS BILLED AT MODAL&apos;S CURRENT
-            PUBLISHED RESOURCE COST + 5% SERVICE BUFFER. VIEW{" "}
-            <a
-              href="https://modal.com/pricing"
-              target="_blank"
-              rel="noreferrer"
-              className="text-primary underline underline-offset-4"
-            >
-              MODAL RESOURCE PRICING
-            </a>
-            .
+            PRO COMPUTE IS METERED AT THE PUBLISHED KUSAMA RESOURCE RATE. FREE
+            RUNS STAY WITHIN THE INCLUDED SHORT-RUN LIMITS.
           </p>
         </section>
 

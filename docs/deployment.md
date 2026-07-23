@@ -75,6 +75,7 @@ for previews rather than pointing arbitrary preview deployments at production.
 - Git and a browser.
 - PostgreSQL client tools (`psql`) for direct local entitlement inspection.
 - An OpenAI API key for dataset chat.
+- Stripe CLI only when testing Checkout and signed webhooks locally.
 
 Install dependencies from the repository root:
 
@@ -168,6 +169,49 @@ a project releases one project slot. Shared workspaces remain governed by their
 billing owner, so adding another owner or editor does not bypass resource
 limits.
 
+### Test Stripe billing locally
+
+Use a Stripe sandbox secret; never use a live key against local Supabase. Create
+or reuse the exact two-price catalog:
+
+```bash
+export STRIPE_SECRET_KEY=sk_test_...
+uv run --package kusama-api python scripts/setup-stripe-sandbox.py
+```
+
+Copy the printed `base_price_id` and `compute_price_id` into an untracked
+`.env.local`, together with the sandbox key:
+
+```dotenv
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PRICE_ID=price_...
+STRIPE_COMPUTE_PRICE_ID=price_...
+STRIPE_COMPUTE_METER_EVENT_NAME=kusama_compute_microusd
+STRIPE_LIVEMODE=false
+```
+
+In a fourth terminal, authenticate the Stripe CLI and forward signed events:
+
+```bash
+stripe login
+stripe listen \
+  --events customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,customer.subscription.paused,customer.subscription.resumed \
+  --forward-to http://127.0.0.1:8000/billing/webhooks/stripe
+```
+
+Copy the listener's `whsec_...` value into `STRIPE_WEBHOOK_SECRET`, then source
+`.env.local` before starting the API. The listener secret is local and changes
+when a new listener is created. Keep the local Inngest Dev Server running: its
+`report-compute-usage` function drains billable usage every two minutes.
+
+Sign up with a disposable local account, open `/pricing`, complete Checkout
+with Stripe's `4242 4242 4242 4242` test card and any future expiry/CVC, then
+confirm Settings changes to `PRO · ACTIVE` without a refresh. Run a short
+successful compute job and verify the Stripe test customer receives a meter
+event. Cancel in the billing portal and confirm the account returns to Free.
+Failed/cancelled runs, Free accounts, and admin accounts record provider cost
+but do not emit customer meter events.
+
 ### Local checks
 
 ```bash
@@ -221,7 +265,10 @@ apps/web/node_modules/.bin/supabase db push --linked
 ```
 
 Do not add `--include-seed` in production. Migrations create the private
-`datasets` and `artifacts` buckets, RLS policies, RPCs, and Realtime policies.
+`datasets` and `artifacts` buckets, RLS policies, service-role-only billing
+RPCs, and Realtime publication entries. Confirm `account_entitlements` is in
+the `supabase_realtime` publication; the Settings page uses it to reflect
+subscription changes without polling or a page refresh.
 
 In Authentication -> URL Configuration:
 
@@ -662,9 +709,15 @@ name `kusama_compute_microusd`, Sum aggregation, customer payload key
 metered price whose unit amount is `$0.000001`; each unit is one micro-dollar of
 Kusama compute. Put the base Price ID in `STRIPE_PRICE_ID`, the metered Price ID
 in `STRIPE_COMPUTE_PRICE_ID`, and the event name in
-`STRIPE_COMPUTE_METER_EVENT_NAME`. Put the restricted production secret key in
-`STRIPE_SECRET_KEY` and webhook signing secret in `STRIPE_WEBHOOK_SECRET` on the
-VPS. Checkout adds both prices to one subscription.
+`STRIPE_COMPUTE_METER_EVENT_NAME`. The repository's
+`scripts/setup-stripe-sandbox.py` creates this catalog idempotently in test
+mode; create the live catalog separately and never reuse test Price IDs.
+
+Put the restricted live secret key in `STRIPE_SECRET_KEY` and the endpoint's
+signing secret in `STRIPE_WEBHOOK_SECRET` on the API host. Set
+`STRIPE_LIVEMODE=false` in local/test environments and `true` in production.
+Checkout adds both prices to one subscription; the webhook grants Pro only
+when the subscription contains exactly those configured live Price IDs.
 
 Create a Stripe webhook destination at:
 
@@ -687,6 +740,19 @@ subscription identifiers, and treats only `active` or `trialing` subscriptions
 as Pro. Cancellation, delinquency, incomplete checkout, and paused billing
 fall back to Free limits. Checkout copies the user/workspace identifiers to
 Subscription metadata so later subscription events update the same account.
+Webhook updates are idempotent, reject the wrong Stripe mode, ignore stale
+events, and cannot downgrade a replacement subscription when an older
+subscription is later cancelled. The entitlement and billing RPCs are
+service-role only; never expose `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, or
+the Supabase service-role key to the web app.
+
+For production, use a restricted Stripe key that can read/write Customers,
+Checkout Sessions, Billing Portal Sessions, Subscriptions, and Meter Events,
+and read Products/Prices. Configure the Customer Portal to allow subscription
+cancellation but not arbitrary product switching: Kusama accepts Pro only for
+the exact configured price pair. Keep the webhook destination public even when
+the rest of the API uses deployment protection, and use the signing secret from
+that exact live endpoint—not the Stripe CLI listener secret.
 
 After configuration, use Stripe test mode first: complete Checkout, confirm
 `public.account_entitlements` changes to `pro`/`active`, create up to five
@@ -697,11 +763,20 @@ meter reporter runs. The customer charge is selected CPU cores, selected memory
 GiB, and selected GPU rate multiplied by GPU count and worker-reported
 execution seconds, then a 5% service margin. Values are sent as whole
 micro-dollars with the run ID as both the durable outbox key and Stripe
-meter-event identifier. Free and admin
-runs retain provider-cost records but do not create Stripe events; unsuccessful
-runs are not customer billed. Cancel the subscription and confirm the next
-webhook restores Free limits. Existing resources are not deleted on downgrade;
-creation is blocked until usage is back within the active plan limit.
+meter-event identifier. A database claim lease prevents concurrent reporters
+from sending the same event, and failed deliveries stop before Stripe's
+24-hour meter-event deduplication window expires so ambiguous events can be
+reconciled manually rather than risking a duplicate charge. Free and admin runs
+retain provider-cost records but do not create Stripe events; unsuccessful runs
+are not customer billed. Cancel the subscription and confirm the next webhook
+restores Free limits. Existing resources are not deleted on downgrade; creation
+is blocked until usage is back within the active plan limit.
+
+Before accepting live payments, repeat the smoke test with a live $20 catalog
+and a controlled customer, verify Checkout tax/currency behavior for the target
+markets, configure invoice/customer emails, and enable Stripe account alerts.
+The API's Inngest endpoint must remain synced because the metered-usage reporter
+runs every two minutes; alert on outbox rows that remain unreported.
 
 When published compute rates change, insert new rows in
 `public.compute_resource_prices` with a future `effective_at`; never update old

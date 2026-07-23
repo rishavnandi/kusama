@@ -94,6 +94,35 @@ export function WorkspaceSettings({
   }, [request])
 
   useEffect(() => {
+    const client = createClient()
+    let active = true
+    const channel = client.channel("account-billing")
+    void client.auth.getUser().then(({ data }) => {
+      if (!active || !data.user) return
+      channel
+        .on(
+          "postgres_changes",
+          {
+            event: "*",
+            schema: "public",
+            table: "account_entitlements",
+            filter: `user_id=eq.${data.user.id}`,
+          },
+          () => {
+            void request("/billing/status", "GET")
+              .then((result: BillingStatus) => setBilling(result))
+              .catch((error: Error) => setMessage(error.message))
+          }
+        )
+        .subscribe()
+    })
+    return () => {
+      active = false
+      void client.removeChannel(channel)
+    }
+  }, [request])
+
+  useEffect(() => {
     if (new URLSearchParams(window.location.search).get("connection") !== "complete")
       return
     const pending = connections.filter(

@@ -148,7 +148,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
           className="grid size-8 place-items-center border text-muted-foreground hover:text-foreground"
           aria-label="Manage projects"
         >
-          <MatrixGlyph name="settings" size={16} dotSize={1.25} />
+          <MatrixGlyph name="project" size={17} dotSize={1.25} />
         </SheetTrigger>
         <SheetContent className="w-full overflow-y-auto bg-background sm:max-w-md">
           <SheetHeader>

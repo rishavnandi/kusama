@@ -5,6 +5,7 @@ import { Chart } from "pixelarticons/react/Chart"
 import { Check } from "pixelarticons/react/Check"
 import { Clock } from "pixelarticons/react/Clock"
 import { Database } from "pixelarticons/react/Database"
+import { Folder } from "pixelarticons/react/Folder"
 import { GitBranch } from "pixelarticons/react/GitBranch"
 import { Home } from "pixelarticons/react/Home"
 import { Link } from "pixelarticons/react/Link"
@@ -17,7 +18,7 @@ import { Save } from "pixelarticons/react/Save"
 import { Search } from "pixelarticons/react/Search"
 import { Send } from "pixelarticons/react/Send"
 import { Server } from "pixelarticons/react/Server"
-import { SettingsCog } from "pixelarticons/react/SettingsCog"
+import { Settings2 } from "pixelarticons/react/Settings2"
 import { Sparkle } from "pixelarticons/react/Sparkle"
 import { Terminal } from "pixelarticons/react/Terminal"
 import { TestTube } from "pixelarticons/react/TestTube"
@@ -29,13 +30,14 @@ const glyphs = {
   home: Home,
   overview: Chart,
   database: Database,
+  project: Folder,
   inspect: Search,
   agent: Robot,
   experiment: TestTube,
   model: Box,
   deploy: Server,
   branch: GitBranch,
-  settings: SettingsCog,
+  settings: Settings2,
   history: Clock,
   check: Check,
   trace: Terminal,

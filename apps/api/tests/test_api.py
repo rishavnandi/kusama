@@ -554,6 +554,7 @@ def test_billing_checkout_links_subscription_to_account(monkeypatch, client):
         "user_id": USER_ID,
         "workspace_id": "workspace-1",
     }
+    assert calls[0]["idempotency_key"].startswith(f"checkout-{USER_ID}-")
 
 
 def test_workspace_operations_allows_missing_budget(monkeypatch):
@@ -608,6 +609,7 @@ def test_billing_webhook_downgrades_cancelled_subscription(monkeypatch, client):
         "construct_event",
         lambda *_args: {
             "id": "evt-1",
+            "created": 1_750_000_000,
             "type": "customer.subscription.deleted",
             "livemode": False,
             "data": {
@@ -635,6 +637,7 @@ def test_billing_webhook_downgrades_cancelled_subscription(monkeypatch, client):
     assert writes[0][1] == {
         "p_event_id": "evt-1",
         "p_event_type": "customer.subscription.deleted",
+        "p_event_created": 1_750_000_000,
         "p_livemode": False,
         "p_user_id": USER_ID,
         "p_workspace_id": "workspace-1",
@@ -663,9 +666,7 @@ def test_billing_checkout_rejects_admin_accounts(monkeypatch, client):
     response = client.post("/billing/checkout")
 
     assert response.status_code == 409
-    assert response.json() == {
-        "detail": "Admin accounts already have unlimited access"
-    }
+    assert response.json() == {"detail": "Admin accounts already have unlimited access"}
 
 
 def test_billing_portal_reuses_customer(monkeypatch, client):
@@ -684,9 +685,7 @@ def test_billing_portal_reuses_customer(monkeypatch, client):
     monkeypatch.setattr(
         operations.stripe.billing_portal.Session,
         "create",
-        lambda **values: (
-            calls.append(values) or SimpleNamespace(url="https://portal")
-        ),
+        lambda **values: calls.append(values) or SimpleNamespace(url="https://portal"),
     )
 
     response = client.post("/billing/portal")
@@ -695,63 +694,62 @@ def test_billing_portal_reuses_customer(monkeypatch, client):
     assert calls[0]["customer"] == "cus-1"
 
 
+def test_billing_status_does_not_expose_stripe_identifiers(monkeypatch, client):
+    monkeypatch.setattr(
+        operations,
+        "_account_entitlement",
+        lambda _user_id: {
+            "plan": "pro",
+            "subscription_status": "active",
+            "stripe_customer_id": "cus-secret",
+            "stripe_subscription_id": "sub-secret",
+            "stripe_price_id": "price-secret",
+        },
+    )
+
+    response = client.get("/billing/status")
+
+    assert response.status_code == 200
+    assert response.json()["plan"] == "pro"
+    assert (
+        not {
+            "stripe_customer_id",
+            "stripe_subscription_id",
+            "stripe_price_id",
+        }
+        & response.json().keys()
+    )
+
+
 def test_compute_usage_outbox_reports_idempotent_meter_event(monkeypatch):
     meter_events = []
-    updates = []
+    calls = []
 
     class Query:
-        def __init__(self, table, operation="select", values=None):
-            self.table = table
-            self.operation = operation
-            self.values = values
-
-        def select(self, *_args):
-            return self
-
-        def update(self, values):
-            return Query(self.table, "update", values)
-
-        def is_(self, *_args):
-            return self
-
-        def order(self, *_args):
-            return self
-
-        def limit(self, *_args):
-            return self
-
-        def eq(self, *_args):
-            return self
-
-        def single(self):
-            return self
+        def __init__(self, data):
+            self.data = data
 
         def execute(self):
-            if self.operation == "update":
-                updates.append((self.table, self.values))
-                return SimpleNamespace(data=[])
-            if self.table == "billing_usage_outbox":
-                return SimpleNamespace(
-                    data=[
+            return SimpleNamespace(data=self.data)
+
+    class Client:
+        def rpc(self, name, values):
+            calls.append((name, values))
+            if name == "claim_billing_usage_events":
+                return Query(
+                    [
                         {
                             "run_id": "run-1",
                             "stripe_customer_id": "cus-1",
                             "amount_microusd": 1250,
-                            "attempts": 0,
                         }
                     ]
                 )
-            return SimpleNamespace(data={"status": "succeeded"})
-
-    class Client:
-        def table(self, name):
-            return Query(name)
+            return Query(True)
 
     monkeypatch.setattr(operations, "get_client", Client)
     monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
-    monkeypatch.setenv(
-        "STRIPE_COMPUTE_METER_EVENT_NAME", "kusama_compute_microusd"
-    )
+    monkeypatch.setenv("STRIPE_COMPUTE_METER_EVENT_NAME", "kusama_compute_microusd")
     monkeypatch.setattr(
         operations.stripe.billing.MeterEvent,
         "create",
@@ -767,8 +765,125 @@ def test_compute_usage_outbox_reports_idempotent_meter_event(monkeypatch):
             "idempotency_key": "compute-run-run-1",
         }
     ]
-    assert updates[0][0] == "billing_usage_outbox"
-    assert updates[0][1]["reported_at"] is not None
+    assert [call[0] for call in calls] == [
+        "claim_billing_usage_events",
+        "complete_billing_usage_event",
+    ]
+    assert calls[1][1]["p_worker_id"] == calls[0][1]["p_worker_id"]
+
+
+def test_billing_webhook_only_grants_pro_for_configured_catalog(monkeypatch, client):
+    writes = []
+
+    class Query:
+        def execute(self):
+            return SimpleNamespace(data=True)
+
+    class Client:
+        def rpc(self, name, values):
+            writes.append((name, values))
+            return Query()
+
+    subscription = {
+        "id": "sub-1",
+        "customer": "cus-1",
+        "status": "active",
+        "metadata": {"user_id": USER_ID, "workspace_id": "workspace-1"},
+        "items": {
+            "data": [
+                {"price": {"id": "price-pro"}},
+                {"price": {"id": "price-compute"}},
+            ]
+        },
+    }
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    monkeypatch.setenv("STRIPE_PRICE_ID", "price-pro")
+    monkeypatch.setenv("STRIPE_COMPUTE_PRICE_ID", "price-compute")
+    monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
+    monkeypatch.setattr(operations, "get_client", Client)
+    monkeypatch.setattr(
+        operations.stripe.Subscription,
+        "retrieve",
+        lambda *_args, **_kwargs: operations.stripe.Subscription.construct_from(
+            subscription, "sk_test"
+        ),
+    )
+    monkeypatch.setattr(
+        operations.stripe.Webhook,
+        "construct_event",
+        lambda *_args: operations.stripe.Event.construct_from(
+            {
+                "id": "evt-paid",
+                "created": 1_750_000_000,
+                "type": "customer.subscription.updated",
+                "livemode": False,
+                "data": {"object": subscription},
+            },
+            "sk_test",
+        ),
+    )
+
+    response = client.post(
+        "/billing/webhooks/stripe",
+        content=b"{}",
+        headers={"stripe-signature": "signature"},
+    )
+
+    assert response.status_code == 200
+    assert writes[0][1]["p_plan"] == "pro"
+    assert writes[0][1]["p_price_id"] == "price-pro"
+
+
+def test_billing_webhook_rejects_unconfigured_subscription_catalog(monkeypatch, client):
+    writes = []
+
+    class Query:
+        def execute(self):
+            return SimpleNamespace(data=True)
+
+    class Client:
+        def rpc(self, name, values):
+            writes.append((name, values))
+            return Query()
+
+    subscription = {
+        "id": "sub-other",
+        "customer": "cus-other",
+        "status": "active",
+        "metadata": {"user_id": USER_ID, "workspace_id": "workspace-1"},
+        "items": {"data": [{"price": {"id": "price-attacker"}}]},
+    }
+    monkeypatch.setenv("STRIPE_WEBHOOK_SECRET", "whsec_test")
+    monkeypatch.setenv("STRIPE_PRICE_ID", "price-pro")
+    monkeypatch.setenv("STRIPE_COMPUTE_PRICE_ID", "price-compute")
+    monkeypatch.setattr(operations.stripe, "api_key", "sk_test")
+    monkeypatch.setattr(operations, "get_client", Client)
+    monkeypatch.setattr(
+        operations.stripe.Subscription,
+        "retrieve",
+        lambda *_args, **_kwargs: subscription,
+    )
+    monkeypatch.setattr(
+        operations.stripe.Webhook,
+        "construct_event",
+        lambda *_args: {
+            "id": "evt-other",
+            "created": 1_750_000_000,
+            "type": "customer.subscription.updated",
+            "livemode": False,
+            "data": {"object": subscription},
+        },
+    )
+
+    response = client.post(
+        "/billing/webhooks/stripe",
+        content=b"{}",
+        headers={"stripe-signature": "signature"},
+    )
+
+    assert response.status_code == 200
+    assert writes[0][1]["p_plan"] == "free"
+    assert writes[0][1]["p_price_id"] is None
 
 
 def test_read_dataset_only_maps_missing_versions_to_not_found(monkeypatch, client):
