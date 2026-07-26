@@ -22,13 +22,15 @@ test("landing routes unauthenticated users to sign in", async ({ page }) => {
   expect(consoleErrors).toEqual([])
 })
 
-test("signup form is available", async ({ page }) => {
+test("Google-only signup is available", async ({ page }) => {
   await page.goto("/signup")
   await expect(
     page.getByRole("heading", { name: "Create your workspace" })
   ).toBeVisible()
-  await expect(page.getByLabel("EMAIL")).toBeVisible()
-  await expect(page.getByLabel("PASSWORD")).toBeVisible()
+  await expect(
+    page.getByRole("button", { name: "Continue with Google" })
+  ).toBeVisible()
+  await expect(page.locator('input[type="password"]')).toHaveCount(0)
 })
 
 test("pricing plans and billing terms are available", async ({ page }) => {

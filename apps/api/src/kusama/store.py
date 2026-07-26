@@ -6,7 +6,7 @@ import os
 from hashlib import sha256
 import shutil
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -364,6 +364,25 @@ def mark_dataset_dispatched(version_id: str) -> None:
     )
     if not response or not response.data:
         raise RuntimeError("Dataset ingestion dispatch could not be recorded")
+
+
+@with_transient_retries
+def list_pending_dataset_dispatches(limit: int = 100) -> list[dict]:
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=30)
+    response = (
+        get_client()
+        .table("dataset_versions")
+        .select("id,created_by,datasets(project_id)")
+        .eq("status", "processing")
+        .eq("upload_status", "uploaded")
+        .not_.is_("ingestion_claimed_at", "null")
+        .is_("ingestion_dispatched_at", "null")
+        .lte("ingestion_claimed_at", cutoff.isoformat())
+        .order("ingestion_claimed_at")
+        .limit(limit)
+        .execute()
+    )
+    return response.data if response and response.data else []
 
 
 @with_transient_retries

@@ -75,6 +75,7 @@ for previews rather than pointing arbitrary preview deployments at production.
 - Git and a browser.
 - PostgreSQL client tools (`psql`) for direct local entitlement inspection.
 - An OpenAI API key for dataset chat.
+- A Google Cloud OAuth Web client for user authentication.
 - Stripe CLI only when testing Checkout and signed webhooks locally.
 
 Install dependencies from the repository root:
@@ -82,6 +83,21 @@ Install dependencies from the repository root:
 ```bash
 bun install --cwd apps/web --frozen-lockfile
 uv sync --locked
+```
+
+In Google Cloud Console, create an OAuth 2.0 **Web application** client and add
+this exact authorized redirect URI:
+
+```text
+http://127.0.0.1:54321/auth/v1/callback
+```
+
+Export the temporary local credentials in every shell that starts or resets
+Supabase. Do not commit them:
+
+```bash
+export SUPABASE_AUTH_GOOGLE_CLIENT_ID='replace-with-client-id'
+export SUPABASE_AUTH_GOOGLE_SECRET='replace-with-client-secret'
 ```
 
 ### Start local infrastructure
@@ -143,12 +159,15 @@ In terminal 3:
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" \
+NEXT_PUBLIC_APP_URL=http://localhost:3000 \
 NEXT_PUBLIC_API_URL=http://localhost:8000 \
 bun run --cwd apps/web dev
 ```
 
-Open `http://localhost:3000/signup`. Local Supabase disables email confirmation
-for a faster development loop; production should keep it enabled.
+Open `http://localhost:3000/signup` and continue with Google. The callback
+returns through local Supabase, exchanges the PKCE code at
+`/auth/callback`, and establishes the SSR cookie session. Public password,
+email-link, and email-signup paths are disabled.
 
 New accounts use the Free entitlement: one owned workspace and one active
 project. All analysis, training, registry, deployment, and connector features
@@ -223,10 +242,21 @@ bun run --cwd apps/web lint
 bun run --cwd apps/web build
 ```
 
-For the browser upload/chat test, keep all four services running and use:
+For the browser upload/chat test, keep all four services running. First capture
+a disposable Google session once:
 
 ```bash
-KUSAMA_LIVE_E2E=1 bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
+bunx playwright codegen \
+  --save-storage=/tmp/kusama-google-auth.json \
+  http://localhost:3000/login
+```
+
+Complete Google sign-in, then close the codegen browser and run:
+
+```bash
+KUSAMA_LIVE_E2E=1 \
+KUSAMA_E2E_STORAGE_STATE=/tmp/kusama-google-auth.json \
+bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
 ```
 
 ### Test local UI with cloud Modal
@@ -273,23 +303,20 @@ subscription changes without polling or a page refresh.
 In Authentication -> URL Configuration:
 
 - Set Site URL to `https://app.example.com`.
-- Add `https://app.example.com/**` to Redirect URLs.
+- Add `https://app.example.com/auth/callback` to Redirect URLs.
 - Add localhost only to a non-production project.
 
-In Authentication -> Providers -> Email, enable **Confirm email** and configure
-a production SMTP provider. Replace the **Confirm signup** email template link
-with this token-hash route (substitute your real web domain):
+In Google Cloud Console, create a production OAuth Web client and add
+`https://PROJECT_REF.supabase.co/auth/v1/callback` as an authorized redirect
+URI. In Supabase Authentication -> Providers:
 
-```html
-<a href="{{ .SiteURL }}/auth/confirm?token_hash={{ .TokenHash }}">
-  Confirm email
-</a>
-```
+1. Enable Google and enter that client ID and secret.
+2. Disable Email provider signup and password authentication.
+3. Leave anonymous authentication disabled.
 
-The included `/auth/confirm` route verifies the one-time signup token on the
-server, establishes the session, and redirects to `/overview`. Keep the default
-Supabase SMTP service for testing only; it is rate-limited and not intended for
-production delivery.
+Google redirects only to Supabase; Supabase then redirects to the allow-listed
+Kusama `/auth/callback` route. Never place the Google client secret in Vercel or
+any `NEXT_PUBLIC_` variable.
 
 Before real data, enable database backups, review Storage limits, and run the
 Supabase security/performance advisors. Applied migrations are forward-only;
@@ -658,6 +685,7 @@ production branch `main`. Add:
 ```text
 NEXT_PUBLIC_SUPABASE_URL=https://PROJECT_REF.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=...
+NEXT_PUBLIC_APP_URL=https://app.example.com
 NEXT_PUBLIC_API_URL=https://api.example.com
 ```
 
@@ -860,7 +888,7 @@ After first deployment:
 
 1. `curl https://api.example.com/health` returns 200.
 2. Inngest shows the `kusama` app and all functions.
-3. Create an account and confirm the default Free entitlement reports one
+3. Sign in with a new Google account and confirm the default Free entitlement reports one
    workspace and one active project; attempts to create another return 409.
 4. Upload a small CSV; it progresses from `processing` to `ready` without a
    refresh and the Inngest run succeeds.

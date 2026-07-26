@@ -1,12 +1,13 @@
 import { redirect } from "next/navigation"
 
-import { login } from "@/app/auth/actions"
+import { signInWithGoogle } from "@/app/auth/actions"
 import { AuthScreen } from "@/components/auth/auth-screen"
 import { createClient } from "@/lib/supabase/server"
 
 export default async function LoginPage() {
   const supabase = await createClient()
   const { data } = await supabase.auth.getUser()
-  if (data.user) redirect("/overview")
-  return <AuthScreen action={login} mode="login" />
+  if (data.user?.app_metadata.provider === "google") redirect("/overview")
+  if (data.user) await supabase.auth.signOut()
+  return <AuthScreen action={signInWithGoogle} intent="login" />
 }

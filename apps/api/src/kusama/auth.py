@@ -57,6 +57,11 @@ def authenticated_user_id(
             "A valid bearer token is required",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    if (user.app_metadata or {}).get("provider") != "google":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Google authentication is required",
+        )
     admin_emails = {
         value.strip().lower()
         for value in os.environ.get("KUSAMA_ADMIN_EMAILS", "").split(",")

@@ -20,6 +20,28 @@ MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
 PRODUCT_APP_NAME = os.environ.get("KUSAMA_PRODUCT_MODAL_APP_NAME", "kusama-product")
 
 
+def _json_schema_type(data_type: str) -> str:
+    normalized = data_type.upper().partition("(")[0].strip()
+    if normalized in {
+        "TINYINT",
+        "SMALLINT",
+        "INTEGER",
+        "BIGINT",
+        "HUGEINT",
+        "UTINYINT",
+        "USMALLINT",
+        "UINTEGER",
+        "UBIGINT",
+        "UHUGEINT",
+    }:
+        return "integer"
+    if normalized in {"DECIMAL", "DOUBLE", "FLOAT", "REAL", "NUMERIC"}:
+        return "number"
+    if normalized in {"BOOL", "BOOLEAN"}:
+        return "boolean"
+    return "string"
+
+
 def _completion_token(execution_kind: str, resource_id: str) -> str:
     return str(uuid5(NAMESPACE_URL, f"kusama:{execution_kind}:{resource_id}"))
 
@@ -127,7 +149,10 @@ def _registration_experiment(run: dict) -> dict | None:
     response = (
         get_client()
         .table("experiments")
-        .select("task,target_column,dataset_versions(dataset_columns(name,data_type))")
+        .select(
+            "task,target_column,"
+            "dataset_versions(dataset_columns(name,data_type,null_percentage))"
+        )
         .eq("id", run["command_payload"]["experiment_id"])
         .eq("project_id", run["project_id"])
         .single()
@@ -157,20 +182,50 @@ async def execute_remote_product(run: dict) -> dict:
             if not experiment:
                 raise ValueError("Experiment is not available")
             columns = experiment["dataset_versions"]["dataset_columns"]
+            target_column = next(
+                (
+                    column
+                    for column in columns
+                    if column["name"] == experiment["target_column"]
+                ),
+                None,
+            )
+            if target_column is None:
+                raise ValueError("Experiment target column is not available")
+            properties = {
+                column["name"]: {
+                    "type": (
+                        [_json_schema_type(column["data_type"]), "null"]
+                        if float(column.get("null_percentage") or 0) > 0
+                        else _json_schema_type(column["data_type"])
+                    )
+                }
+                for column in columns
+                if column["name"] != experiment["target_column"]
+            }
             result["input_schema"] = {
                 "type": "object",
-                "properties": {
-                    column["name"]: {"type": column["data_type"]}
-                    for column in columns
-                    if column["name"] != experiment["target_column"]
-                },
+                "properties": properties,
+                "required": list(properties),
+                "additionalProperties": False,
             }
             result["output_schema"] = {
-                "task": experiment["task"],
-                "prediction": "number"
-                if experiment["task"] == "regression"
-                else "string",
-                "probabilities": experiment.data["task"] != "regression",
+                "type": "object",
+                "properties": {
+                    "prediction": {
+                        "type": (
+                            "number"
+                            if experiment["task"] == "regression"
+                            else _json_schema_type(target_column["data_type"])
+                        )
+                    },
+                    "probabilities": {
+                        "type": ["object", "null"],
+                        "additionalProperties": {"type": "number"},
+                    },
+                },
+                "required": ["prediction"],
+                "additionalProperties": False,
             }
         result["provenance"] = _provenance(run, [])
         result["cost_usd"] = 0

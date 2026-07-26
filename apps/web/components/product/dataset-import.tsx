@@ -128,7 +128,10 @@ export function DatasetImport({
         }
       )
       const body = await response.json()
-      if (!response.ok) throw new Error(body.detail ?? "Dataset import failed")
+      if (!response.ok) {
+        if (response.status < 500) localStorage.removeItem(storageKey)
+        throw new Error(body.detail ?? "Dataset import failed")
+      }
       const intent = body as UploadIntent
       versionRef.current = intent.version_id
       if (cancelledRef.current || attempt !== attemptRef.current) {
@@ -193,8 +196,10 @@ export function DatasetImport({
         { method: "POST" }
       )
       const completed = await complete.json()
-      if (!complete.ok)
+      if (!complete.ok) {
+        if (complete.status < 500) localStorage.removeItem(storageKey)
         throw new Error(completed.detail ?? "Dataset import failed")
+      }
       if (cancelledRef.current || attempt !== attemptRef.current) return
       localStorage.removeItem(storageKey)
       router.push(`/datasets/${intent.version_id}`)

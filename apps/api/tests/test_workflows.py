@@ -428,3 +428,33 @@ async def test_reconciles_persisted_runs_that_missed_initial_dispatch(monkeypatc
         ("enqueue", "run-1", "user-1", "project-1"),
         ("mark", "run-1"),
     ]
+
+
+@pytest.mark.anyio
+async def test_reconciles_uploaded_datasets_that_missed_initial_dispatch(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        workflows,
+        "list_pending_dataset_dispatches",
+        lambda: [{"id": "version-1", "created_by": "user-1"}],
+    )
+
+    async def enqueue(version_id, user_id):
+        calls.append(("enqueue", version_id, user_id))
+
+    monkeypatch.setattr(workflows, "enqueue_dataset", enqueue)
+    monkeypatch.setattr(
+        workflows,
+        "mark_dataset_dispatched",
+        lambda version_id: calls.append(("mark", version_id)),
+    )
+
+    result = await workflows.reconcile_dataset_dispatches._handler(
+        SimpleNamespace(step=RecordingStep())
+    )
+
+    assert result == {"dispatched": 1}
+    assert calls == [
+        ("enqueue", "version-1", "user-1"),
+        ("mark", "version-1"),
+    ]

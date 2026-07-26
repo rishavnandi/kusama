@@ -32,6 +32,8 @@ def agent_thread_lease(monkeypatch):
 
 
 def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
+    completed = []
+    failed = []
     class Normalized:
         name = "/tmp/normalized.parquet"
 
@@ -51,21 +53,78 @@ def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
         raise DatasetQueryError("Table with name train does not exist")
 
     monkeypatch.setattr(agent, "query_dataset", fail_query)
+    monkeypatch.setattr(
+        agent,
+        "submit_command",
+        lambda *_args: {"id": "run-1", "status": "queued"},
+    )
+    monkeypatch.setattr(agent, "start_run", lambda _run_id: None)
+    monkeypatch.setattr(
+        agent,
+        "complete_analysis_run",
+        lambda *args: completed.append(args),
+    )
+    monkeypatch.setattr(agent, "fail_run", lambda *args: failed.append(args))
 
     result = agent.run_dataset_sql(
         SimpleNamespace(
-            deps=agent.DatasetAgentDeps(version_id="version-1", user_id="user-1")
+            deps=agent.DatasetAgentDeps(
+                    version_id="50000000-0000-0000-0000-000000000001",
+                user_id="user-1",
+                project_id="30000000-0000-0000-0000-000000000001",
+            )
         ),
         "SELECT * FROM train",
     )
 
     assert result == {
         "error": "Table with name train does not exist",
+        "run_id": "run-1",
         "hint": (
             "The only available SQL table is `dataset`. Correct the query "
             "to use FROM dataset and retry."
         ),
     }
+    assert completed == []
+    assert failed == [
+        (
+            "run-1",
+            "invalid_sql",
+            "The analysis query could not be completed.",
+        )
+    ]
+
+
+def test_training_tool_creates_approval_request(monkeypatch):
+    captured = []
+    monkeypatch.setattr(
+        agent,
+        "submit_command",
+        lambda submission, user_id: (
+            captured.append((submission, user_id))
+            or {"id": "run-1", "status": "waiting_approval"}
+        ),
+    )
+    ctx = SimpleNamespace(
+        deps=agent.DatasetAgentDeps(
+            version_id="50000000-0000-0000-0000-000000000001",
+            user_id="user-1",
+            project_id="30000000-0000-0000-0000-000000000001",
+        )
+    )
+
+    result = agent.request_model_training(
+        ctx,
+        target="churned",
+        name="Churn model",
+    )
+
+    assert result == {
+        "run_id": "run-1",
+        "status": "waiting_approval",
+        "approval_required": True,
+    }
+    assert captured[0][0].command.approved is False
 
 
 @pytest.mark.anyio

@@ -16,6 +16,20 @@ Requirements: Bun, uv, Docker, and Chrome.
 ```bash
 bun install --cwd apps/web
 uv sync --package kusama-api
+```
+
+Create a Google OAuth Web client for local development. Add
+`http://127.0.0.1:54321/auth/v1/callback` as an authorized redirect URI, then
+export its credentials before starting or resetting Supabase:
+
+```bash
+export SUPABASE_AUTH_GOOGLE_CLIENT_ID=replace-with-google-client-id
+export SUPABASE_AUTH_GOOGLE_SECRET=replace-with-google-client-secret
+```
+
+Then start local infrastructure:
+
+```bash
 apps/web/node_modules/.bin/supabase start
 docker compose up -d redis
 ```
@@ -46,13 +60,13 @@ Start the web app in another terminal:
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" \
+NEXT_PUBLIC_APP_URL=http://localhost:3000 \
 NEXT_PUBLIC_API_URL=http://localhost:8000 \
 bun run --cwd apps/web dev
 ```
 
-Open [http://localhost:3000/signup](http://localhost:3000/signup), create an
-account, and continue to the private dataset workspace. Local Supabase is
-configured with email confirmation disabled.
+Open [http://localhost:3000/signup](http://localhost:3000/signup) and continue
+with Google. Password and email-link authentication are intentionally disabled.
 Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
 `KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
@@ -117,8 +131,11 @@ bun run --cwd apps/web test:e2e
 ```
 
 The live upload-to-chat test additionally requires the API, Supabase, Inngest,
-and a configured OpenAI key:
+a configured OpenAI key, and a Playwright storage state captured after Google
+sign-in:
 
 ```bash
-KUSAMA_LIVE_E2E=1 bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
+KUSAMA_LIVE_E2E=1 \
+KUSAMA_E2E_STORAGE_STATE=/absolute/path/to/google-auth.json \
+bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
 ```

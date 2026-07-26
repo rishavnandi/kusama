@@ -9,6 +9,10 @@ export async function requireUser() {
   } = await supabase.auth.getUser()
 
   if (!user) redirect("/login")
+  if (user.app_metadata.provider !== "google") {
+    await supabase.auth.signOut()
+    redirect("/login")
+  }
 
   const {
     data: { session },

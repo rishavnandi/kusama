@@ -4,15 +4,12 @@ test("provisions first-run context and enforces free account limits", async ({
   page,
 }) => {
   test.skip(!process.env.KUSAMA_LIVE_E2E, "Requires local API and Supabase")
+  test.skip(
+    !process.env.KUSAMA_E2E_STORAGE_STATE,
+    "Google OAuth live tests require an authenticated Playwright storage state"
+  )
 
-  const email = `projects-${Date.now()}@kusama.local`
-  const password = "kusama-test-password"
-
-  await page.goto("/signup")
-  await page.getByLabel("EMAIL").fill(email)
-  await page.getByLabel("PASSWORD").fill(password)
-  await page.getByRole("button", { name: "Create account" }).click()
-
+  await page.goto("/overview")
   await expect(page).toHaveURL(/\/overview$/)
   await expect(
     page.getByRole("heading", { name: "Personal project" })

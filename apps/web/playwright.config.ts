@@ -8,6 +8,7 @@ export default defineConfig({
     baseURL: "http://localhost:3000",
     channel: "chrome",
     screenshot: "only-on-failure",
+    storageState: process.env.KUSAMA_E2E_STORAGE_STATE,
   },
   projects: [
     { name: "desktop", use: { ...devices["Desktop Chrome"] } },

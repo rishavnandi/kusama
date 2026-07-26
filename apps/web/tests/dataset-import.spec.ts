@@ -8,10 +8,11 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
     "Requires local API, Supabase, and Inngest"
   )
 
-  await page.goto("/signup")
-  await page.getByLabel("EMAIL").fill(`qa-${Date.now()}@kusama.local`)
-  await page.getByLabel("PASSWORD").fill("kusama-test-password")
-  await page.getByRole("button", { name: "Create account" }).click()
+  test.skip(
+    !process.env.KUSAMA_E2E_STORAGE_STATE,
+    "Google OAuth live tests require an authenticated Playwright storage state"
+  )
+  await page.goto("/overview")
   await expect(page).toHaveURL(/\/overview$/)
   await page.getByRole("link", { name: "Import dataset" }).first().click()
   await expect(page).toHaveURL(/\/datasets\/new$/)
@@ -89,14 +90,4 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
   await expect(page.getByText(prompt, { exact: true })).toBeVisible()
   await expect(page.locator(".agent-markdown").last()).toContainText(answerText)
 
-  await page.getByRole("button", { name: "Sign out" }).click()
-  await page.getByRole("link", { name: "Create an account" }).click()
-  await expect(page).toHaveURL(/\/signup$/)
-  await page.getByLabel("EMAIL").fill(`qa-other-${Date.now()}@kusama.local`)
-  await page.getByLabel("PASSWORD").fill("kusama-test-password")
-  await page.getByRole("button", { name: "Create account" }).click()
-  await expect(page).toHaveURL(/\/overview$/)
-
-  const response = await page.goto(datasetUrl)
-  expect(response?.status()).toBe(404)
 })
