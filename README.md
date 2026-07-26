@@ -45,6 +45,8 @@ INNGEST_DEV=1 \
 KUSAMA_INGESTION_BACKEND=local \
 OPENAI_API_KEY="$OPENAI_API_KEY" \
 REDIS_URL=redis://localhost:6379/0 \
+RESEND_API_KEY="$RESEND_API_KEY" \
+KUSAMA_OTP_SECRET="$KUSAMA_OTP_SECRET" \
 uv run --package kusama-api uvicorn kusama.api:app --reload
 ```
 
@@ -65,8 +67,11 @@ NEXT_PUBLIC_API_URL=http://localhost:8000 \
 bun run --cwd apps/web dev
 ```
 
-Open [http://localhost:3000/signup](http://localhost:3000/signup) and continue
-with Google. Password and email-link authentication are intentionally disabled.
+Set `RESEND_API_KEY`, `KUSAMA_EMAIL_FROM`, and a random `KUSAMA_OTP_SECRET` of
+at least 32 characters before starting the API. Open
+[http://localhost:3000/signup](http://localhost:3000/signup), continue with
+Google, and enter the six-digit email code. Password and email-link
+authentication are intentionally disabled.
 Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
 `KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
@@ -98,8 +103,9 @@ secret environments:
 uv run --package kusama-api python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
 ```
 
-Optional production integrations are configured with `RESEND_API_KEY`, Stripe
-keys, `SENTRY_DSN`, and `POSTHOG_API_KEY`; see `.env.example`.
+Resend and `KUSAMA_OTP_SECRET` are required for account verification and
+analysis/model-build completion emails. Stripe, `SENTRY_DSN`, and
+`POSTHOG_API_KEY` remain optional; see `.env.example`.
 Set `KUSAMA_ADMIN_EMAILS` to a comma-separated owner allowlist for internal
 accounts that should bypass product quotas and customer billing.
 

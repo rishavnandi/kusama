@@ -24,6 +24,7 @@ from kusama.datasets import (
     browse_dataset,
     query_dataset,
 )
+from kusama.email_verification import router as email_verification_router
 from kusama.operations import initialize_observability, router as operations_router
 from kusama.product_execution import cancel_remote_execution
 from kusama.run_logs import read_run_logs
@@ -79,6 +80,7 @@ logger = logging.getLogger("uvicorn.error")
 
 app = FastAPI(title="Kusama API", version="0.1.0")
 initialize_observability()
+app.include_router(email_verification_router)
 app.include_router(operations_router)
 app.add_middleware(
     CORSMiddleware,

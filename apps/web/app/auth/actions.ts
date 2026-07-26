@@ -3,12 +3,12 @@
 import { redirect } from "next/navigation"
 
 import { createClient } from "@/lib/supabase/server"
+import { safeRedirectPath } from "@/lib/redirect-path"
 
 export type AuthState = { error?: string; message?: string } | undefined
 
 function safeNext(formData: FormData) {
-  const next = String(formData.get("next") ?? "/overview")
-  return next.startsWith("/") && !next.startsWith("//") ? next : "/overview"
+  return safeRedirectPath(String(formData.get("next") ?? "/overview"))
 }
 
 export async function signInWithGoogle(

@@ -1,15 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 
 import { createClient } from "@/lib/supabase/server"
-
-function safeNext(request: NextRequest) {
-  const next = request.nextUrl.searchParams.get("next") ?? "/overview"
-  return next.startsWith("/") &&
-    !next.startsWith("//") &&
-    !next.includes("\\")
-    ? next
-    : "/overview"
-}
+import { safeRedirectPath } from "@/lib/redirect-path"
 
 export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code")
@@ -17,7 +9,17 @@ export async function GET(request: NextRequest) {
     const supabase = await createClient()
     const { error } = await supabase.auth.exchangeCodeForSession(code)
     if (!error) {
-      return NextResponse.redirect(new URL(safeNext(request), request.url))
+      const { data } = await supabase.auth.getUser()
+      const next = safeRedirectPath(request.nextUrl.searchParams.get("next"))
+      if (
+        data.user?.app_metadata.provider === "google" &&
+        !data.user.app_metadata.email_otp_verified
+      ) {
+        const verification = new URL("/verify-email", request.url)
+        verification.searchParams.set("next", next)
+        return NextResponse.redirect(verification)
+      }
+      return NextResponse.redirect(new URL(next, request.url))
     }
   }
 

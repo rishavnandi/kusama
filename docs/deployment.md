@@ -134,12 +134,21 @@ export INNGEST_DEV=1
 export KUSAMA_INGESTION_BACKEND=local
 export OPENAI_API_KEY='replace-with-a-local-development-key'
 export REDIS_URL=redis://localhost:6379/0
+export RESEND_API_KEY='replace-with-a-resend-test-key'
+export KUSAMA_EMAIL_FROM='Kusama <onboarding@resend.dev>'
+export KUSAMA_OTP_SECRET='replace-with-at-least-32-random-characters'
 uv run --package kusama-api uvicorn kusama.api:app --reload --host 127.0.0.1 --port 8000
 ```
 
 Do not set `INNGEST_EVENT_KEY` or `INNGEST_SIGNING_KEY` for local development.
 `KUSAMA_INGESTION_BACKEND=local` is required because Modal cannot reach the
 Docker-only local Supabase endpoint.
+
+Resend permits `onboarding@resend.dev` only for delivery to the Resend account
+owner. Use that sender for a disposable local account, or verify a test domain
+and set `KUSAMA_EMAIL_FROM` to an address on it. Generate the OTP secret once
+for the local environment with `openssl rand -hex 32`; changing it invalidates
+outstanding verification codes.
 
 ### Start Inngest and the web app
 
@@ -166,8 +175,11 @@ bun run --cwd apps/web dev
 
 Open `http://localhost:3000/signup` and continue with Google. The callback
 returns through local Supabase, exchanges the PKCE code at
-`/auth/callback`, and establishes the SSR cookie session. Public password,
-email-link, and email-signup paths are disabled.
+`/auth/callback`, and establishes the SSR cookie session. New users must then
+enter the six-digit code sent through Resend before product routes or APIs are
+available. Codes expire after ten minutes, permit five attempts, and can be
+requested once per minute. Public password, email-link, and email-signup paths
+remain disabled.
 
 New accounts use the Free entitlement: one owned workspace and one active
 project. All analysis, training, registry, deployment, and connector features
@@ -330,6 +342,41 @@ frontend code or a second API route; those RPCs are the enforcement boundary.
 References: [database migrations](https://supabase.com/docs/guides/deployment/database-migrations),
 [redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls), and
 [production checklist](https://supabase.com/docs/guides/deployment/going-into-prod).
+
+### Resend transactional email
+
+Verify the production sending domain in Resend, add the required DNS records,
+and create a sending-only API key. Store these values only on the API host:
+
+```text
+RESEND_API_KEY=re_...
+KUSAMA_EMAIL_FROM=Kusama <noreply@example.com>
+KUSAMA_OTP_SECRET=<output of openssl rand -hex 32>
+```
+
+The OTP secret must remain stable and must not be copied to Vercel's frontend
+project. Kusama stores only HMAC hashes of short-lived codes in Supabase.
+Google OAuth remains the first authentication factor; native Supabase email
+OTP login stays disabled because enabling it would create an email-only route
+around Google authentication.
+
+After applying migrations, open Supabase Authentication -> Hooks and enable
+the Postgres custom access-token hook
+`public.email_otp_access_token_hook`. Local Supabase enables the same hook in
+`config.toml`. It assigns the `anon` database role to sessions until protected
+`app_metadata.email_otp_verified` is true, blocking direct Database, Storage,
+and Realtime access before verification. Do not deploy account verification
+without enabling this hook.
+
+Terminal run updates create a durable Supabase notification-outbox record.
+The `deliver-run-notifications` Inngest cron drains that outbox every two
+minutes and sends analysis and model-build completion/failure emails through
+Resend. Sends use the outbox ID as a Resend idempotency key, so workflow retries
+do not duplicate messages.
+
+References: [Resend domains](https://resend.com/docs/dashboard/domains/introduction),
+[send email](https://resend.com/docs/api-reference/emails/send-email), and
+[idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys).
 
 ## 4. Upstash Redis
 

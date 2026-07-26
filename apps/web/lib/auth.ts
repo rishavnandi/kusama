@@ -13,6 +13,9 @@ export async function requireUser() {
     await supabase.auth.signOut()
     redirect("/login")
   }
+  if (!user.app_metadata.email_otp_verified) {
+    redirect("/verify-email")
+  }
 
   const {
     data: { session },

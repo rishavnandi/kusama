@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import secrets
 import logging
+from html import escape
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 
@@ -109,6 +110,7 @@ def deliver_pending_notifications(limit: int = 100) -> int:
         .table("notification_outbox")
         .select("id,user_id,template,payload")
         .is_("sent_at", "null")
+        .is_("abandoned_at", "null")
         .order("created_at")
         .limit(limit)
         .execute()
@@ -116,23 +118,77 @@ def deliver_pending_notifications(limit: int = 100) -> int:
     delivered = 0
     for notification in response.data or []:
         if not notification["user_id"]:
+            get_client().table("notification_outbox").update(
+                {
+                    "delivery_attempts": 5,
+                    "last_error": "Notification recipient is unavailable.",
+                    "abandoned_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ).eq("id", notification["id"]).is_("sent_at", "null").execute()
             continue
         user = get_client().auth.admin.get_user_by_id(notification["user_id"])
         if not user or not user.user or not user.user.email:
+            get_client().table("notification_outbox").update(
+                {
+                    "delivery_attempts": 5,
+                    "last_error": "Notification recipient is unavailable.",
+                    "abandoned_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ).eq("id", notification["id"]).is_("sent_at", "null").execute()
             continue
         payload = notification["payload"]
-        resend.Emails.send(
-            {
-                "from": os.environ.get(
-                    "KUSAMA_EMAIL_FROM", "Kusama <onboarding@resend.dev>"
-                ),
-                "to": [user.user.email],
-                "subject": f"Kusama run {notification['template'].removeprefix('run_')}",
-                "html": f"<p>Your {payload['command_type']} run is now {notification['template'].removeprefix('run_')}.</p>",
-            }
-        )
+        command_type = str(payload["command_type"])
+        status = notification["template"].removeprefix("run_")
+        if command_type.startswith("analysis."):
+            outcome = "complete" if status == "succeeded" else status
+            subject = f"Kusama analysis {outcome}"
+            description = f"Your {command_type.removeprefix('analysis.')} analysis is now {status}."
+        elif command_type == "training.start":
+            outcome = "complete" if status == "succeeded" else status
+            subject = f"Kusama model build {outcome}"
+            description = f"Your model build is now {status}."
+        else:
+            subject = f"Kusama run {status}"
+            description = f"Your {command_type} run is now {status}."
+        studio_url = f"{os.environ.get('WEB_URL', 'http://localhost:3000')}/studio"
+        try:
+            resend.Emails.send(
+                params={
+                    "from": os.environ.get(
+                        "KUSAMA_EMAIL_FROM", "Kusama <onboarding@resend.dev>"
+                    ),
+                    "to": [user.user.email],
+                    "subject": subject,
+                    "html": (
+                        f"<p>{escape(description)}</p>"
+                        f'<p><a href="{escape(studio_url, quote=True)}">Open Kusama Studio</a></p>'
+                    ),
+                },
+                options={
+                    "idempotency_key": f"run-notification/{notification['id']}"
+                },
+            )
+        except Exception:
+            logger.exception(
+                "Unable to deliver run notification %s", notification["id"]
+            )
+            (
+                get_client()
+                .rpc(
+                    "record_notification_delivery_failure",
+                    {
+                        "p_notification_id": notification["id"],
+                        "p_error": "Transactional email delivery failed.",
+                    },
+                )
+                .execute()
+            )
+            continue
         get_client().table("notification_outbox").update(
-            {"sent_at": datetime.now(timezone.utc).isoformat()}
+            {
+                "sent_at": datetime.now(timezone.utc).isoformat(),
+                "last_error": None,
+            }
         ).eq("id", notification["id"]).is_("sent_at", "null").execute()
         delivered += 1
     return delivered

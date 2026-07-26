@@ -54,7 +54,10 @@ def test_admin_allowlist_provisions_unlimited_entitlement(monkeypatch):
                 id="user-1",
                 email="OWNER@example.com",
                 email_confirmed_at="2026-07-23T00:00:00Z",
-                app_metadata={"provider": "google"},
+                app_metadata={
+                    "provider": "google",
+                    "email_otp_verified": True,
+                },
             )
         ),
     )
@@ -79,7 +82,10 @@ def test_admin_allowlist_removal_revokes_override(monkeypatch):
                 id="user-1",
                 email="owner@example.com",
                 email_confirmed_at="2026-07-23T00:00:00Z",
-                app_metadata={"provider": "google"},
+                app_metadata={
+                    "provider": "google",
+                    "email_otp_verified": True,
+                },
             )
         ),
     )
@@ -101,6 +107,24 @@ def test_non_google_session_is_forbidden(monkeypatch):
             user=SimpleNamespace(
                 id="user-1",
                 app_metadata={"provider": "email"},
+            )
+        ),
+    )
+
+    with pytest.raises(HTTPException) as raised:
+        auth.authenticated_user_id("Bearer token")
+
+    assert raised.value.status_code == 403
+
+
+def test_google_session_without_email_otp_is_forbidden(monkeypatch):
+    monkeypatch.setattr(
+        auth,
+        "_get_user",
+        lambda _token: SimpleNamespace(
+            user=SimpleNamespace(
+                id="user-1",
+                app_metadata={"provider": "google"},
             )
         ),
     )
