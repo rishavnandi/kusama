@@ -116,7 +116,7 @@ For local Stripe Checkout, create the sandbox catalog with
 `scripts/setup-stripe-sandbox.py`, run `stripe listen` against
 `/billing/webhooks/stripe`, and keep the local Inngest server running for
 meter-event delivery. The exact local and production billing procedure is in
-[docs/deployment.md](docs/deployment.md#9-plan-entitlements-and-stripe).
+[docs/deployment.md](docs/deployment.md#6-stripe).
 
 ## MCP
 
