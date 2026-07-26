@@ -117,17 +117,11 @@ def deliver_pending_notifications(limit: int = 100) -> int:
     )
     delivered = 0
     for notification in response.data or []:
-        if not notification["user_id"]:
-            get_client().table("notification_outbox").update(
-                {
-                    "delivery_attempts": 5,
-                    "last_error": "Notification recipient is unavailable.",
-                    "abandoned_at": datetime.now(timezone.utc).isoformat(),
-                }
-            ).eq("id", notification["id"]).is_("sent_at", "null").execute()
-            continue
-        user = get_client().auth.admin.get_user_by_id(notification["user_id"])
-        if not user or not user.user or not user.user.email:
+        recipient = None
+        if notification["user_id"]:
+            user = get_client().auth.admin.get_user_by_id(notification["user_id"])
+            recipient = user.user.email if user and user.user else None
+        if not recipient:
             get_client().table("notification_outbox").update(
                 {
                     "delivery_attempts": 5,
@@ -157,7 +151,7 @@ def deliver_pending_notifications(limit: int = 100) -> int:
                     "from": os.environ.get(
                         "KUSAMA_EMAIL_FROM", "Kusama <onboarding@resend.dev>"
                     ),
-                    "to": [user.user.email],
+                    "to": [recipient],
                     "subject": subject,
                     "html": (
                         f"<p>{escape(description)}</p>"

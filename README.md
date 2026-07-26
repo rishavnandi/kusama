@@ -19,6 +19,7 @@ uv sync --package kusama-api
 ```
 
 Create a Google OAuth Web client for local development. Add
+`http://localhost:3000` as an authorized JavaScript origin and
 `http://127.0.0.1:54321/auth/v1/callback` as an authorized redirect URI, then
 export its credentials before starting or resetting Supabase:
 
@@ -67,8 +68,10 @@ NEXT_PUBLIC_API_URL=http://localhost:8000 \
 bun run --cwd apps/web dev
 ```
 
-Set `RESEND_API_KEY`, `KUSAMA_EMAIL_FROM`, and a random `KUSAMA_OTP_SECRET` of
-at least 32 characters before starting the API. Open
+Set `RESEND_API_KEY`, a sender on a Resend-verified domain in
+`KUSAMA_EMAIL_FROM`, and a stable random `KUSAMA_OTP_SECRET` of at least 32
+characters before starting the API. For a local owner-only smoke test, Resend's
+`onboarding@resend.dev` sender is sufficient. Open
 [http://localhost:3000/signup](http://localhost:3000/signup), continue with
 Google, and enter the six-digit email code. Password and email-link
 authentication are intentionally disabled.

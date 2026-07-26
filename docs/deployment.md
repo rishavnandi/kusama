@@ -1,6 +1,6 @@
 # Kusama development and production deployment
 
-Last verified: 2026-07-23.
+Last verified: 2026-07-27.
 
 This is the canonical runbook for the current repository. The simplest
 production topology uses two Vercel projects (web and API), Supabase for
@@ -85,14 +85,24 @@ bun install --cwd apps/web --frozen-lockfile
 uv sync --locked
 ```
 
-In Google Cloud Console, create an OAuth 2.0 **Web application** client and add
-this exact authorized redirect URI:
+In Google Auth Platform, configure the consent screen before creating an OAuth
+2.0 **Web application** client:
+
+1. Set the app name and support email under **Branding**.
+2. Under **Audience**, use External and add the Google accounts that will test
+   the app while its publishing status is Testing.
+3. Under **Data Access**, retain only `openid`, `userinfo.email`, and
+   `userinfo.profile`. Kusama authentication needs no Drive or Gmail scopes;
+   those connections are handled separately by Composio.
+4. Create a Web application client. Add `http://localhost:3000` as an
+   authorized JavaScript origin and this exact authorized redirect URI:
 
 ```text
 http://127.0.0.1:54321/auth/v1/callback
 ```
 
-Export the temporary local credentials in every shell that starts or resets
+The redirect URI belongs to Supabase Auth, not Kusama's `/auth/callback`
+route. Export the client credentials in every shell that starts or resets
 Supabase. Do not commit them:
 
 ```bash
@@ -144,11 +154,19 @@ Do not set `INNGEST_EVENT_KEY` or `INNGEST_SIGNING_KEY` for local development.
 `KUSAMA_INGESTION_BACKEND=local` is required because Modal cannot reach the
 Docker-only local Supabase endpoint.
 
-Resend permits `onboarding@resend.dev` only for delivery to the Resend account
-owner. Use that sender for a disposable local account, or verify a test domain
-and set `KUSAMA_EMAIL_FROM` to an address on it. Generate the OTP secret once
-for the local environment with `openssl rand -hex 32`; changing it invalidates
-outstanding verification codes.
+Create a Resend API key and use one of these local configurations:
+
+- For a quick smoke test, keep `Kusama <onboarding@resend.dev>` as the sender
+  and sign in with the email address that owns the Resend account. Resend's
+  shared test domain cannot send to arbitrary recipients.
+- To test other Google accounts, verify a domain or subdomain in Resend, wait
+  for SPF and DKIM to report **Verified**, and set `KUSAMA_EMAIL_FROM` to an
+  address on that exact domain.
+
+Generate the OTP secret once with `openssl rand -hex 32` and keep it stable for
+that environment. Changing it invalidates outstanding verification codes.
+Resend is called by FastAPI and the Inngest worker registered by FastAPI; none
+of these three values belongs in the frontend environment.
 
 ### Start Inngest and the web app
 
@@ -180,6 +198,34 @@ enter the six-digit code sent through Resend before product routes or APIs are
 available. Codes expire after ten minutes, permit five attempts, and can be
 requested once per minute. Public password, email-link, and email-signup paths
 remain disabled.
+
+If Google returns `redirect_uri_mismatch`, compare the URI shown in the error
+with the Google client's authorized redirect URI; it must use
+`127.0.0.1:54321`, not `localhost:3000`. If Supabase returns the user to the
+wrong application URL, check `[auth].site_url` and
+`[auth].additional_redirect_urls` in `supabase/config.toml`, then restart local
+Supabase.
+
+To verify the complete account flow:
+
+1. Use a Google account that has no Kusama session and open `/signup`.
+2. Confirm Google returns to `/auth/callback`, followed by `/verify-email`.
+3. Enter the Resend code and confirm the browser reaches the requested product
+   route without another sign-in.
+4. Sign out and sign in again; verified accounts should not receive another
+   code.
+5. In local PostgreSQL, confirm the protected flag exists in app metadata:
+
+```bash
+eval "$(apps/web/node_modules/.bin/supabase status -o env)"
+psql "$DB_URL" -c "
+select email, raw_app_meta_data ->> 'provider' as provider,
+       raw_app_meta_data ->> 'email_otp_verified' as otp_verified
+from auth.users order by created_at desc limit 5;"
+```
+
+Never move `email_otp_verified` to user metadata. Users can edit user metadata;
+authorization decisions must use protected app metadata.
 
 New accounts use the Free entitlement: one owned workspace and one active
 project. All analysis, training, registry, deployment, and connector features
@@ -316,14 +362,25 @@ In Authentication -> URL Configuration:
 
 - Set Site URL to `https://app.example.com`.
 - Add `https://app.example.com/auth/callback` to Redirect URLs.
-- Add localhost only to a non-production project.
+- Use the exact production callback rather than a wildcard.
+- Add localhost or Vercel preview wildcards only to a separate non-production
+  Supabase project.
 
-In Google Cloud Console, create a production OAuth Web client and add
-`https://PROJECT_REF.supabase.co/auth/v1/callback` as an authorized redirect
-URI. In Supabase Authentication -> Providers:
+In Google Auth Platform, create a production OAuth Web client:
+
+- Authorized JavaScript origin: `https://app.example.com`.
+- Authorized redirect URI:
+  `https://PROJECT_REF.supabase.co/auth/v1/callback`.
+- Consent-screen scopes: `openid`, `userinfo.email`, and `userinfo.profile`.
+- Publish the app when it is ready for users outside the test-user list.
+
+Brand verification and an Auth custom domain are optional but recommended
+before launch so the consent screen clearly identifies Kusama. In Supabase
+**Authentication -> Providers**:
 
 1. Enable Google and enter that client ID and secret.
-2. Disable Email provider signup and password authentication.
+2. Disable Email signup. Do not enable password, magic-link, or native email
+   OTP login elsewhere in the application.
 3. Leave anonymous authentication disabled.
 
 Google redirects only to Supabase; Supabase then redirects to the allow-listed
@@ -345,8 +402,11 @@ References: [database migrations](https://supabase.com/docs/guides/deployment/da
 
 ### Resend transactional email
 
-Verify the production sending domain in Resend, add the required DNS records,
-and create a sending-only API key. Store these values only on the API host:
+Use a dedicated sending subdomain such as `updates.example.com` so
+transactional mail has isolated reputation. Add Resend's SPF and DKIM records,
+wait until the domain reports **Verified**, optionally add DMARC, and create an
+API key restricted to sending. The address in `KUSAMA_EMAIL_FROM` must use that
+verified domain. Store these values only on the API host:
 
 ```text
 RESEND_API_KEY=re_...
@@ -361,12 +421,13 @@ OTP login stays disabled because enabling it would create an email-only route
 around Google authentication.
 
 After applying migrations, open Supabase Authentication -> Hooks and enable
-the Postgres custom access-token hook
-`public.email_otp_access_token_hook`. Local Supabase enables the same hook in
-`config.toml`. It assigns the `anon` database role to sessions until protected
-`app_metadata.email_otp_verified` is true, blocking direct Database, Storage,
-and Realtime access before verification. Do not deploy account verification
-without enabling this hook.
+the **Custom Access Token** Postgres hook and select
+`public.email_otp_access_token_hook`. The migration grants execution only to
+`supabase_auth_admin`; do not add `anon` or `authenticated` grants. Local
+Supabase enables the same hook in `config.toml`. It assigns the `anon` database
+role to sessions until protected `app_metadata.email_otp_verified` is true,
+blocking direct Database, Storage, and Realtime access before verification. Do
+not deploy account verification without enabling this hook.
 
 Terminal run updates create a durable Supabase notification-outbox record.
 The `deliver-run-notifications` Inngest cron drains that outbox every two
@@ -374,9 +435,23 @@ minutes and sends analysis and model-build completion/failure emails through
 Resend. Sends use the outbox ID as a Resend idempotency key, so workflow retries
 do not duplicate messages.
 
+No Resend webhook is required for sending. In production, verify delivery by
+creating a fresh Google account, completing its OTP, then running one small
+analysis and one model build. Confirm:
+
+1. Resend shows the verification and completion messages as delivered.
+2. The verified session's refreshed JWT has `role=authenticated`; before OTP
+   the hook issues `role=anon`.
+3. `notification_outbox.sent_at` is populated after the
+   `deliver-run-notifications` Inngest cron runs.
+4. Failed deliveries increment `delivery_attempts`; after five failures the row
+   is marked `abandoned_at` so one bad recipient cannot block the queue.
+
 References: [Resend domains](https://resend.com/docs/dashboard/domains/introduction),
 [send email](https://resend.com/docs/api-reference/emails/send-email), and
-[idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys).
+[idempotency keys](https://resend.com/docs/dashboard/emails/idempotency-keys),
+[Google login](https://supabase.com/docs/guides/auth/social-login/auth-google),
+and [custom access-token hooks](https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook).
 
 ## 4. Upstash Redis
 

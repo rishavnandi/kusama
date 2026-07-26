@@ -26,15 +26,6 @@ export function AuthForm({
           {state.error}
         </p>
       )}
-      {state?.message && (
-        <p
-          role="status"
-          aria-live="polite"
-          className="border border-primary/40 p-3 text-xs text-primary"
-        >
-          {state.message}
-        </p>
-      )}
       <Button
         type="submit"
         className="w-full"
