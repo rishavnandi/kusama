@@ -1,6 +1,8 @@
 import sys
 from types import SimpleNamespace
 
+import pytest
+
 from kusama import modal_product
 
 
@@ -55,3 +57,21 @@ def test_xlsx_missing_row_dimension_is_bounded_and_closed(tmp_path, monkeypatch)
     modal_product._validate_connector_source(source)
 
     assert workbook.closed is True
+
+
+def test_regression_rejects_stratified_split(monkeypatch):
+    model_selection = SimpleNamespace(train_test_split=None)
+    monkeypatch.setitem(
+        sys.modules,
+        "sklearn",
+        SimpleNamespace(model_selection=model_selection),
+    )
+    monkeypatch.setitem(sys.modules, "sklearn.model_selection", model_selection)
+
+    with pytest.raises(ValueError, match="does not support stratified"):
+        modal_product._split_training_frame(
+            object(),
+            "target",
+            "regression",
+            {"split": {"strategy": "stratified"}},
+        )

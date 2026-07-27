@@ -139,6 +139,8 @@ def _split_training_frame(frame, target: str, task: str, config: dict):
     fraction = float(split.get("validation_fraction", 0.2))
     seed = int(split.get("random_seed", 42))
     strategy = split.get("strategy", "random")
+    if strategy == "stratified" and task == "regression":
+        raise ValueError("Regression does not support stratified splitting")
     if strategy == "time":
         time_column = split.get("time_column")
         if not time_column or time_column not in frame.columns:
@@ -219,7 +221,6 @@ def train_model(run: dict) -> dict:
             eval_metric=config.get("primary_metric", "accuracy"),
         ).fit(
             training_frame,
-            tuning_data=validation_frame,
             time_limit=config.get("search", {}).get("timeout_seconds", 600),
             presets="medium_quality",
         )
@@ -237,9 +238,9 @@ def train_model(run: dict) -> dict:
             "leaderboard": leaderboard.head(100).to_dict(orient="records"),
             "evaluation": predictor.evaluate(validation_frame, silent=True),
             "split": {
+                **(config.get("split") or {}),
                 "training_rows": len(training_frame),
                 "validation_rows": len(validation_frame),
-                **(config.get("split") or {}),
             },
         }
         metrics_file.write_text(json.dumps(metrics, default=str), encoding="utf-8")
@@ -805,7 +806,13 @@ def inference_app():
             except APIError as error:
                 if error.code == "P0001":
                     raise HTTPException(429, "Prediction rate limit exceeded") from error
-                raise HTTPException(401, "Prediction credential is unavailable") from error
+                if error.code == "22023":
+                    raise HTTPException(409, "Deployment is not active") from error
+                if error.code == "42501":
+                    raise HTTPException(
+                        401, "Prediction credential is unavailable"
+                    ) from error
+                raise
 
             deployment, predictor, model_name = _load_cached_deployment(deployment_id)
             input_schema = deployment["model_versions"]["input_schema"]
@@ -858,33 +865,41 @@ def inference_app():
             }
         except HTTPException as error:
             if event_id is not None:
-                _client().table("prediction_events").update(
-                    {
-                        "latency_ms": int((perf_counter() - started) * 1000),
-                        "schema_valid": schema_valid,
-                        "aggregate": {
-                            "row_count": len(rows),
-                            "error": "invalid_input"
-                            if error.status_code == 422
-                            else "request_failed",
-                        },
-                    }
-                ).eq("id", event_id).execute()
+                try:
+                    _client().table("prediction_events").update(
+                        {
+                            "latency_ms": int((perf_counter() - started) * 1000),
+                            "schema_valid": schema_valid,
+                            "aggregate": {
+                                "row_count": len(rows),
+                                "error": "invalid_input"
+                                if error.status_code == 422
+                                else "request_failed",
+                            },
+                        }
+                    ).eq("id", event_id).execute()
+                except Exception:
+                    logger.exception(
+                        "Unable to record failed prediction event %s", event_id
+                    )
             raise
-        except Exception as error:
+        except Exception:
             if event_id is not None:
-                _client().table("prediction_events").update(
-                    {
-                        "latency_ms": int((perf_counter() - started) * 1000),
-                        "schema_valid": schema_valid,
-                        "aggregate": {
-                            "row_count": len(rows),
-                            "error": "prediction_failed",
-                        },
-                    }
-                ).eq("id", event_id).execute()
-            raise HTTPException(
-                422, "Prediction input is incompatible with the deployed model"
-            ) from error
+                try:
+                    _client().table("prediction_events").update(
+                        {
+                            "latency_ms": int((perf_counter() - started) * 1000),
+                            "schema_valid": schema_valid,
+                            "aggregate": {
+                                "row_count": len(rows),
+                                "error": "internal_error",
+                            },
+                        }
+                    ).eq("id", event_id).execute()
+                except Exception:
+                    logger.exception(
+                        "Unable to record failed prediction event %s", event_id
+                    )
+            raise
 
     return api

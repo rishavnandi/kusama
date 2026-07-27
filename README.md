@@ -68,10 +68,10 @@ NEXT_PUBLIC_API_URL=http://localhost:8000 \
 bun run --cwd apps/web dev
 ```
 
-Set `RESEND_API_KEY`, a sender on a Resend-verified domain in
-`KUSAMA_EMAIL_FROM`, and a stable random `KUSAMA_OTP_SECRET` of at least 32
-characters before starting the API. For a local owner-only smoke test, Resend's
-`onboarding@resend.dev` sender is sufficient. Open
+Set `RESEND_API_KEY` and a stable random `KUSAMA_OTP_SECRET` of at least 32
+characters before starting the API. `KUSAMA_EMAIL_FROM` is optional locally:
+Resend's `onboarding@resend.dev` sender is sufficient for an owner-only smoke
+test. Production requires a sender on a Resend-verified domain. Open
 [http://localhost:3000/signup](http://localhost:3000/signup), continue with
 Google, and enter the six-digit email code. Password and email-link
 authentication are intentionally disabled.

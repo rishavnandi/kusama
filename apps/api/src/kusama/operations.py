@@ -130,9 +130,23 @@ def deliver_pending_notifications(limit: int = 100) -> int:
                 }
             ).eq("id", notification["id"]).is_("sent_at", "null").execute()
             continue
-        payload = notification["payload"]
-        command_type = str(payload["command_type"])
-        status = notification["template"].removeprefix("run_")
+        payload = notification.get("payload") or {}
+        command_type = str(payload.get("command_type") or "")
+        template = str(notification.get("template") or "")
+        status = template.removeprefix("run_")
+        if (
+            not command_type
+            or not template.startswith("run_")
+            or status not in {"succeeded", "failed", "cancelled"}
+        ):
+            get_client().table("notification_outbox").update(
+                {
+                    "delivery_attempts": 5,
+                    "last_error": "Notification content is invalid.",
+                    "abandoned_at": datetime.now(timezone.utc).isoformat(),
+                }
+            ).eq("id", notification["id"]).is_("sent_at", "null").execute()
+            continue
         if command_type.startswith("analysis."):
             outcome = "complete" if status == "succeeded" else status
             subject = f"Kusama analysis {outcome}"

@@ -150,7 +150,7 @@ def _registration_experiment(run: dict) -> dict | None:
         get_client()
         .table("experiments")
         .select(
-            "task,target_column,"
+            "task,target_column,config,"
             "dataset_versions(dataset_columns(name,data_type,null_percentage))"
         )
         .eq("id", run["command_payload"]["experiment_id"])
@@ -192,6 +192,13 @@ async def execute_remote_product(run: dict) -> dict:
             )
             if target_column is None:
                 raise ValueError("Experiment target column is not available")
+            config = experiment.get("config") or {}
+            feature_columns = config.get("feature_columns") or [
+                column["name"]
+                for column in columns
+                if column["name"] != experiment["target_column"]
+            ]
+            excluded_columns = set(config.get("excluded_columns") or [])
             properties = {
                 column["name"]: {
                     "type": (
@@ -201,8 +208,12 @@ async def execute_remote_product(run: dict) -> dict:
                     )
                 }
                 for column in columns
-                if column["name"] != experiment["target_column"]
+                if column["name"] in feature_columns
+                and column["name"] not in excluded_columns
+                and column["name"] != experiment["target_column"]
             }
+            if not properties:
+                raise ValueError("Experiment features are not available")
             result["input_schema"] = {
                 "type": "object",
                 "properties": properties,

@@ -99,26 +99,29 @@ class TrainingSplitConfig(BaseModel):
 
 TrainingComputeConfig = ExecutionComputeConfig
 
+TrainingTask = Literal[
+    "auto", "binary_classification", "multiclass_classification", "regression"
+]
+TrainingMetric = Literal[
+    "accuracy",
+    "balanced_accuracy",
+    "f1",
+    "roc_auc",
+    "log_loss",
+    "rmse",
+    "mae",
+    "r2",
+]
+
 
 class TrainingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     target: TrainingColumn
-    task: Literal[
-        "auto", "binary_classification", "multiclass_classification", "regression"
-    ] = "auto"
+    task: TrainingTask = "auto"
     feature_columns: list[TrainingColumn] = Field(default_factory=list, max_length=500)
     excluded_columns: list[TrainingColumn] = Field(default_factory=list, max_length=500)
-    primary_metric: Literal[
-        "accuracy",
-        "balanced_accuracy",
-        "f1",
-        "roc_auc",
-        "log_loss",
-        "rmse",
-        "mae",
-        "r2",
-    ] = "accuracy"
+    primary_metric: TrainingMetric = "accuracy"
     probability_outputs: bool = True
     split: TrainingSplitConfig = Field(default_factory=TrainingSplitConfig)
     search: TrainingSearchConfig = Field(default_factory=TrainingSearchConfig)

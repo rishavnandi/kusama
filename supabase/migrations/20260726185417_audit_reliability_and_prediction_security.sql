@@ -1,7 +1,12 @@
 -- Keep prediction quotas scoped to one credential and reserve capacity atomically.
 alter table public.prediction_events
-  add column prediction_api_key_id uuid
-  references public.prediction_api_keys(id) on delete set null;
+  add column prediction_api_key_id uuid;
+
+alter table public.prediction_events
+  add constraint prediction_events_prediction_api_key_id_fkey
+  foreign key (prediction_api_key_id)
+  references public.prediction_api_keys(id) on delete set null
+  not valid;
 
 create index prediction_events_key_occurred_idx
   on public.prediction_events(prediction_api_key_id, occurred_at desc);

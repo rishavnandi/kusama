@@ -13,6 +13,10 @@ async def test_model_registration_builds_valid_json_schemas(monkeypatch):
         lambda _run: {
             "task": "binary_classification",
             "target_column": "churned",
+            "config": {
+                "feature_columns": ["age", "segment"],
+                "excluded_columns": ["segment"],
+            },
             "dataset_versions": {
                 "dataset_columns": [
                     {
@@ -46,9 +50,8 @@ async def test_model_registration_builds_valid_json_schemas(monkeypatch):
 
     assert result["input_schema"]["properties"] == {
         "age": {"type": "integer"},
-        "segment": {"type": ["string", "null"]},
     }
-    assert result["input_schema"]["required"] == ["age", "segment"]
+    assert result["input_schema"]["required"] == ["age"]
     assert result["output_schema"]["properties"]["prediction"]["type"] == "boolean"
     assert product_execution._json_schema_type("INTERVAL") == "string"
 

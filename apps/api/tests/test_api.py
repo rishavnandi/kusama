@@ -859,6 +859,13 @@ def test_run_notifications_use_resend_idempotency_and_completion_copy(
     failures = []
     outbox = [
         {
+            "id": "notification-malformed",
+            "user_id": USER_ID,
+            "template": "run_failed",
+            "payload": {},
+            "delivery_attempts": 0,
+        },
+        {
             "id": "notification-poison",
             "user_id": USER_ID,
             "template": "run_failed",
@@ -968,7 +975,8 @@ def test_run_notifications_use_resend_idempotency_and_completion_copy(
             },
         )
     ]
-    assert len(updates) == 3
+    assert len(updates) == 4
+    assert updates[0]["last_error"] == "Notification content is invalid."
 
 
 def test_compute_usage_outbox_reports_idempotent_meter_event(monkeypatch):

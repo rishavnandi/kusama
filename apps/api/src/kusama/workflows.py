@@ -363,6 +363,7 @@ async def reconcile_run_dispatches(ctx: inngest.Context) -> dict[str, int]:
     name="Reconcile pending dataset dispatches",
     trigger=inngest.TriggerCron(cron="*/1 * * * *"),
     retries=PROCESS_RETRIES,
+    concurrency=[inngest.Concurrency(limit=1)],
 )
 async def reconcile_dataset_dispatches(ctx: inngest.Context) -> dict[str, int]:
     pending = await ctx.step.run(

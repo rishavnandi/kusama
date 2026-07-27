@@ -1,12 +1,15 @@
 import { expect, test } from "@playwright/test"
 
-test("provisions first-run context and enforces free account limits", async ({
+const limitStorageState = process.env.KUSAMA_LIMIT_E2E_STORAGE_STATE
+test.use({ storageState: limitStorageState })
+
+test("enforces free account limits for a seeded account", async ({
   page,
 }) => {
   test.skip(!process.env.KUSAMA_LIVE_E2E, "Requires local API and Supabase")
   test.skip(
-    !process.env.KUSAMA_E2E_STORAGE_STATE,
-    "Google OAuth live tests require an authenticated Playwright storage state"
+    !limitStorageState,
+    "Requires a seeded account at the free workspace and project limits"
   )
 
   await page.goto("/overview")

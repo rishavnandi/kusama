@@ -11,10 +11,11 @@ export async function GET(request: NextRequest) {
     if (!error) {
       const { data } = await supabase.auth.getUser()
       const next = safeRedirectPath(request.nextUrl.searchParams.get("next"))
-      if (
-        data.user?.app_metadata.provider === "google" &&
-        !data.user.app_metadata.email_otp_verified
-      ) {
+      if (!data.user || data.user.app_metadata.provider !== "google") {
+        await supabase.auth.signOut()
+        return NextResponse.redirect(new URL("/login?oauth=failed", request.url))
+      }
+      if (!data.user.app_metadata.email_otp_verified) {
         const verification = new URL("/verify-email", request.url)
         verification.searchParams.set("next", next)
         return NextResponse.redirect(verification)

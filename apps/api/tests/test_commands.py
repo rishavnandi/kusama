@@ -185,13 +185,14 @@ def test_training_submission_infers_task_and_rejects_incompatible_metric(monkeyp
             "kind": "training.start",
             "dataset_version_id": VERSION_ID,
             "name": "Revenue model",
-            "config": {"target": "revenue", "primary_metric": "rmse"},
+            "config": {"target": "revenue"},
         },
     )
 
     commands.submit_command(submission, "user-id")
 
     assert calls[0][3]["config"]["task"] == "regression"
+    assert calls[0][3]["config"]["primary_metric"] == "rmse"
     assert calls[0][3]["warnings"] == ["Dataset completeness is below 95%"]
 
     submission.command.config.task = "regression"

@@ -31,7 +31,9 @@ from kusama.commands import (
     ModelRegisterCommand,
     RunSubmission,
     TrainingConfig,
+    TrainingMetric,
     TrainingStartCommand,
+    TrainingTask,
     submit_command,
 )
 from kusama.datasets import DatasetQueryError, query_dataset
@@ -216,22 +218,8 @@ def request_model_training(
     ctx: RunContext[DatasetAgentDeps],
     target: str,
     name: str,
-    task: Literal[
-        "auto",
-        "binary_classification",
-        "multiclass_classification",
-        "regression",
-    ] = "auto",
-    primary_metric: Literal[
-        "accuracy",
-        "balanced_accuracy",
-        "f1",
-        "roc_auc",
-        "log_loss",
-        "rmse",
-        "mae",
-        "r2",
-    ] = "accuracy",
+    task: TrainingTask = "auto",
+    primary_metric: TrainingMetric = "accuracy",
 ) -> dict:
     """Create a reviewable model-training request for the selected dataset."""
     return _submit_approval_request(
