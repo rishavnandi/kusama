@@ -390,7 +390,12 @@ displayed by Composio for that auth config rather than a copied old URI. The key
 Tools read, Tool execution write, Sessions write, Connected Accounts
 read/write, and Auth Configs read. Users connect from Settings.
 
-### 6. Stripe
+### 6. Stripe Sandbox
+
+This hobby deployment permanently uses Stripe Sandbox. Checkout and webhook
+behavior are real, but no card network processes money. The web app does not
+need the sandbox publishable key because FastAPI creates hosted Checkout
+Sessions and returns their URL.
 
 Free and Pro have identical features; capacity differs:
 
@@ -403,25 +408,34 @@ Free and Pro have identical features; capacity differs:
 Free allows 5 compute runs and 20 agent turns/day; Pro allows 100 runs and 250
 turns/day. Postgres enforces quotas; Modal enforces per-run timeouts.
 
-In [Stripe test mode](https://dashboard.stripe.com/test/dashboard), create:
+Open your sandbox's **Developers/Workbench -> API keys**, reveal the Secret key
+beginning with `sk_test_`, and create the catalog from the repository:
 
-1. A `$20/month` recurring Kusama Pro price.
-2. Billing Meter `kusama_compute_microusd`, Sum aggregation, customer key
-   `stripe_customer_id`, value key `value`.
-3. A monthly metered price at `$0.000001` per meter unit.
+```bash
+export STRIPE_SECRET_KEY='sk_test_...'
+uv run --package kusama-api python scripts/setup-stripe-sandbox.py
+```
+
+The command creates or reuses:
+
+1. A `$20/month` Kusama Pro recurring price.
+2. Billing Meter `kusama_compute_microusd`.
+3. A monthly metered compute price.
+
+Copy `base_price_id` and `compute_price_id` from its JSON output.
 
 Set on FastAPI:
 
 ```text
-STRIPE_SECRET_KEY=...
+STRIPE_SECRET_KEY=sk_test_...
 STRIPE_WEBHOOK_SECRET=whsec_...
 STRIPE_PRICE_ID=price_...
 STRIPE_COMPUTE_PRICE_ID=price_...
 STRIPE_COMPUTE_METER_EVENT_NAME=kusama_compute_microusd
-STRIPE_LIVEMODE=true
+STRIPE_LIVEMODE=false
 ```
 
-Under **Developers -> Webhooks**, create endpoint
+Inside the same sandbox, open **Workbench -> Webhooks**, create endpoint
 `https://api.example.com/billing/webhooks/stripe` for:
 
 ```text
@@ -432,12 +446,14 @@ customer.subscription.paused
 customer.subscription.resumed
 ```
 
-Use the webhook endpoint's signing secret, not a Stripe CLI secret. Configure
-the Customer Portal to allow cancellation but not arbitrary product switching.
+Reveal that endpoint's `whsec_...` signing secret; it is different from the API
+secret and from a local Stripe CLI listener secret. Configure the sandbox
+Customer Portal to allow cancellation but not arbitrary product switching.
 Kusama grants Pro only for the exact configured price pair. Successful paid
 runs are charged provider compute plus 5%; Free/admin and unsuccessful runs
-are not customer billed. Insert new `compute_resource_prices` rows when rates
-change; never rewrite historical prices.
+are not customer billed. In Sandbox, these charges are simulated. Insert new
+`compute_resource_prices` rows when rates change; never rewrite historical
+prices.
 
 Set `KUSAMA_ADMIN_EMAILS` on FastAPI to the small owner allowlist that should
 bypass quotas and customer billing.
