@@ -2,12 +2,12 @@
 
 Last verified: 2026-07-27.
 
-Production uses Vercel for web and optionally API, Supabase for
+Production uses two Vercel projects—one for web and one for API—plus Supabase for
 Auth/Postgres/Storage/Realtime, Inngest Cloud for workflows, Modal for compute,
 Upstash Redis for live logs, and OpenAI, Resend, Composio, and Stripe.
 
 ```text
-Browser -> Vercel web -> FastAPI (Vercel or VPS)
+Browser -> Vercel web -> Vercel FastAPI
               |                    |
               +---- Supabase ------+---- Inngest / Modal / Upstash
                                    +---- OpenAI / Resend / Composio / Stripe
@@ -16,25 +16,23 @@ Browser -> Vercel web -> FastAPI (Vercel or VPS)
 Use `app.example.com` for web and `api.example.com` for FastAPI. Never put a
 secret in a `NEXT_PUBLIC_` variable.
 
-## Pick a production shape
+## Production shape
 
-Use one of these; do not deploy two copies of FastAPI:
+Create two separate Vercel projects from this repository:
 
-| Component | Recommended | Serverless alternative |
+| Vercel project | Root Directory | Receives |
 | --- | --- | --- |
-| Web | Vercel project rooted at `apps/web` | Same |
-| FastAPI | Oracle VPS using `deploy/compose.production.yaml` | Vercel project rooted at `apps/api` |
-| Database/Auth/Storage/Realtime | Supabase Cloud | Same |
-| Workflows/compute/cache | Inngest Cloud, Modal, Upstash | Same |
+| `kusama-api` | `apps/api` | Server secrets and API configuration |
+| `kusama-web` | `apps/web` | Only the four `NEXT_PUBLIC_*` values |
 
-The VPS path is the safer default for long-lived API connections and streaming.
-Modal performs expensive compute either way.
+Every repository push deploys both projects. Modal performs expensive or
+long-running compute; FastAPI receives requests and hosts the Inngest handler.
+The optional Oracle VPS API deployment is documented at the end.
 
 ## Where every value goes
 
-Use this table while filling the dashboards. The API environment means
-`/opt/kusama/.env` on the VPS or the `apps/api` Vercel project's environment
-variables.
+Use this table while filling the dashboards. “API environment” means the
+`kusama-api` Vercel project's **Settings -> Environment Variables**.
 
 | Obtain from | Value | API environment | Web Vercel environment | Modal secret | GitHub |
 | --- | --- | --- | --- | --- | --- |
@@ -224,13 +222,16 @@ detect completion.
 Complete these steps in order. First create a private worksheet:
 
 ```bash
-test -f .env || cp deploy/vps.env.example .env
+test -f .env || cp deploy/api.env.example .env
 chmod 600 .env
 ```
 
 Fill it as each provider is configured. The root `.env` is ignored by Git.
-If FastAPI runs on Vercel, copy each API value from this worksheet into that
-project's **Settings -> Environment Variables** instead of uploading the file.
+This is only a worksheet: copy its API values into Vercel rather than uploading
+the file.
+
+The examples use `https://app.example.com` and `https://api.example.com`.
+Replace both everywhere with your real custom domains or generated Vercel URLs.
 
 ### 1. Supabase
 
@@ -441,92 +442,71 @@ change; never rewrite historical prices.
 Set `KUSAMA_ADMIN_EMAILS` on FastAPI to the small owner allowlist that should
 bypass quotas and customer billing.
 
-### 7. Deploy FastAPI
+### 7. Deploy FastAPI on Vercel
 
-Choose exactly one target.
+Yes: enter the API environment variables while importing this project, before
+the first deployment.
 
-#### Vercel
+1. Open [Add New Vercel Project](https://vercel.com/new) and import this
+   repository.
+2. Name it `kusama-api`.
+3. Set **Root Directory** to `apps/api`.
+4. Leave Framework Preset as **Other** and leave Build/Output commands empty.
+5. Expand **Environment Variables** and select **Production** for every value.
+6. Copy the API values from your private `.env` worksheet. Do not add
+   `API_DOMAIN` or any `NEXT_PUBLIC_*` value.
+7. Click **Deploy**.
 
-In the [Vercel dashboard](https://vercel.com/new), import the repository as a
-new project. Set Root Directory `apps/api`, Framework **Other**, production
-branch `main`, and no custom build/output command. Under
-**Settings -> Environment Variables**, add every server variable in
-`deploy/vps.env.example` except `API_DOMAIN` and the four `NEXT_PUBLIC_*`
-worksheet values, with:
+These are required for the complete API:
 
-```text
-WEB_URL=https://app.example.com
-KUSAMA_INGESTION_BACKEND=modal
-MODAL_ENVIRONMENT=production
-```
+| Group | Variables |
+| --- | --- |
+| Web/CORS | `WEB_URL` |
+| Supabase | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY` |
+| Inngest Cloud | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_API_BASE` |
+| Agent | `OPENAI_API_KEY`, `KUSAMA_AGENT_MODEL` |
+| Email/OTP | `RESEND_API_KEY`, `KUSAMA_EMAIL_FROM`, `KUSAMA_OTP_SECRET` |
+| Modal | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_ENVIRONMENT`, `KUSAMA_INGESTION_BACKEND`, `KUSAMA_MODAL_APP_NAME`, `KUSAMA_PRODUCT_MODAL_APP_NAME` |
+| Live logs/connectors | `REDIS_URL`, `KUSAMA_CREDENTIAL_KEY` |
+| Composio | `COMPOSIO_API_KEY`, `COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID`, optional Gmail config ID, and both toolkit versions |
+| Stripe | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVEMODE`, both price IDs, and `STRIPE_COMPUTE_METER_EVENT_NAME` |
+| Owner | `KUSAMA_ADMIN_EMAILS` |
 
-Attach `api.example.com`, enable system environment variables, and ensure
-Inngest can access `/api/inngest` through any deployment protection.
-Regenerate `apps/api/requirements.txt` after Python dependency changes:
+Copy the resource-bound values from `deploy/api.env.example` too, or rely on
+their checked-in defaults. Do not set `INNGEST_DEV` in production.
+
+After deployment:
+
+1. Open **Settings -> Domains** and attach `api.example.com`, or keep the
+   generated `https://kusama-api.vercel.app` URL.
+2. Open **Settings -> Environment Variables** and confirm
+   `WEB_URL=https://app.example.com` (or the exact generated web URL).
+3. Enable Vercel system environment variables so health reports
+   `VERCEL_GIT_COMMIT_SHA`.
+4. Redeploy from **Deployments -> latest deployment -> Redeploy** after any
+   environment-variable change.
+5. Verify `https://api.example.com/health` returns status `ok`.
+
+Do not enable Deployment Protection for `/api/inngest`; Inngest Cloud must be
+able to reach it. The checked-in `apps/api/app.py` exports FastAPI, and
+`apps/api/pyproject.toml` selects Python 3.14. Regenerate
+`apps/api/requirements.txt` after Python dependency changes:
 
 ```bash
 uv export --package kusama-api --no-dev --no-emit-package kusama-api \
   --no-hashes --output-file apps/api/requirements.txt
 ```
 
-#### Oracle VPS
-
-Reserve a public IP; allow TCP 22 from your IP and 80/443 publicly. Point
-`api.example.com` to it, then connect:
-
-```bash
-chmod 400 ~/.ssh/oracle-kusama.key
-ssh -i ~/.ssh/oracle-kusama.key ubuntu@VPS_PUBLIC_IP
-```
-
-Install Docker Engine and Compose from Docker's official Ubuntu repository:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y ca-certificates curl
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
-  -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
-echo \
-  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu \
-  $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
-  | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
-sudo apt-get update
-sudo apt-get install -y docker-ce docker-ce-cli containerd.io \
-  docker-buildx-plugin docker-compose-plugin git
-sudo usermod -aG docker "$USER"
-exit
-```
-
-SSH in again so the Docker group applies, then clone to the path expected by
-the workflow:
-
-```bash
-sudo mkdir -p /opt/kusama
-sudo chown "$USER":"$USER" /opt/kusama
-git clone https://github.com/OWNER/kusama.git /opt/kusama/repo
-```
-
-Copy and fill the environment:
-
-```bash
-cp /opt/kusama/repo/deploy/vps.env.example /opt/kusama/.env
-chmod 600 /opt/kusama/.env
-cd /opt/kusama/repo
-docker compose --env-file /opt/kusama/.env \
-  -f deploy/compose.production.yaml up -d --build
-curl --fail https://api.example.com/health
-```
-
-Expected: `{"status":"ok"}`. Caddy manages TLS. Do not run Supabase, Redis, or
-Inngest on this VPS.
-
 ### 8. Deploy web on Vercel
 
-Import the same repository as a second Vercel project. Set Root Directory
-`apps/web`, Framework **Next.js**, install `bun install --frozen-lockfile`, and
-build `bun run build`. Under **Settings -> Environment Variables**, add only:
+Import the same repository again as a separate project:
+
+1. Name it `kusama-web`.
+2. Set **Root Directory** to `apps/web`.
+3. Keep Framework Preset **Next.js**.
+4. Set Install Command to `bun install --frozen-lockfile` and Build Command to
+   `bun run build`.
+5. Before clicking **Deploy**, add only these four **Production** variables:
 
 ```text
 NEXT_PUBLIC_SUPABASE_URL=https://PROJECT_REF.supabase.co
@@ -535,9 +515,14 @@ NEXT_PUBLIC_APP_URL=https://app.example.com
 NEXT_PUBLIC_API_URL=https://api.example.com
 ```
 
-Attach `app.example.com`. Add all four variables to Production, Preview, and
-Development only if those environments should use the same backend. Redeploy
-after changing them; an existing deployment retains its old environment.
+6. Click **Deploy**, then attach `app.example.com` under
+   **Settings -> Domains**.
+7. Put the final web URL in the API project's `WEB_URL`, update Supabase and
+   Google redirect configuration to that same URL, and redeploy the API.
+
+Use exact URLs without trailing slashes. Do not copy API secrets into the web
+project. Add Preview variables only when a separate preview Supabase/backend
+exists; otherwise previews should not mutate production data.
 
 ### 9. GitHub deployment workflow
 
@@ -590,6 +575,35 @@ manually run `deploy production` with the previous full `main` commit SHA in
 the `revision` input. Fix database schema with a new compensating migration;
 never edit an applied migration. See [operations.md](operations.md) for
 incidents and data recovery.
+
+## Optional: deploy FastAPI on an Oracle VPS
+
+Skip this section when FastAPI is on Vercel. To switch later, reserve a public
+IP, allow TCP 22 from your IP and 80/443 publicly, and point the API domain at
+the VPS. Install Docker Engine and Compose using
+[Docker's Ubuntu instructions](https://docs.docker.com/engine/install/ubuntu/),
+then:
+
+```bash
+ssh -i ~/.ssh/oracle-kusama.key ubuntu@VPS_PUBLIC_IP
+sudo mkdir -p /opt/kusama
+sudo chown "$USER":"$USER" /opt/kusama
+git clone https://github.com/OWNER/kusama.git /opt/kusama/repo
+cp /opt/kusama/repo/deploy/api.env.example /opt/kusama/.env
+chmod 600 /opt/kusama/.env
+```
+
+Fill `/opt/kusama/.env`, including `API_DOMAIN`, then start:
+
+```bash
+cd /opt/kusama/repo
+docker compose --env-file /opt/kusama/.env \
+  -f deploy/compose.production.yaml up -d --build
+curl --fail https://api.example.com/health
+```
+
+Set GitHub `API_DEPLOYMENT_TARGET=vps` and add the four VPS SSH secrets described
+above. Do not leave a second FastAPI production deployment active on Vercel.
 
 ## References
 
