@@ -1,10 +1,17 @@
 # Kusama deployment
 
-Last verified: 2026-07-27.
+Last verified: 2026-07-28.
 
-Production uses two Vercel projects—one for web and one for API—plus Supabase for
-Auth/Postgres/Storage/Realtime, Inngest Cloud for workflows, Modal for compute,
-Upstash Redis for live logs, and OpenAI, Resend, Composio, and Stripe.
+Kusama production uses two Vercel projects from this monorepo:
+
+| Project      | Root Directory | Purpose                         |
+| ------------ | -------------- | ------------------------------- |
+| `kusama-api` | `apps/api`     | FastAPI and the Inngest handler |
+| `kusama-web` | `apps/web`     | Next.js application             |
+
+Supabase provides Auth/Postgres/Storage/Realtime, Inngest Cloud provides durable
+workflows, Modal provides compute, and Upstash provides Redis. OpenAI, Resend,
+Composio, and Stripe provide the remaining integrations.
 
 ```text
 Browser -> Vercel web -> Vercel FastAPI
@@ -13,66 +20,39 @@ Browser -> Vercel web -> Vercel FastAPI
                                    +---- OpenAI / Resend / Composio / Stripe
 ```
 
-Use `app.example.com` for web and `api.example.com` for FastAPI. Never put a
-secret in a `NEXT_PUBLIC_` variable.
-
-## Production shape
-
-Create two separate Vercel projects from this repository:
-
-| Vercel project | Root Directory | Receives |
-| --- | --- | --- |
-| `kusama-api` | `apps/api` | Server secrets and API configuration |
-| `kusama-web` | `apps/web` | Only the four `NEXT_PUBLIC_*` values |
-
-Every repository push deploys both projects. Modal performs expensive or
-long-running compute; FastAPI receives requests and hosts the Inngest handler.
-The optional Oracle VPS API deployment is documented at the end.
-
-## Where every value goes
-
-Use this table while filling the dashboards. “API environment” means the
-`kusama-api` Vercel project's **Settings -> Environment Variables**.
-
-| Obtain from | Value | API environment | Web Vercel environment | Modal secret | GitHub |
-| --- | --- | --- | --- | --- | --- |
-| Supabase **Project Settings -> API Keys** | Project URL | `SUPABASE_URL` | `NEXT_PUBLIC_SUPABASE_URL` | `kusama-supabase` | — |
-| Supabase **API Keys** | Publishable key | `SUPABASE_ANON_KEY` | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | — | — |
-| Supabase **API Keys** | Secret/service-role key | `SUPABASE_SERVICE_ROLE_KEY` | Never | `kusama-supabase` | Never |
-| OpenAI **Project -> API keys** | Secret key | `OPENAI_API_KEY` | Never | — | Never |
-| Resend **API Keys** | Sending key | `RESEND_API_KEY` | Never | — | Never |
-| Upstash database **Connect** | TLS Redis URL (`rediss://`) | `REDIS_URL` | Never | `kusama-redis` | Never |
-| Inngest environment **Manage -> Event Keys** | Event key | `INNGEST_EVENT_KEY` | Never | `kusama-inngest` | Never |
-| Inngest environment **Manage -> Signing Key** | Signing key | `INNGEST_SIGNING_KEY` | Never | Never | Never |
-| Modal account settings | Token ID and secret | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET` | Never | — | Same names |
-| Composio project settings | Project API key | `COMPOSIO_API_KEY` | Never | `kusama-composio` | Never |
-| Stripe **Developers -> API keys** | Secret key | `STRIPE_SECRET_KEY` | Never | — | Never |
-| Stripe webhook endpoint | Signing secret | `STRIPE_WEBHOOK_SECRET` | Never | — | Never |
-
-GitHub needs separate deployment credentials listed later; application secrets
-belong on the runtime, not in GitHub, unless a workflow explicitly consumes
-them.
+Never place a secret in a `NEXT_PUBLIC_*` variable.
 
 ## Local development
 
 ### 1. Install
 
-Requirements: Docker, Bun 1.3+, uv 0.11+, Git, and a browser.
+Install Docker, Bun 1.3+, uv 0.11+, Git, and a browser. From the repository
+root:
 
 ```bash
 bun install --cwd apps/web --frozen-lockfile
 uv sync --locked
 ```
 
-### 2. Create the local environment file
+### 2. Create local credentials
 
-Create one ignored file at the repository root:
+Create a Google OAuth **Web application**:
+
+- Authorized JavaScript origin: `http://localhost:3000`
+- Authorized redirect URI: `http://127.0.0.1:54321/auth/v1/callback`
+- Scopes: `openid`, `userinfo.email`, `userinfo.profile`
+- Add your Google account as a test user while the app is in Testing.
+
+Create an OpenAI project key and a Resend API key. Resend's
+`onboarding@resend.dev` sender can send only to the Resend account owner.
+
+Create the ignored local environment file:
 
 ```bash
 test -f .env.local || cp .env.example .env.local
 ```
 
-Open `.env.local` and fill:
+Fill these values in `.env.local`:
 
 ```text
 SUPABASE_AUTH_GOOGLE_CLIENT_ID=...
@@ -83,28 +63,13 @@ KUSAMA_EMAIL_FROM="Kusama <onboarding@resend.dev>"
 KUSAMA_OTP_SECRET=<output of openssl rand -hex 32>
 ```
 
-Create a Google OAuth **Web application**:
+Keep `KUSAMA_OTP_SECRET` stable; changing it invalidates outstanding codes.
 
-- Origin: `http://localhost:3000`
-- Redirect URI: `http://127.0.0.1:54321/auth/v1/callback`
-- Scopes: `openid`, `userinfo.email`, `userinfo.profile`
-- Add your Google account as a test user while the app is in Testing.
+### 3. Start the local stack
 
-Create a Resend API key. `onboarding@resend.dev` can send only to the Resend
-account owner; verify a domain to test other recipients. Keep one stable OTP
-secret. Changing it invalidates outstanding codes.
+Use four terminals from the repository root.
 
-Load this file at the start of every terminal used below:
-
-```bash
-set -a
-source .env.local
-set +a
-```
-
-### 3. Start services
-
-Terminal 1 — infrastructure:
+Terminal 1 — Supabase and Redis:
 
 ```bash
 set -a
@@ -114,9 +79,12 @@ apps/web/node_modules/.bin/supabase start
 docker compose up -d redis
 ```
 
-Reset disposable data only when needed:
+To reset disposable local data:
 
 ```bash
+set -a
+source .env.local
+set +a
 apps/web/node_modules/.bin/supabase db reset
 ```
 
@@ -147,7 +115,7 @@ bun run --cwd apps/web inngest
 
 Repeated `PUT /api/inngest` logs are normal sync traffic.
 
-Terminal 4 — web:
+Terminal 4 — Next.js:
 
 ```bash
 set -a
@@ -159,29 +127,12 @@ export NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY"
 bun run --cwd apps/web dev
 ```
 
-Open `http://localhost:3000/signup`. Google returns through Supabase, then
-Kusama requests the six-digit Resend code. Verified accounts skip OTP on later
-sign-ins. Password, magic-link, native email OTP, SMS, and anonymous login stay
-disabled.
+Open `http://localhost:3000/signup`, continue with Google, and enter the
+six-digit Resend code.
 
-### 4. Verify
+### 4. Optional local Stripe test
 
-```bash
-uv run --package kusama-api pytest apps/api/tests
-uv run --package kusama-api ruff check apps/api/src apps/api/tests
-apps/web/node_modules/.bin/supabase test db
-bun run --cwd apps/web typecheck
-bun run --cwd apps/web lint
-bun run --cwd apps/web build
-```
-
-Google `redirect_uri_mismatch` means its redirect URI does not exactly match
-`http://127.0.0.1:54321/auth/v1/callback`.
-
-### Optional: Stripe sandbox
-
-Install and authenticate the
-[Stripe CLI](https://docs.stripe.com/stripe-cli), then:
+Install the [Stripe CLI](https://docs.stripe.com/stripe-cli), then:
 
 ```bash
 export STRIPE_SECRET_KEY='sk_test_...'
@@ -192,58 +143,70 @@ stripe listen \
   --forward-to http://127.0.0.1:8000/billing/webhooks/stripe
 ```
 
-Add the printed price IDs and Stripe listener secret to the API environment:
+Put the printed price IDs and listener signing secret in `.env.local`, restart
+FastAPI, and use test card `4242 4242 4242 4242`.
 
-```text
-STRIPE_SECRET_KEY=sk_test_...
-STRIPE_PRICE_ID=price_...
-STRIPE_COMPUTE_PRICE_ID=price_...
-STRIPE_COMPUTE_METER_EVENT_NAME=kusama_compute_microusd
-STRIPE_WEBHOOK_SECRET=whsec_...
-STRIPE_LIVEMODE=false
+### 5. Validate
+
+```bash
+uv run --package kusama-api pytest apps/api/tests
+uv run --package kusama-api ruff check apps/api/src apps/api/tests
+apps/web/node_modules/.bin/supabase test db
+bun run --cwd apps/web typecheck
+bun run --cwd apps/web lint
+bun run --cwd apps/web build
 ```
 
-Restart FastAPI after exporting these values; a running process cannot read
-new shell variables. Keep the listener and Inngest Dev Server running.
-Use card `4242 4242 4242 4242`, then verify Settings updates to Pro and a short
-successful compute run reaches Stripe as a meter event.
+## Production: Vercel web and API
 
-### Optional: cloud Modal from local UI
+Follow this section once, from top to bottom.
 
-Modal cannot reach Docker-only Supabase. Use a disposable hosted Supabase
-project, deploy Modal to a `dev` environment, and point both local apps at it.
-For immediate callbacks, use an Inngest Cloud development environment and a
-public HTTPS FastAPI URL; Inngest Cloud cannot invoke localhost. Otherwise
-leave Modal's Inngest key unset and let the one-minute database reconciler
-detect completion.
+### 1. Decide the permanent URLs
 
-## Production
+Choose the URLs before configuring any provider:
 
-Complete these steps in order. First create a private worksheet:
+```text
+APP_URL=https://app.example.com
+API_URL=https://api.example.com
+```
+
+You may instead use unique generated URLs such as
+`https://kusama-web.vercel.app` and `https://kusama-api.vercel.app`. Use the
+same exact URLs everywhere, without trailing slashes.
+
+If using generated URLs, open Vercel's import form now and confirm both intended
+project names are accepted before continuing. Do not configure providers from
+guessed project URLs.
+
+Create the ignored production worksheet:
 
 ```bash
 test -f .env || cp deploy/api.env.example .env
 chmod 600 .env
 ```
 
-Fill it as each provider is configured. The root `.env` is ignored by Git.
-This is only a worksheet: copy its API values into Vercel rather than uploading
-the file.
+Replace every `example.com` and placeholder in `.env` as the following steps
+provide values. This file is a worksheet; Vercel does not read the root file
+automatically.
 
-The examples use `https://app.example.com` and `https://api.example.com`.
-Replace both everywhere with your real custom domains or generated Vercel URLs.
+Set the exact confirmed Google email that should receive the admin override:
 
-### 1. Supabase
+```text
+KUSAMA_ADMIN_EMAILS=rishavnandi2@gmail.com
+```
 
-Create a hosted project at
-[database.new](https://database.new). Open **Project Settings -> API Keys**
-(or **Connect**) and map its keys:
+Multiple admin emails are comma-separated.
 
-| Supabase value | Destination |
-| --- | --- |
-| Project URL | API `SUPABASE_URL`; web `NEXT_PUBLIC_SUPABASE_URL` |
-| Publishable/legacy anon key | API `SUPABASE_ANON_KEY`; web `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` |
-| Secret/service-role key | API and Modal only |
+### 2. Provision Supabase
+
+Create a project at [database.new](https://database.new). In
+**Project Settings -> API Keys** copy:
+
+| Supabase value              | Worksheet destinations                                      |
+| --------------------------- | ----------------------------------------------------------- |
+| Project URL                 | `SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_URL`                  |
+| Publishable/legacy anon key | `SUPABASE_ANON_KEY`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` |
+| Secret/service-role key     | `SUPABASE_SERVICE_ROLE_KEY`                                 |
 
 Apply migrations without seed data:
 
@@ -254,98 +217,163 @@ apps/web/node_modules/.bin/supabase db push --linked --dry-run
 apps/web/node_modules/.bin/supabase db push --linked
 ```
 
-In the Supabase dashboard configure **Authentication -> URL Configuration**:
+In Supabase **Authentication -> URL Configuration** set:
 
-- Site URL: `https://app.example.com`
-- Redirect URL: `https://app.example.com/auth/callback`
+```text
+Site URL: APP_URL
+Redirect URL: APP_URL/auth/callback
+```
 
-Create a production Google OAuth Web client:
+Create a production Google OAuth Web client in
+[Google Auth Platform](https://console.cloud.google.com/auth/clients):
 
-- Origin: `https://app.example.com`
-- Redirect URI: `https://PROJECT_REF.supabase.co/auth/v1/callback`
-- Scopes: `openid`, `userinfo.email`, `userinfo.profile`
-- Audience: External; publish the app before opening signup beyond test users.
+```text
+Authorized JavaScript origin: APP_URL
+Authorized redirect URI: https://PROJECT_REF.supabase.co/auth/v1/callback
+```
 
-Create the Google client in
-[Google Auth Platform](https://console.cloud.google.com/auth/clients), then
-enable Google in Supabase **Authentication -> Providers** using that client.
-Disable
-Email signup, SMS signup, and anonymous login. Do not expose the Google secret.
+Publish its External audience, then enable Google in Supabase
+**Authentication -> Providers**. Disable Email, SMS, and anonymous signup.
 
-After migrations, enable the **Custom Access Token** Postgres hook
-`public.email_otp_access_token_hook` under **Authentication -> Hooks**. Before
-OTP it issues database role `anon`; after OTP and session refresh it issues
-`authenticated`. The verification flag stays in protected `app_metadata`.
+In Supabase **Authentication -> Hooks**, enable the **Custom Access Token**
+Postgres hook `public.email_otp_access_token_hook`. Do this before inviting
+users.
 
-Enable backups and run Supabase security/performance advisors before launch.
+### 3. Collect provider credentials
 
-### 2. Resend
+This step only creates resources and fills `.env`; nothing is deployed yet.
 
-Open [Resend Domains](https://resend.com/domains), add a sending subdomain, and
-copy the displayed DNS records to your DNS provider. Wait for Verified, then
-create a key under **API Keys**:
+#### OpenAI
+
+Create a project API key and set:
+
+```text
+OPENAI_API_KEY=sk-...
+KUSAMA_AGENT_MODEL=openai:gpt-5.4-nano
+```
+
+#### Resend
+
+In [Resend Domains](https://resend.com/domains), verify a sending subdomain,
+then create an API key:
 
 ```text
 RESEND_API_KEY=re_...
-KUSAMA_EMAIL_FROM=Kusama <noreply@updates.example.com>
+KUSAMA_EMAIL_FROM="Kusama <noreply@updates.example.com>"
 KUSAMA_OTP_SECRET=<output of openssl rand -hex 32>
 ```
 
-Store these on FastAPI only. No Resend webhook is required. The
-`deliver-run-notifications` Inngest cron drains the durable Supabase outbox
-every two minutes. Sends are idempotent and failed rows are abandoned after
-five attempts.
+No Resend webhook is required. Inngest later drains the durable notification
+outbox.
 
-### 3. Upstash
+#### Upstash
 
-Create a Redis database in the
-[Upstash console](https://console.upstash.com/redis) near the API/Modal region.
-Open **Connect**, copy the Redis TLS URL (not REST URL/token), and place it in
-the API environment and Modal secret `kusama-redis`:
-
-```bash
-redis-cli -u "$REDIS_URL" ping
-```
-
-Expected: `PONG`. Use `rediss://`, not Upstash REST credentials.
-
-### 4. Inngest Cloud
-
-In the [Inngest dashboard](https://app.inngest.com), select the Production
-environment. Under **Manage**, create/copy an Event Key and copy the Signing
-Key:
-
-- FastAPI receives both as `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY`.
-- Modal secret `kusama-inngest` receives only the Event Key and
-  `INNGEST_EVENT_API_BASE=https://inn.gs`.
-
-After FastAPI is public, open **Apps -> Sync new app** and enter:
+Create Redis in the [Upstash console](https://console.upstash.com/redis), open
+**Connect**, and copy the TLS Redis URL:
 
 ```text
-https://api.example.com/api/inngest
+REDIS_URL=rediss://...
 ```
 
-Confirm app `kusama`, remote completion/reconciliation, ingestion, run,
-notification, and billing functions appear. Production does not run the
-Inngest Dev Server or an Inngest container.
+Use the Redis URL, not the REST URL/token.
 
-### 5. Modal and Composio
+#### Inngest Cloud
 
-Authenticate and create the environment:
+In the [Inngest dashboard](https://app.inngest.com), select Production. Under
+**Manage**, create/copy:
+
+```text
+INNGEST_EVENT_KEY=...
+INNGEST_SIGNING_KEY=signkey-prod-...
+INNGEST_EVENT_API_BASE=https://inn.gs
+```
+
+Do not sync the app yet; FastAPI is not public.
+
+#### Modal
+
+Create the production environment and token:
 
 ```bash
 uv run --package kusama-api modal token new
 uv run --package kusama-api modal environment create production
 ```
 
-Generate one connector key and use the same value on FastAPI and Modal:
+Put the token values in `.env`:
+
+```text
+MODAL_TOKEN_ID=...
+MODAL_TOKEN_SECRET=...
+MODAL_ENVIRONMENT=production
+KUSAMA_INGESTION_BACKEND=modal
+```
+
+Generate the connector encryption key:
 
 ```bash
 uv run --package kusama-api python -c \
   'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
 ```
 
-Create untracked files:
+Set its output as `KUSAMA_CREDENTIAL_KEY`.
+
+#### Composio
+
+Create a project at [Composio](https://platform.composio.dev). Create Google
+Drive and Gmail auth configs and use each redirect URI displayed by Composio.
+Fill:
+
+```text
+COMPOSIO_API_KEY=...
+COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID=...
+COMPOSIO_GMAIL_AUTH_CONFIG_ID=...
+```
+
+Keep the toolkit versions already present in the worksheet. Users connect their
+accounts from Kusama Settings.
+
+#### Stripe Sandbox
+
+Open the Stripe Sandbox's **Developers/Workbench -> API keys** and reveal its
+`sk_test_...` Secret key. The publishable key is not used by Kusama's hosted
+Checkout flow.
+
+Create the sandbox catalog:
+
+```bash
+export STRIPE_SECRET_KEY='sk_test_...'
+uv run --package kusama-api python scripts/setup-stripe-sandbox.py
+```
+
+Copy the JSON output to:
+
+```text
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PRICE_ID=<base_price_id>
+STRIPE_COMPUTE_PRICE_ID=<compute_price_id>
+STRIPE_COMPUTE_METER_EVENT_NAME=kusama_compute_microusd
+STRIPE_LIVEMODE=false
+```
+
+Still inside the same sandbox, create a webhook destination for
+`API_URL/billing/webhooks/stripe` with:
+
+```text
+customer.subscription.created
+customer.subscription.updated
+customer.subscription.deleted
+customer.subscription.paused
+customer.subscription.resumed
+```
+
+The API does not need to be live when the destination is created; no billing
+events exist yet. Reveal its `whsec_...` value and set
+`STRIPE_WEBHOOK_SECRET`. Configure the sandbox Customer Portal to allow
+cancellation but not arbitrary product switching.
+
+### 4. Deploy Modal compute
+
+Create these ignored files using values already collected:
 
 ```text
 .secrets/modal-supabase.env
@@ -362,243 +390,183 @@ Create untracked files:
   INNGEST_EVENT_API_BASE=https://inn.gs
 ```
 
-Publish and deploy:
+Publish the secrets and applications:
 
 ```bash
-uv run --package kusama-api modal secret create kusama-supabase --env production --from-dotenv .secrets/modal-supabase.env --force
-uv run --package kusama-api modal secret create kusama-redis --env production --from-dotenv .secrets/modal-redis.env --force
-uv run --package kusama-api modal secret create kusama-connectors --env production --from-dotenv .secrets/modal-connectors.env --force
-uv run --package kusama-api modal secret create kusama-composio --env production --from-dotenv .secrets/modal-composio.env --force
-uv run --package kusama-api modal secret create kusama-inngest --env production --from-dotenv .secrets/modal-inngest.env --force
+uv run --package kusama-api modal secret create kusama-supabase \
+  --env production --from-dotenv .secrets/modal-supabase.env --force
+uv run --package kusama-api modal secret create kusama-redis \
+  --env production --from-dotenv .secrets/modal-redis.env --force
+uv run --package kusama-api modal secret create kusama-connectors \
+  --env production --from-dotenv .secrets/modal-connectors.env --force
+uv run --package kusama-api modal secret create kusama-composio \
+  --env production --from-dotenv .secrets/modal-composio.env --force
+uv run --package kusama-api modal secret create kusama-inngest \
+  --env production --from-dotenv .secrets/modal-inngest.env --force
 cd apps/api
 uv run modal deploy -m kusama.modal_ingestion --env production
 uv run modal deploy -m kusama.modal_product --env production
 cd ../..
 ```
 
-FastAPI needs `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`,
-`MODAL_ENVIRONMENT=production`, and `KUSAMA_INGESTION_BACKEND=modal`.
+### 5. Deploy FastAPI on Vercel
 
-For Composio, create a project in the
-[Composio dashboard](https://platform.composio.dev), then create a Google Drive
-auth config under **Auth Configs**. Put its project key on FastAPI and in
-`kusama-composio`; set
-`COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID`. Gmail may use managed auth or
-`COMPOSIO_GMAIL_AUTH_CONFIG_ID`. Keep the checked-in toolkit versions until
-their input schemas are tested. Custom OAuth apps must use the redirect URI
-displayed by Composio for that auth config rather than a copied old URI. The key needs
-Tools read, Tool execution write, Sessions write, Connected Accounts
-read/write, and Auth Configs read. Users connect from Settings.
+Open [Add New Vercel Project](https://vercel.com/new), import this repository,
+and configure:
 
-### 6. Stripe Sandbox
+```text
+Project name: kusama-api
+Root Directory: apps/api
+Framework Preset: Other
+Build Command: empty
+Output Directory: empty
+Production branch: main
+```
 
-This hobby deployment permanently uses Stripe Sandbox. Checkout and webhook
-behavior are real, but no card network processes money. The web app does not
-need the sandbox publishable key because FastAPI creates hosted Checkout
-Sessions and returns their URL.
+Before clicking **Deploy**, expand **Environment Variables**, select
+**Production**, and add every server value from `.env` except:
 
-Free and Pro have identical features; capacity differs:
+```text
+API_DOMAIN
+NEXT_PUBLIC_SUPABASE_URL
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
+NEXT_PUBLIC_APP_URL
+NEXT_PUBLIC_API_URL
+```
 
-| Plan | Price | Owned workspaces | Active projects |
-| --- | ---: | ---: | ---: |
-| Free | $0 | 1 | 1 |
-| Pro | $20/month + compute | 5 | 5 |
-| Admin | Internal | Unlimited | Unlimited |
+The complete server groups are:
 
-Free allows 5 compute runs and 20 agent turns/day; Pro allows 100 runs and 250
-turns/day. Postgres enforces quotas; Modal enforces per-run timeouts.
+| Group                  | Variables                                             |
+| ---------------------- | ----------------------------------------------------- |
+| Origin                 | `WEB_URL`                                             |
+| Supabase               | URL, service-role key, anon/publishable key           |
+| Inngest                | Event key, signing key, event API base                |
+| Agent                  | OpenAI key and agent model                            |
+| Email                  | Resend key, sender, OTP secret                        |
+| Modal                  | Token pair, environment, backend, both app names      |
+| Connectors             | Redis URL, credential key, Composio values            |
+| Billing                | Stripe key, webhook secret, mode, prices, meter event |
+| Product                | Resource bounds and `KUSAMA_ADMIN_EMAILS`             |
+| Optional observability | Sentry and PostHog values                             |
 
-Open your sandbox's **Developers/Workbench -> API keys**, reveal the Secret key
-beginning with `sk_test_`, and create the catalog from the repository:
+Click **Deploy**, attach `API_URL` under **Settings -> Domains**, and enable
+Vercel system environment variables. Do not protect `/api/inngest`.
+
+Verify:
 
 ```bash
-export STRIPE_SECRET_KEY='sk_test_...'
-uv run --package kusama-api python scripts/setup-stripe-sandbox.py
+curl --fail API_URL/health
 ```
 
-The command creates or reuses:
+Expected: JSON with `"status":"ok"`.
 
-1. A `$20/month` Kusama Pro recurring price.
-2. Billing Meter `kusama_compute_microusd`.
-3. A monthly metered compute price.
-
-Copy `base_price_id` and `compute_price_id` from its JSON output.
-
-Set on FastAPI:
-
-```text
-STRIPE_SECRET_KEY=sk_test_...
-STRIPE_WEBHOOK_SECRET=whsec_...
-STRIPE_PRICE_ID=price_...
-STRIPE_COMPUTE_PRICE_ID=price_...
-STRIPE_COMPUTE_METER_EVENT_NAME=kusama_compute_microusd
-STRIPE_LIVEMODE=false
-```
-
-Inside the same sandbox, open **Workbench -> Webhooks**, create endpoint
-`https://api.example.com/billing/webhooks/stripe` for:
-
-```text
-customer.subscription.created
-customer.subscription.updated
-customer.subscription.deleted
-customer.subscription.paused
-customer.subscription.resumed
-```
-
-Reveal that endpoint's `whsec_...` signing secret; it is different from the API
-secret and from a local Stripe CLI listener secret. Configure the sandbox
-Customer Portal to allow cancellation but not arbitrary product switching.
-Kusama grants Pro only for the exact configured price pair. Successful paid
-runs are charged provider compute plus 5%; Free/admin and unsuccessful runs
-are not customer billed. In Sandbox, these charges are simulated. Insert new
-`compute_resource_prices` rows when rates change; never rewrite historical
-prices.
-
-Set `KUSAMA_ADMIN_EMAILS` on FastAPI to the small owner allowlist that should
-bypass quotas and customer billing.
-
-### 7. Deploy FastAPI on Vercel
-
-Yes: enter the API environment variables while importing this project, before
-the first deployment.
-
-1. Open [Add New Vercel Project](https://vercel.com/new) and import this
-   repository.
-2. Name it `kusama-api`.
-3. Set **Root Directory** to `apps/api`.
-4. Leave Framework Preset as **Other** and leave Build/Output commands empty.
-5. Expand **Environment Variables** and select **Production** for every value.
-6. Copy the API values from your private `.env` worksheet. Do not add
-   `API_DOMAIN` or any `NEXT_PUBLIC_*` value.
-7. Click **Deploy**.
-
-These are required for the complete API:
-
-| Group | Variables |
-| --- | --- |
-| Web/CORS | `WEB_URL` |
-| Supabase | `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY` |
-| Inngest Cloud | `INNGEST_EVENT_KEY`, `INNGEST_SIGNING_KEY`, `INNGEST_EVENT_API_BASE` |
-| Agent | `OPENAI_API_KEY`, `KUSAMA_AGENT_MODEL` |
-| Email/OTP | `RESEND_API_KEY`, `KUSAMA_EMAIL_FROM`, `KUSAMA_OTP_SECRET` |
-| Modal | `MODAL_TOKEN_ID`, `MODAL_TOKEN_SECRET`, `MODAL_ENVIRONMENT`, `KUSAMA_INGESTION_BACKEND`, `KUSAMA_MODAL_APP_NAME`, `KUSAMA_PRODUCT_MODAL_APP_NAME` |
-| Live logs/connectors | `REDIS_URL`, `KUSAMA_CREDENTIAL_KEY` |
-| Composio | `COMPOSIO_API_KEY`, `COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID`, optional Gmail config ID, and both toolkit versions |
-| Stripe | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_LIVEMODE`, both price IDs, and `STRIPE_COMPUTE_METER_EVENT_NAME` |
-| Owner | `KUSAMA_ADMIN_EMAILS` |
-
-Copy the resource-bound values from `deploy/api.env.example` too, or rely on
-their checked-in defaults. Do not set `INNGEST_DEV` in production.
-
-After deployment:
-
-1. Open **Settings -> Domains** and attach `api.example.com`, or keep the
-   generated `https://kusama-api.vercel.app` URL.
-2. Open **Settings -> Environment Variables** and confirm
-   `WEB_URL=https://app.example.com` (or the exact generated web URL).
-3. Enable Vercel system environment variables so health reports
-   `VERCEL_GIT_COMMIT_SHA`.
-4. Redeploy from **Deployments -> latest deployment -> Redeploy** after any
-   environment-variable change.
-5. Verify `https://api.example.com/health` returns status `ok`.
-
-Do not enable Deployment Protection for `/api/inngest`; Inngest Cloud must be
-able to reach it. The checked-in `apps/api/app.py` exports FastAPI, and
-`apps/api/pyproject.toml` selects Python 3.14. Regenerate
-`apps/api/requirements.txt` after Python dependency changes:
+The checked-in `apps/api/app.py` exports FastAPI and `pyproject.toml` selects
+Python 3.14. After dependency changes regenerate:
 
 ```bash
 uv export --package kusama-api --no-dev --no-emit-package kusama-api \
   --no-hashes --output-file apps/api/requirements.txt
 ```
 
-### 8. Deploy web on Vercel
+### 6. Deploy Next.js on Vercel
 
-Import the same repository again as a separate project:
+Import the same repository again as a separate Vercel project:
 
-1. Name it `kusama-web`.
-2. Set **Root Directory** to `apps/web`.
-3. Keep Framework Preset **Next.js**.
-4. Set Install Command to `bun install --frozen-lockfile` and Build Command to
-   `bun run build`.
-5. Before clicking **Deploy**, add only these four **Production** variables:
+```text
+Project name: kusama-web
+Root Directory: apps/web
+Framework Preset: Next.js
+Install Command: bun install --frozen-lockfile
+Build Command: bun run build
+Production branch: main
+```
+
+Before clicking **Deploy**, add only these **Production** variables:
 
 ```text
 NEXT_PUBLIC_SUPABASE_URL=https://PROJECT_REF.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=...
-NEXT_PUBLIC_APP_URL=https://app.example.com
-NEXT_PUBLIC_API_URL=https://api.example.com
+NEXT_PUBLIC_APP_URL=APP_URL
+NEXT_PUBLIC_API_URL=API_URL
 ```
 
-6. Click **Deploy**, then attach `app.example.com` under
-   **Settings -> Domains**.
-7. Put the final web URL in the API project's `WEB_URL`, update Supabase and
-   Google redirect configuration to that same URL, and redeploy the API.
+Click **Deploy** and attach `APP_URL` under **Settings -> Domains**. Do not put
+the Supabase service-role key or any API secret in this project.
 
-Use exact URLs without trailing slashes. Do not copy API secrets into the web
-project. Add Preview variables only when a separate preview Supabase/backend
-exists; otherwise previews should not mutate production data.
+Add Preview variables only when Preview uses separate backend resources;
+otherwise Preview should not mutate production data.
 
-### 9. GitHub deployment workflow
+### 7. Connect Inngest to the deployed API
 
-The `deploy-production` workflow applies migrations, deploys Modal, deploys
-the VPS when selected, verifies health, and syncs Inngest. Vercel deployments
-come from Git integration.
+In the Inngest Production environment open **Apps -> Sync new app** and enter:
 
-Open the repository on GitHub, then **Settings -> Secrets and variables ->
-Actions -> Secrets**. Add:
+```text
+API_URL/api/inngest
+```
 
-| Secret | Where to obtain it |
-| --- | --- |
-| `SUPABASE_ACCESS_TOKEN` | Supabase account **Access Tokens** |
-| `SUPABASE_DB_PASSWORD` | Database password chosen when the project was created |
-| `SUPABASE_PROJECT_ID` | Project ref from Supabase **Project Settings -> General** |
-| `MODAL_TOKEN_ID` | Output/environment from `modal token new` |
-| `MODAL_TOKEN_SECRET` | Output/environment from `modal token new` |
-| `INNGEST_API_KEY` | Inngest profile menu **API Keys** |
+Confirm app `kusama` and its ingestion, run, reconciliation, notification, and
+billing functions appear. Production does not run an Inngest container or the
+local Dev Server.
+
+### 8. Configure GitHub deployment automation
+
+Vercel deploys both projects through Git integration. The
+`deploy-production` workflow applies Supabase migrations, deploys Modal, waits
+for the matching API commit, and syncs Inngest.
+
+In GitHub open **Settings -> Secrets and variables -> Actions -> Secrets**:
+
+| Secret                  | Source                           |
+| ----------------------- | -------------------------------- |
+| `SUPABASE_ACCESS_TOKEN` | Supabase account Access Tokens   |
+| `SUPABASE_DB_PASSWORD`  | Hosted project database password |
+| `SUPABASE_PROJECT_ID`   | Supabase project ref             |
+| `MODAL_TOKEN_ID`        | Modal token                      |
+| `MODAL_TOKEN_SECRET`    | Modal token                      |
+| `INNGEST_API_KEY`       | Inngest profile -> API Keys      |
 
 On the **Variables** tab add:
 
 ```text
-API_BASE_URL=https://api.example.com
+API_BASE_URL=API_URL
 API_DEPLOYMENT_TARGET=vercel
 ```
 
-Use `API_DEPLOYMENT_TARGET=vps` and also add `VPS_SSH_HOST`, `VPS_SSH_USER`,
-`VPS_SSH_PRIVATE_KEY`, and `VPS_SSH_KNOWN_HOSTS` for the Oracle target.
-`VPS_SSH_HOST` is the public IP, `VPS_SSH_USER` is normally `ubuntu`,
-`VPS_SSH_PRIVATE_KEY` is the full private-key file contents, and generate
-`VPS_SSH_KNOWN_HOSTS` locally with:
+### 9. Confirm the admin account
 
-```bash
-ssh-keyscan -H VPS_PUBLIC_IP
-```
+Sign in with the Google email placed in `KUSAMA_ADMIN_EMAILS` and complete its
+Resend OTP. On the first authenticated API request, Kusama grants the reversible
+admin override and unlimited product quotas. Settings should show
+**Unlimited admin account**.
 
-### 10. Smoke test and rollback
+### 10. Smoke test
 
-1. `/health` returns 200 and Inngest lists all functions.
-2. A new Google account completes Resend OTP and receives Free limits.
-3. A small CSV reaches Ready without refresh; chat and SQL work.
-4. A tiny training run produces logs, model, prediction, and metered runtime.
-5. Promotion/rollback statuses update without refresh.
-6. Drive import and Gmail delivery work through disposable connections.
-7. Stripe test Checkout grants Pro; portal cancellation restores Free.
-8. Resend sends analysis and model completion messages.
+1. `API_URL/health` returns 200 with the current Vercel commit.
+2. Inngest lists all Kusama functions.
+3. A new Google account completes the Resend OTP.
+4. A small CSV reaches Ready without refreshing.
+5. Dataset chat and SQL return grounded results.
+6. A tiny training run streams logs and creates a model.
+7. Promotion and rollback update without refreshing.
+8. Drive import and Gmail delivery work through disposable connections.
+9. Stripe Sandbox Checkout grants Pro and cancellation restores Free.
+10. Resend delivers analysis and model-completion notifications.
 
-For Vercel, promote/redeploy its previous production deployment. For VPS,
-manually run `deploy production` with the previous full `main` commit SHA in
-the `revision` input. Fix database schema with a new compensating migration;
-never edit an applied migration. See [operations.md](operations.md) for
-incidents and data recovery.
+### 11. Redeploy and rollback
+
+Environment-variable changes apply only to new deployments. In Vercel use
+**Deployments -> latest deployment -> Redeploy** after changing a value.
+
+To roll back application code, open the previous known-good Vercel deployment
+and promote it to Production. Fix database schema with a new compensating
+migration; never edit an applied migration. See
+[operations.md](operations.md) for incidents and data recovery.
 
 ## Optional: deploy FastAPI on an Oracle VPS
 
-Skip this section when FastAPI is on Vercel. To switch later, reserve a public
-IP, allow TCP 22 from your IP and 80/443 publicly, and point the API domain at
-the VPS. Install Docker Engine and Compose using
-[Docker's Ubuntu instructions](https://docs.docker.com/engine/install/ubuntu/),
-then:
+Skip this section when FastAPI is on Vercel. Install Docker Engine and Compose
+using [Docker's Ubuntu instructions](https://docs.docker.com/engine/install/ubuntu/),
+clone the repository, and copy the same worksheet:
 
 ```bash
 ssh -i ~/.ssh/oracle-kusama.key ubuntu@VPS_PUBLIC_IP
@@ -609,7 +577,7 @@ cp /opt/kusama/repo/deploy/api.env.example /opt/kusama/.env
 chmod 600 /opt/kusama/.env
 ```
 
-Fill `/opt/kusama/.env`, including `API_DOMAIN`, then start:
+Fill `/opt/kusama/.env`, including `API_DOMAIN`, then:
 
 ```bash
 cd /opt/kusama/repo
@@ -618,11 +586,30 @@ docker compose --env-file /opt/kusama/.env \
 curl --fail https://api.example.com/health
 ```
 
-Set GitHub `API_DEPLOYMENT_TARGET=vps` and add the four VPS SSH secrets described
-above. Do not leave a second FastAPI production deployment active on Vercel.
+Set GitHub `API_DEPLOYMENT_TARGET=vps` and add `VPS_SSH_HOST`, `VPS_SSH_USER`,
+`VPS_SSH_PRIVATE_KEY`, and `VPS_SSH_KNOWN_HOSTS`. Do not leave a second
+production FastAPI deployment active on Vercel.
+
+## Environment destination reference
+
+| Value                        | FastAPI Vercel      | Web Vercel                             | Modal               |
+| ---------------------------- | ------------------- | -------------------------------------- | ------------------- |
+| Supabase URL                 | `SUPABASE_URL`      | `NEXT_PUBLIC_SUPABASE_URL`             | `kusama-supabase`   |
+| Supabase publishable key     | `SUPABASE_ANON_KEY` | `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | —                   |
+| Supabase service-role key    | Yes                 | Never                                  | `kusama-supabase`   |
+| Inngest Event Key            | Yes                 | Never                                  | `kusama-inngest`    |
+| Inngest Signing Key          | Yes                 | Never                                  | Never               |
+| Upstash Redis URL            | Yes                 | Never                                  | `kusama-redis`      |
+| Modal token                  | Yes                 | Never                                  | —                   |
+| OpenAI/Resend/Stripe secrets | Yes                 | Never                                  | Never               |
+| Credential encryption key    | Yes                 | Never                                  | `kusama-connectors` |
+| Composio API key             | Yes                 | Never                                  | `kusama-composio`   |
 
 ## References
 
+- [Vercel monorepos](https://vercel.com/docs/monorepos)
+- [Vercel environment variables](https://vercel.com/docs/environment-variables)
+- [Vercel FastAPI](https://vercel.com/docs/frameworks/backend/fastapi)
 - [Supabase Google login](https://supabase.com/docs/guides/auth/social-login/auth-google)
 - [Supabase redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)
 - [Supabase custom access-token hook](https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook)
@@ -631,5 +618,3 @@ above. Do not leave a second FastAPI production deployment active on Vercel.
 - [Modal environments](https://modal.com/docs/guide/environments)
 - [Upstash Redis](https://upstash.com/docs/redis/overall/getstarted)
 - [Stripe meters](https://docs.stripe.com/billing/subscriptions/usage-based/meters/configure)
-- [Vercel monorepos](https://vercel.com/docs/monorepos)
-- [Docker on Ubuntu](https://docs.docker.com/engine/install/ubuntu/)
