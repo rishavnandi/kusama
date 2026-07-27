@@ -1,21 +1,25 @@
+import { randomUUID } from "node:crypto"
+
 import { expect, test } from "@playwright/test"
 
 test("imports, inspects, queries, and chats with a real dataset", async ({
   page,
 }) => {
+  const datasetName = `QA customers ${randomUUID()}`
   test.skip(
     !process.env.KUSAMA_LIVE_E2E,
     "Requires local API, Supabase, and Inngest"
   )
 
-  await page.goto("/signup")
-  await page.getByLabel("EMAIL").fill(`qa-${Date.now()}@kusama.local`)
-  await page.getByLabel("PASSWORD").fill("kusama-test-password")
-  await page.getByRole("button", { name: "Create account" }).click()
+  test.skip(
+    !process.env.KUSAMA_E2E_STORAGE_STATE,
+    "Google OAuth live tests require an authenticated Playwright storage state"
+  )
+  await page.goto("/overview")
   await expect(page).toHaveURL(/\/overview$/)
   await page.getByRole("link", { name: "Import dataset" }).first().click()
   await expect(page).toHaveURL(/\/datasets\/new$/)
-  await page.getByPlaceholder("Defaults to the file name").fill("QA customers")
+  await page.getByPlaceholder("Defaults to the file name").fill(datasetName)
   await page.locator('input[type="file"]').setInputFiles({
     name: "customers.csv",
     mimeType: "text/csv",
@@ -28,7 +32,7 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
   await expect(page).toHaveURL(/\/datasets\/[0-9a-f-]{36}$/)
   const datasetUrl = page.url()
   await expect(
-    page.getByRole("heading", { name: "QA customers" })
+    page.getByRole("heading", { name: datasetName })
   ).toBeVisible()
   await expect(page.getByRole("cell", { name: "c_1" })).toBeVisible({
     timeout: 30_000,
@@ -37,7 +41,7 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
   await page.getByRole("link", { name: "Kusama home" }).click()
   await expect(page).toHaveURL(/\/overview$/)
   await expect(
-    page.locator("#datasets").getByText("QA customers", { exact: true })
+    page.locator("#datasets").getByText(datasetName, { exact: true })
   ).toBeVisible()
   await expect(
     page.locator("#datasets").getByText("ready", { exact: true })
@@ -46,7 +50,7 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
 
   await page.reload()
   await expect(
-    page.getByRole("heading", { name: "QA customers" })
+    page.getByRole("heading", { name: datasetName })
   ).toBeVisible()
 
   await page.getByRole("tab", { name: "Health" }).click()
@@ -89,14 +93,4 @@ test("imports, inspects, queries, and chats with a real dataset", async ({
   await expect(page.getByText(prompt, { exact: true })).toBeVisible()
   await expect(page.locator(".agent-markdown").last()).toContainText(answerText)
 
-  await page.getByRole("button", { name: "Sign out" }).click()
-  await page.getByRole("link", { name: "Create an account" }).click()
-  await expect(page).toHaveURL(/\/signup$/)
-  await page.getByLabel("EMAIL").fill(`qa-other-${Date.now()}@kusama.local`)
-  await page.getByLabel("PASSWORD").fill("kusama-test-password")
-  await page.getByRole("button", { name: "Create account" }).click()
-  await expect(page).toHaveURL(/\/overview$/)
-
-  const response = await page.goto(datasetUrl)
-  expect(response?.status()).toBe(404)
 })

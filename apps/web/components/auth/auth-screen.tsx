@@ -4,12 +4,12 @@ import type { AuthState } from "@/app/auth/actions"
 
 export function AuthScreen({
   action,
-  mode,
+  intent = "login",
 }: {
   action: (state: AuthState, data: FormData) => Promise<AuthState>
-  mode: "login" | "signup"
+  intent?: "login" | "signup"
 }) {
-  const isLogin = mode === "login"
+  const isLogin = intent === "login"
   return (
     <main className="grid min-h-svh place-items-center bg-background p-4">
       <section className="w-full max-w-md border bg-background">
@@ -32,9 +32,9 @@ export function AuthScreen({
           <p className="mt-2 mb-7 text-sm leading-6 text-muted-foreground">
             {isLogin
               ? "Continue to your private datasets and model workspace."
-              : "Use an email and password. Confirm your email before signing in."}
+              : "Create your workspace securely with your Google account."}
           </p>
-          <AuthForm action={action} mode={mode} />
+          <AuthForm action={action} next={isLogin ? "/overview" : "/datasets/new"} />
         </div>
       </section>
     </main>

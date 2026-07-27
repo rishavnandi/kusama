@@ -36,9 +36,11 @@ from kusama.store import (
     get_run_for_execution,
     expire_remote_execution,
     list_expired_remote_executions,
+    list_pending_dataset_dispatches,
     list_pending_remote_cancellations,
     list_remote_completion_outbox,
     list_pending_run_dispatches,
+    mark_dataset_dispatched,
     mark_run_dispatched,
     mark_dataset_ingestion_failed,
     prepare_transform_run,
@@ -352,6 +354,40 @@ async def reconcile_run_dispatches(ctx: inngest.Context) -> dict[str, int]:
         await ctx.step.run(
             f"dispatch-{run['id']}",
             lambda run=run: dispatch(run),
+        )
+    return {"dispatched": len(pending)}
+
+
+@inngest_client.create_function(
+    fn_id="reconcile-dataset-dispatches",
+    name="Reconcile pending dataset dispatches",
+    trigger=inngest.TriggerCron(cron="*/1 * * * *"),
+    retries=PROCESS_RETRIES,
+    concurrency=[inngest.Concurrency(limit=1)],
+)
+async def reconcile_dataset_dispatches(ctx: inngest.Context) -> dict[str, int]:
+    pending = await ctx.step.run(
+        "load-pending-datasets",
+        lambda: asyncio.to_thread(list_pending_dataset_dispatches),
+    )
+
+    async def dispatch(dataset: dict) -> None:
+        actor_id = dataset.get("created_by")
+        if not actor_id:
+            await asyncio.to_thread(
+                mark_dataset_ingestion_failed,
+                str(dataset["id"]),
+                DATASET_FAILURE_MESSAGE,
+                "actor_deleted",
+            )
+            return
+        await enqueue_dataset(str(dataset["id"]), str(actor_id))
+        await asyncio.to_thread(mark_dataset_dispatched, str(dataset["id"]))
+
+    for dataset in pending:
+        await ctx.step.run(
+            f"dispatch-{dataset['id']}",
+            lambda dataset=dataset: dispatch(dataset),
         )
     return {"dispatched": len(pending)}
 
@@ -693,6 +729,7 @@ async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
 functions = [
     process_dataset,
     finalize_dataset_failure,
+    reconcile_dataset_dispatches,
     reconcile_run_dispatches,
     process_run,
     finalize_run_failure,

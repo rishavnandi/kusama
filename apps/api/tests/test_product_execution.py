@@ -6,6 +6,57 @@ from kusama import product_execution
 
 
 @pytest.mark.anyio
+async def test_model_registration_builds_valid_json_schemas(monkeypatch):
+    monkeypatch.setattr(
+        product_execution,
+        "_registration_experiment",
+        lambda _run: {
+            "task": "binary_classification",
+            "target_column": "churned",
+            "config": {
+                "feature_columns": ["age", "segment"],
+                "excluded_columns": ["segment"],
+            },
+            "dataset_versions": {
+                "dataset_columns": [
+                    {
+                        "name": "age",
+                        "data_type": "BIGINT",
+                        "null_percentage": 0,
+                    },
+                    {
+                        "name": "segment",
+                        "data_type": "VARCHAR",
+                        "null_percentage": 2,
+                    },
+                    {
+                        "name": "churned",
+                        "data_type": "BOOLEAN",
+                        "null_percentage": 0,
+                    },
+                ]
+            },
+        },
+    )
+    run = {
+        "id": "run-1",
+        "actor_id": "user-1",
+        "project_id": "project-1",
+        "command_type": "model.register",
+        "command_payload": {"experiment_id": "experiment-1"},
+    }
+
+    result = await product_execution.execute_remote_product(run)
+
+    assert result["input_schema"]["properties"] == {
+        "age": {"type": "integer"},
+    }
+    assert result["input_schema"]["required"] == ["age"]
+    assert result["output_schema"]["properties"]["prediction"]["type"] == "boolean"
+    assert product_execution._json_schema_type("INTERVAL") == "string"
+
+
+@pytest.mark.anyio
 async def test_connector_action_executes_without_modal(monkeypatch):
     executed = []
     monkeypatch.setattr(

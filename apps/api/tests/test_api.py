@@ -3,8 +3,8 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 
-from kusama import api, operations
-from kusama.auth import authenticated_user_id
+from kusama import api, email_verification, operations
+from kusama.auth import authenticated_google_user, authenticated_user_id
 from kusama.store import (
     DatasetNotFoundError,
     WorkspaceNotFoundError,
@@ -19,6 +19,12 @@ VERSION_ID = "50000000-0000-0000-0000-000000000001"
 @pytest.fixture
 def client():
     api.app.dependency_overrides[authenticated_user_id] = lambda: USER_ID
+    api.app.dependency_overrides[authenticated_google_user] = lambda: SimpleNamespace(
+        id=USER_ID,
+        email="owner@example.com",
+        email_confirmed_at="2026-07-26T00:00:00Z",
+        app_metadata={"provider": "google"},
+    )
     yield TestClient(api.app)
     api.app.dependency_overrides.clear()
 
@@ -719,6 +725,258 @@ def test_billing_status_does_not_expose_stripe_identifiers(monkeypatch, client):
         }
         & response.json().keys()
     )
+
+
+def test_account_email_otp_is_hashed_and_sent_with_idempotency(
+    monkeypatch, client
+):
+    rpc_calls = []
+    emails = []
+
+    class Query:
+        def execute(self):
+            return SimpleNamespace(data="issued")
+
+    class Client:
+        def rpc(self, name, values):
+            rpc_calls.append((name, values))
+            return Query()
+
+    monkeypatch.setattr(email_verification, "get_client", Client)
+    monkeypatch.setattr(email_verification.resend, "api_key", "re_test")
+    monkeypatch.setenv("KUSAMA_OTP_SECRET", "x" * 32)
+    monkeypatch.setattr(
+        email_verification.secrets,
+        "randbelow",
+        lambda _limit: 123456,
+    )
+    monkeypatch.setattr(
+        email_verification.resend.Emails,
+        "send",
+        lambda **values: emails.append(values) or SimpleNamespace(id="email-1"),
+    )
+
+    response = client.post("/auth/email-verification/send")
+
+    assert response.status_code == 200
+    assert response.json()["status"] == "sent"
+    assert rpc_calls[0][0] == "issue_account_email_otp"
+    assert rpc_calls[0][1]["p_code_hash"] != "123456"
+    assert len(rpc_calls[0][1]["p_code_hash"]) == 64
+    assert "123456" in emails[0]["params"]["html"]
+    assert emails[0]["options"]["idempotency_key"].startswith(
+        f"email-verification/{USER_ID}/"
+    )
+
+
+def test_failed_account_otp_email_releases_the_cooldown(monkeypatch, client):
+    rpc_calls = []
+
+    class Query:
+        def __init__(self, data):
+            self.data = data
+
+        def execute(self):
+            return SimpleNamespace(data=self.data)
+
+    class Client:
+        def rpc(self, name, values):
+            rpc_calls.append((name, values))
+            return Query("issued" if name == "issue_account_email_otp" else True)
+
+    monkeypatch.setattr(email_verification, "get_client", Client)
+    monkeypatch.setattr(email_verification.resend, "api_key", "re_test")
+    monkeypatch.setenv("KUSAMA_OTP_SECRET", "x" * 32)
+
+    def reject_email(**_values):
+        raise RuntimeError("rejected")
+
+    monkeypatch.setattr(
+        email_verification.resend.Emails,
+        "send",
+        reject_email,
+    )
+
+    response = client.post("/auth/email-verification/send")
+
+    assert response.status_code == 503
+    assert [name for name, _values in rpc_calls] == [
+        "issue_account_email_otp",
+        "release_account_email_otp",
+    ]
+    assert (
+        rpc_calls[0][1]["p_code_hash"]
+        == rpc_calls[1][1]["p_code_hash"]
+    )
+
+
+def test_account_email_otp_verification_updates_app_metadata(
+    monkeypatch, client
+):
+    updates = []
+
+    class Query:
+        def execute(self):
+            return SimpleNamespace(data=True)
+
+    class Admin:
+        def update_user_by_id(self, user_id, attributes):
+            updates.append((user_id, attributes))
+
+    class Client:
+        auth = SimpleNamespace(admin=Admin())
+
+        def rpc(self, _name, _values):
+            return Query()
+
+    monkeypatch.setattr(email_verification, "get_client", Client)
+    monkeypatch.setenv("KUSAMA_OTP_SECRET", "x" * 32)
+
+    response = client.post(
+        "/auth/email-verification/verify",
+        json={"code": "123456"},
+    )
+
+    assert response.json() == {"status": "verified"}
+    assert updates == [
+        (
+            USER_ID,
+            {
+                "app_metadata": {
+                    "provider": "google",
+                    "email_otp_verified": True,
+                }
+            },
+        )
+    ]
+
+
+def test_run_notifications_use_resend_idempotency_and_completion_copy(
+    monkeypatch,
+):
+    emails = []
+    updates = []
+    failures = []
+    outbox = [
+        {
+            "id": "notification-malformed",
+            "user_id": USER_ID,
+            "template": "run_failed",
+            "payload": {},
+            "delivery_attempts": 0,
+        },
+        {
+            "id": "notification-poison",
+            "user_id": USER_ID,
+            "template": "run_failed",
+            "payload": {"command_type": "model.register"},
+            "delivery_attempts": 0,
+        },
+        {
+            "id": "notification-1",
+            "user_id": USER_ID,
+            "template": "run_succeeded",
+            "payload": {"command_type": "analysis.python"},
+            "delivery_attempts": 0,
+        },
+        {
+            "id": "notification-2",
+            "user_id": USER_ID,
+            "template": "run_succeeded",
+            "payload": {"command_type": "training.start"},
+            "delivery_attempts": 0,
+        },
+        {
+            "id": "notification-3",
+            "user_id": USER_ID,
+            "template": "run_cancelled",
+            "payload": {"command_type": "analysis.sql"},
+            "delivery_attempts": 0,
+        },
+    ]
+
+    class Table:
+        def __init__(self):
+            self.values = None
+
+        def select(self, *_args):
+            return self
+
+        def is_(self, *_args):
+            return self
+
+        def order(self, *_args):
+            return self
+
+        def limit(self, *_args):
+            return self
+
+        def update(self, values):
+            self.values = values
+            return self
+
+        def eq(self, *_args):
+            return self
+
+        def execute(self):
+            if self.values:
+                updates.append(self.values)
+                return SimpleNamespace(data=True)
+            return SimpleNamespace(data=outbox)
+
+    class Admin:
+        def get_user_by_id(self, _user_id):
+            return SimpleNamespace(
+                user=SimpleNamespace(email="owner@example.com")
+            )
+
+    class Client:
+        auth = SimpleNamespace(admin=Admin())
+
+        def table(self, _name):
+            return Table()
+
+        def rpc(self, name, values):
+            failures.append((name, values))
+            return SimpleNamespace(execute=lambda: SimpleNamespace(data=1))
+
+    monkeypatch.setattr(operations, "get_client", Client)
+    monkeypatch.setattr(operations.resend, "api_key", "re_test")
+
+    def send_email(**values):
+        if values["params"]["subject"] == "Kusama run failed":
+            raise RuntimeError("permanent recipient rejection")
+        emails.append(values)
+        return SimpleNamespace(id="email-1")
+
+    monkeypatch.setattr(
+        operations.resend.Emails,
+        "send",
+        send_email,
+    )
+
+    assert operations.deliver_pending_notifications() == 3
+    assert [email["params"]["subject"] for email in emails] == [
+        "Kusama analysis complete",
+        "Kusama model build complete",
+        "Kusama analysis cancelled",
+    ]
+    assert [email["options"]["idempotency_key"] for email in emails] == [
+        "run-notification/notification-1",
+        "run-notification/notification-2",
+        "run-notification/notification-3",
+    ]
+    assert failures == [
+        (
+            "record_notification_delivery_failure",
+            {
+                "p_notification_id": "notification-poison",
+                "p_error": "Transactional email delivery failed.",
+            },
+        )
+    ]
+    assert len(updates) == 4
+    assert updates[0]["last_error"] == "Notification content is invalid."
 
 
 def test_compute_usage_outbox_reports_idempotent_meter_event(monkeypatch):

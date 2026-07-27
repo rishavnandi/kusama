@@ -1,0 +1,2 @@
+alter table public.prediction_events
+  validate constraint prediction_events_prediction_api_key_id_fkey;

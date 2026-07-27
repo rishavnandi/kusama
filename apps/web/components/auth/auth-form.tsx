@@ -1,51 +1,23 @@
 "use client"
 
-import Link from "next/link"
 import { useActionState } from "react"
 
 import type { AuthState } from "@/app/auth/actions"
 import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 
 export function AuthForm({
   action,
-  mode,
+  next = "/overview",
 }: {
   action: (state: AuthState, data: FormData) => Promise<AuthState>
-  mode: "login" | "signup"
+  next?: string
 }) {
   const [state, formAction, pending] = useActionState(action, undefined)
-  const isLogin = mode === "login"
 
   return (
     <form action={formAction} className="space-y-5">
-      <label className="block">
-        <span className="mb-2 block font-mono text-[10px] text-muted-foreground">
-          EMAIL
-        </span>
-        <Input
-          name="email"
-          type="email"
-          autoComplete="email"
-          required
-          disabled={pending || Boolean(state?.message)}
-          placeholder="you@example.com"
-        />
-      </label>
-      <label className="block">
-        <span className="mb-2 block font-mono text-[10px] text-muted-foreground">
-          PASSWORD
-        </span>
-        <Input
-          name="password"
-          type="password"
-          autoComplete={isLogin ? "current-password" : "new-password"}
-          minLength={6}
-          required
-          disabled={pending || Boolean(state?.message)}
-        />
-      </label>
+      <input type="hidden" name="next" value={next} />
       {state?.error && (
         <p
           role="alert"
@@ -54,41 +26,25 @@ export function AuthForm({
           {state.error}
         </p>
       )}
-      {state?.message && (
-        <p
-          role="status"
-          aria-live="polite"
-          className="border border-primary/40 p-3 text-xs text-primary"
-        >
-          {state.message}
-        </p>
-      )}
       <Button
         type="submit"
         className="w-full"
-        disabled={pending || Boolean(state?.message)}
+        disabled={pending}
       >
         {pending ? (
           <MatrixGlyph name="sparkle" size={16} animated />
         ) : (
-          <MatrixGlyph name="arrow" size={16} />
+          <span
+            aria-hidden="true"
+            className="grid size-4 place-items-center border border-current font-mono text-[10px]"
+          >
+            G
+          </span>
         )}
-        {pending
-          ? "Working…"
-          : state?.message
-            ? "Confirmation sent"
-            : isLogin
-              ? "Sign in"
-              : "Create account"}
+        {pending ? "Opening Google…" : "Continue with Google"}
       </Button>
-      <p className="text-center text-xs text-muted-foreground">
-        {isLogin ? "New to Kusama?" : "Already have an account?"}{" "}
-        <Link
-          href={isLogin ? "/signup" : "/login"}
-          className="text-primary hover:underline"
-        >
-          {isLogin ? "Create an account" : "Sign in"}
-        </Link>
+      <p className="text-center text-xs leading-5 text-muted-foreground">
+        New Google accounts create a Kusama workspace automatically.
       </p>
     </form>
   )

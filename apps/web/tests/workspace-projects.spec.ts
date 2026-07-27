@@ -1,18 +1,18 @@
 import { expect, test } from "@playwright/test"
 
-test("provisions first-run context and enforces free account limits", async ({
+const limitStorageState = process.env.KUSAMA_LIMIT_E2E_STORAGE_STATE
+test.use({ storageState: limitStorageState })
+
+test("enforces free account limits for a seeded account", async ({
   page,
 }) => {
   test.skip(!process.env.KUSAMA_LIVE_E2E, "Requires local API and Supabase")
+  test.skip(
+    !limitStorageState,
+    "Requires a seeded account at the free workspace and project limits"
+  )
 
-  const email = `projects-${Date.now()}@kusama.local`
-  const password = "kusama-test-password"
-
-  await page.goto("/signup")
-  await page.getByLabel("EMAIL").fill(email)
-  await page.getByLabel("PASSWORD").fill(password)
-  await page.getByRole("button", { name: "Create account" }).click()
-
+  await page.goto("/overview")
   await expect(page).toHaveURL(/\/overview$/)
   await expect(
     page.getByRole("heading", { name: "Personal project" })

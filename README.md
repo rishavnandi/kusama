@@ -16,6 +16,21 @@ Requirements: Bun, uv, Docker, and Chrome.
 ```bash
 bun install --cwd apps/web
 uv sync --package kusama-api
+```
+
+Create a Google OAuth Web client for local development. Add
+`http://localhost:3000` as an authorized JavaScript origin and
+`http://127.0.0.1:54321/auth/v1/callback` as an authorized redirect URI, then
+export its credentials before starting or resetting Supabase:
+
+```bash
+export SUPABASE_AUTH_GOOGLE_CLIENT_ID=replace-with-google-client-id
+export SUPABASE_AUTH_GOOGLE_SECRET=replace-with-google-client-secret
+```
+
+Then start local infrastructure:
+
+```bash
 apps/web/node_modules/.bin/supabase start
 docker compose up -d redis
 ```
@@ -31,6 +46,8 @@ INNGEST_DEV=1 \
 KUSAMA_INGESTION_BACKEND=local \
 OPENAI_API_KEY="$OPENAI_API_KEY" \
 REDIS_URL=redis://localhost:6379/0 \
+RESEND_API_KEY="$RESEND_API_KEY" \
+KUSAMA_OTP_SECRET="$KUSAMA_OTP_SECRET" \
 uv run --package kusama-api uvicorn kusama.api:app --reload
 ```
 
@@ -46,13 +63,18 @@ Start the web app in another terminal:
 eval "$(apps/web/node_modules/.bin/supabase status -o env)"
 NEXT_PUBLIC_SUPABASE_URL="$API_URL" \
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY="$PUBLISHABLE_KEY" \
+NEXT_PUBLIC_APP_URL=http://localhost:3000 \
 NEXT_PUBLIC_API_URL=http://localhost:8000 \
 bun run --cwd apps/web dev
 ```
 
-Open [http://localhost:3000/signup](http://localhost:3000/signup), create an
-account, and continue to the private dataset workspace. Local Supabase is
-configured with email confirmation disabled.
+Set `RESEND_API_KEY` and a stable random `KUSAMA_OTP_SECRET` of at least 32
+characters before starting the API. `KUSAMA_EMAIL_FROM` is optional locally:
+Resend's `onboarding@resend.dev` sender is sufficient for an owner-only smoke
+test. Production requires a sender on a Resend-verified domain. Open
+[http://localhost:3000/signup](http://localhost:3000/signup), continue with
+Google, and enter the six-digit email code. Password and email-link
+authentication are intentionally disabled.
 Uploads are capped at 50 MiB. Inngest normalizes and profiles them in the
 background; the dataset page updates when processing finishes. Set
 `KUSAMA_AGENT_MODEL` to override the default `openai:gpt-5.4-nano` model.
@@ -84,8 +106,9 @@ secret environments:
 uv run --package kusama-api python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'
 ```
 
-Optional production integrations are configured with `RESEND_API_KEY`, Stripe
-keys, `SENTRY_DSN`, and `POSTHOG_API_KEY`; see `.env.example`.
+Resend and `KUSAMA_OTP_SECRET` are required for account verification and
+analysis/model-build completion emails. Stripe, `SENTRY_DSN`, and
+`POSTHOG_API_KEY` remain optional; see `.env.example`.
 Set `KUSAMA_ADMIN_EMAILS` to a comma-separated owner allowlist for internal
 accounts that should bypass product quotas and customer billing.
 
@@ -93,7 +116,7 @@ For local Stripe Checkout, create the sandbox catalog with
 `scripts/setup-stripe-sandbox.py`, run `stripe listen` against
 `/billing/webhooks/stripe`, and keep the local Inngest server running for
 meter-event delivery. The exact local and production billing procedure is in
-[docs/deployment.md](docs/deployment.md#9-plan-entitlements-and-stripe).
+[docs/deployment.md](docs/deployment.md#6-stripe).
 
 ## MCP
 
@@ -117,8 +140,11 @@ bun run --cwd apps/web test:e2e
 ```
 
 The live upload-to-chat test additionally requires the API, Supabase, Inngest,
-and a configured OpenAI key:
+a configured OpenAI key, and a Playwright storage state captured after Google
+sign-in:
 
 ```bash
-KUSAMA_LIVE_E2E=1 bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
+KUSAMA_LIVE_E2E=1 \
+KUSAMA_E2E_STORAGE_STATE=/absolute/path/to/google-auth.json \
+bun run --cwd apps/web test:e2e -- --project=desktop tests/dataset-import.spec.ts
 ```

@@ -5,7 +5,7 @@ import logging
 import os
 import re
 import tarfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -35,6 +35,7 @@ image = (
         "openpyxl==3.1.5",
         "psycopg[binary]==3.3.3",
         "pyarrow==20.0.0",
+        "jsonschema==4.26.0",
         "redis==8.0.1",
         "supabase==2.31.0",
     )
@@ -131,6 +132,41 @@ def _emit_log(run_id: str, message: str) -> None:
         logger.warning("Unable to append live logs for run %s", run_id, exc_info=True)
 
 
+def _split_training_frame(frame, target: str, task: str, config: dict):
+    from sklearn.model_selection import train_test_split
+
+    split = config.get("split") or {}
+    fraction = float(split.get("validation_fraction", 0.2))
+    seed = int(split.get("random_seed", 42))
+    strategy = split.get("strategy", "random")
+    if strategy == "stratified" and task == "regression":
+        raise ValueError("Regression does not support stratified splitting")
+    if strategy == "time":
+        time_column = split.get("time_column")
+        if not time_column or time_column not in frame.columns:
+            raise ValueError("Training time split column is not available")
+        ordered = frame.sort_values(time_column, kind="stable")
+        validation_rows = max(1, int(len(ordered) * fraction))
+        if validation_rows >= len(ordered):
+            raise ValueError("Training split requires at least two rows")
+        return ordered.iloc[:-validation_rows], ordered.iloc[-validation_rows:]
+
+    stratify = (
+        frame[target]
+        if strategy == "stratified" and task != "regression"
+        else None
+    )
+    try:
+        return train_test_split(
+            frame,
+            test_size=fraction,
+            random_state=seed,
+            stratify=stratify,
+        )
+    except ValueError as error:
+        raise ValueError("Dataset cannot satisfy the configured training split") from error
+
+
 @app.function(
     image=image,
     secrets=[
@@ -173,7 +209,12 @@ def train_model(run: dict) -> dict:
         features = [column for column in features if column not in excluded]
         if not features:
             raise ValueError("Training requires at least one feature")
-        training_frame = frame[[*features, target]]
+        training_frame, validation_frame = _split_training_frame(
+            frame[[*features, target]],
+            target,
+            config.get("task", "binary_classification"),
+            config,
+        )
         predictor = TabularPredictor(
             label=target,
             path=str(model_dir),
@@ -186,7 +227,7 @@ def train_model(run: dict) -> dict:
         fit_runtime_ms = int((perf_counter() - started) * 1000)
         logs.append(f"Training completed in {fit_runtime_ms}ms")
         _emit_log(run["id"], logs[-1])
-        leaderboard = predictor.leaderboard(training_frame, silent=True)
+        leaderboard = predictor.leaderboard(validation_frame, silent=True)
         archive = root / "model.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:
             bundle.add(model_dir, arcname="model")
@@ -195,7 +236,12 @@ def train_model(run: dict) -> dict:
         metrics_file = root / "metrics.json"
         metrics = {
             "leaderboard": leaderboard.head(100).to_dict(orient="records"),
-            "evaluation": predictor.evaluate(training_frame, silent=True),
+            "evaluation": predictor.evaluate(validation_frame, silent=True),
+            "split": {
+                **(config.get("split") or {}),
+                "training_rows": len(training_frame),
+                "validation_rows": len(validation_frame),
+            },
         }
         metrics_file.write_text(json.dumps(metrics, default=str), encoding="utf-8")
         metrics_artifact = _artifact(
@@ -224,7 +270,12 @@ def train_model(run: dict) -> dict:
                 {
                     "rank": rank,
                     "algorithm": str(row.get("model", f"candidate-{rank}")),
-                    "metrics": {"primary_score": score},
+                    "metrics": {
+                        "primary_score": score,
+                        "predictor_model": str(
+                            row.get("model", f"candidate-{rank}")
+                        ),
+                    },
                     "artifact_storage_path": artifact_path,
                     "runtime_ms": int(row.get("fit_time", 0) * 1000),
                 }
@@ -237,16 +288,19 @@ def train_model(run: dict) -> dict:
         }
 
 
-def _load_deployment(deployment_id: str, root: Path):
+def _load_deployment(deployment_id: str, project_id: str, root: Path):
     from autogluon.tabular import TabularPredictor
 
     response = (
         _client()
         .table("deployments")
         .select(
-            "id,project_id,active_model_version_id,model_versions(model_artifact_id,artifacts(storage_path))"
+            "id,project_id,active_model_version_id,"
+            "model_versions(model_artifact_id,"
+            "experiment_candidates(metrics),artifacts(storage_path))"
         )
         .eq("id", deployment_id)
+        .eq("project_id", project_id)
         .eq("status", "active")
         .single()
         .execute()
@@ -258,7 +312,8 @@ def _load_deployment(deployment_id: str, root: Path):
     _download(ARTIFACT_BUCKET, model["artifacts"]["storage_path"], archive)
     with tarfile.open(archive, "r:gz") as bundle:
         bundle.extractall(root, filter="data")
-    return response.data, TabularPredictor.load(str(root / "model"))
+    model_name = model["experiment_candidates"]["metrics"].get("predictor_model")
+    return response.data, TabularPredictor.load(str(root / "model")), model_name
 
 
 def _load_cached_deployment(deployment_id: str):
@@ -269,7 +324,8 @@ def _load_cached_deployment(deployment_id: str):
         .table("deployments")
         .select(
             "id,project_id,active_model_version_id,"
-            "model_versions(model_artifact_id,artifacts(storage_path))"
+            "model_versions(input_schema,model_artifact_id,"
+            "experiment_candidates(metrics),artifacts(storage_path))"
         )
         .eq("id", deployment_id)
         .eq("status", "active")
@@ -294,7 +350,9 @@ def _load_cached_deployment(deployment_id: str):
                 bundle.extractall(root, filter="data")
         _MODEL_CACHE.clear()
         _MODEL_CACHE[version_id] = TabularPredictor.load(str(model_dir))
-    return response.data, _MODEL_CACHE[version_id]
+    model = response.data["model_versions"]
+    model_name = model["experiment_candidates"]["metrics"].get("predictor_model")
+    return response.data, _MODEL_CACHE[version_id], model_name
 
 
 @app.function(
@@ -316,18 +374,20 @@ def run_batch_prediction(run: dict) -> dict:
     payload = run["command_payload"]
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        deployment, predictor = _load_deployment(payload["deployment_id"], root)
+        deployment, predictor, model_name = _load_deployment(
+            payload["deployment_id"], run["project_id"], root
+        )
         source = root / "input.parquet"
         output = root / "predictions.parquet"
         _download("datasets", _dataset_path(payload["dataset_version_id"]), source)
         frame = pd.read_parquet(source)
         if len(frame) > MAX_BATCH_ROWS:
             raise ValueError("Batch prediction row limit exceeded")
-        predictions = predictor.predict(frame)
+        predictions = predictor.predict(frame, model=model_name)
         result = frame.copy()
         result["prediction"] = predictions
         try:
-            probabilities = predictor.predict_proba(frame)
+            probabilities = predictor.predict_proba(frame, model=model_name)
             for column in probabilities.columns:
                 result[f"probability_{column}"] = probabilities[column]
         except AssertionError:
@@ -701,12 +761,16 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
 def inference_app():
     import pandas as pd
     from fastapi import FastAPI, Header, HTTPException
+    from jsonschema import Draft202012Validator
+    from postgrest.exceptions import APIError
 
     api = FastAPI(title="Kusama inference")
 
     @api.post("/predict/{deployment_id}")
     def predict(deployment_id: str, rows: list[dict], authorization: str = Header()):
         started = perf_counter()
+        event_id = None
+        schema_valid = False
         key = authorization.removeprefix("Bearer ").strip()
         key_hash = sha256(key.encode()).hexdigest()
         key_response = (
@@ -726,36 +790,58 @@ def inference_app():
             expires_at.replace("Z", "+00:00")
         ) <= datetime.now(timezone.utc):
             raise HTTPException(401, "Prediction credential expired")
-        recent = (
-            _client()
-            .table("prediction_events")
-            .select("id", count="exact", head=True)
-            .eq("deployment_id", deployment_id)
-            .gte(
-                "occurred_at",
-                (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
-            )
-            .execute()
-        )
-        if (recent.count or 0) >= key_response.data["rate_limit_per_minute"]:
-            raise HTTPException(429, "Prediction rate limit exceeded")
         if not rows or len(rows) > 1000:
             raise HTTPException(400, "Prediction payload must contain 1 to 1000 rows")
         try:
-            deployment, predictor = _load_cached_deployment(deployment_id)
+            try:
+                reservation = (
+                    _client()
+                    .rpc(
+                        "reserve_prediction_request",
+                        {"p_key_id": key_response.data["id"]},
+                    )
+                    .execute()
+                )
+                event_id = reservation.data
+            except APIError as error:
+                if error.code == "P0001":
+                    raise HTTPException(429, "Prediction rate limit exceeded") from error
+                if error.code == "22023":
+                    raise HTTPException(409, "Deployment is not active") from error
+                if error.code == "42501":
+                    raise HTTPException(
+                        401, "Prediction credential is unavailable"
+                    ) from error
+                raise
+
+            deployment, predictor, model_name = _load_cached_deployment(deployment_id)
+            input_schema = deployment["model_versions"]["input_schema"]
+            validator = Draft202012Validator(input_schema)
+            validation_error = next(
+                (
+                    error
+                    for row in rows
+                    for error in validator.iter_errors(row)
+                ),
+                None,
+            )
+            if validation_error is not None:
+                raise HTTPException(
+                    422, "Prediction input is incompatible with the deployed model"
+                )
+            schema_valid = True
             frame = pd.DataFrame(rows)
-            predictions = predictor.predict(frame).tolist()
+            predictions = predictor.predict(frame, model=model_name).tolist()
             probabilities = None
             try:
-                probabilities = predictor.predict_proba(frame).to_dict(orient="records")
+                probabilities = predictor.predict_proba(
+                    frame, model=model_name
+                ).to_dict(orient="records")
             except AssertionError:
                 pass
             latency_ms = int((perf_counter() - started) * 1000)
-            _client().table("prediction_events").insert(
+            _client().table("prediction_events").update(
                 {
-                    "project_id": deployment["project_id"],
-                    "deployment_id": deployment_id,
-                    "model_version_id": deployment["active_model_version_id"],
                     "status": "succeeded",
                     "latency_ms": latency_ms,
                     "schema_valid": True,
@@ -770,18 +856,50 @@ def inference_app():
                         },
                     },
                 }
-            ).execute()
+            ).eq("id", event_id).execute()
             return {
                 "predictions": predictions,
                 "probabilities": probabilities,
                 "model_version_id": deployment["active_model_version_id"],
                 "latency_ms": latency_ms,
             }
-        except HTTPException:
+        except HTTPException as error:
+            if event_id is not None:
+                try:
+                    _client().table("prediction_events").update(
+                        {
+                            "latency_ms": int((perf_counter() - started) * 1000),
+                            "schema_valid": schema_valid,
+                            "aggregate": {
+                                "row_count": len(rows),
+                                "error": "invalid_input"
+                                if error.status_code == 422
+                                else "request_failed",
+                            },
+                        }
+                    ).eq("id", event_id).execute()
+                except Exception:
+                    logger.exception(
+                        "Unable to record failed prediction event %s", event_id
+                    )
             raise
-        except Exception as error:
-            raise HTTPException(
-                422, "Prediction input is incompatible with the deployed model"
-            ) from error
+        except Exception:
+            if event_id is not None:
+                try:
+                    _client().table("prediction_events").update(
+                        {
+                            "latency_ms": int((perf_counter() - started) * 1000),
+                            "schema_valid": schema_valid,
+                            "aggregate": {
+                                "row_count": len(rows),
+                                "error": "internal_error",
+                            },
+                        }
+                    ).eq("id", event_id).execute()
+                except Exception:
+                    logger.exception(
+                        "Unable to record failed prediction event %s", event_id
+                    )
+            raise
 
     return api

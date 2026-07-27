@@ -25,9 +25,9 @@ def _get_user(token: str):
     return get_auth_client().auth.get_user(token)
 
 
-def authenticated_user_id(
+def authenticated_google_user(
     authorization: Annotated[str | None, Header()] = None,
-) -> str:
+):
     scheme, _, token = (authorization or "").partition(" ")
     if scheme.lower() != "bearer" or not token:
         raise HTTPException(
@@ -56,6 +56,23 @@ def authenticated_user_id(
             status.HTTP_401_UNAUTHORIZED,
             "A valid bearer token is required",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+    if (user.app_metadata or {}).get("provider") != "google":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Google authentication is required",
+        )
+    return user
+
+
+def authenticated_user_id(
+    authorization: Annotated[str | None, Header()] = None,
+) -> str:
+    user = authenticated_google_user(authorization)
+    if not (user.app_metadata or {}).get("email_otp_verified"):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Email OTP verification is required",
         )
     admin_emails = {
         value.strip().lower()
