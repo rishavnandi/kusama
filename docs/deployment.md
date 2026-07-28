@@ -371,6 +371,55 @@ events exist yet. Reveal its `whsec_...` value and set
 `STRIPE_WEBHOOK_SECRET`. Configure the sandbox Customer Portal to allow
 cancellation but not arbitrary product switching.
 
+#### Sentry API monitoring
+
+Create a Sentry project with platform **Python/FastAPI**. In its setup wizard,
+or under **Project Settings -> Client Keys (DSN)**, copy the DSN:
+
+```text
+SENTRY_DSN=https://...@...ingest.sentry.io/...
+```
+
+Kusama automatically captures unhandled FastAPI errors and samples 10% of API
+performance traces. Default PII collection is disabled. Set this only on the
+`kusama-api` Vercel project; the Next.js frontend does not currently include a
+Sentry browser SDK.
+
+Optionally verify the DSN before deployment:
+
+```bash
+SENTRY_DSN='https://...' uv run --package kusama-api python -c \
+  'import os, sentry_sdk; sentry_sdk.init(dsn=os.environ["SENTRY_DSN"]); sentry_sdk.capture_message("Kusama deployment check"); sentry_sdk.flush(timeout=5)'
+```
+
+Confirm **Kusama deployment check** appears in the Sentry project.
+
+#### PostHog API analytics
+
+Create a PostHog project. Under **Project Settings** copy the **Project API
+Key**—not a personal API key—and the ingestion host:
+
+```text
+POSTHOG_API_KEY=phc_...
+POSTHOG_HOST=https://us.i.posthog.com
+```
+
+Use `https://eu.i.posthog.com` for an EU Cloud project. These values belong only
+on `kusama-api`. Kusama currently has no built-in PostHog product events or
+frontend session recording; configuring PostHog prepares API event delivery
+without collecting dataset rows, prompts, credentials, or prediction inputs.
+
+Optionally verify the project before deployment:
+
+```bash
+POSTHOG_API_KEY='phc_...' \
+POSTHOG_HOST='https://us.i.posthog.com' \
+uv run --package kusama-api python -c \
+  'import os; from posthog import Posthog; client = Posthog(os.environ["POSTHOG_API_KEY"], host=os.environ["POSTHOG_HOST"], sync_mode=True); client.capture("Kusama deployment check", distinct_id="deployment-check"); client.shutdown()'
+```
+
+Confirm **Kusama deployment check** appears in PostHog Activity.
+
 ### 4. Deploy Modal compute
 
 Create these ignored files using values already collected:
@@ -447,7 +496,7 @@ The complete server groups are:
 | Connectors             | Redis URL, credential key, Composio values            |
 | Billing                | Stripe key, webhook secret, mode, prices, meter event |
 | Product                | Resource bounds and `KUSAMA_ADMIN_EMAILS`             |
-| Optional observability | Sentry and PostHog values                             |
+| Optional observability | `SENTRY_DSN`, `POSTHOG_API_KEY`, `POSTHOG_HOST`       |
 
 Click **Deploy**, attach `API_URL` under **Settings -> Domains**, and enable
 Vercel system environment variables. Do not protect `/api/inngest`.
@@ -551,6 +600,8 @@ admin override and unlimited product quotas. Settings should show
 8. Drive import and Gmail delivery work through disposable connections.
 9. Stripe Sandbox Checkout grants Pro and cancellation restores Free.
 10. Resend delivers analysis and model-completion notifications.
+11. A controlled Sentry check appears in the API project.
+12. The optional PostHog deployment check appears in Activity.
 
 ### 11. Redeploy and rollback
 
@@ -604,6 +655,8 @@ production FastAPI deployment active on Vercel.
 | OpenAI/Resend/Stripe secrets | Yes                 | Never                                  | Never               |
 | Credential encryption key    | Yes                 | Never                                  | `kusama-connectors` |
 | Composio API key             | Yes                 | Never                                  | `kusama-composio`   |
+| Sentry DSN                   | Optional            | Not configured                         | Never               |
+| PostHog project key and host | Optional            | Not configured                         | Never               |
 
 ## References
 
@@ -618,3 +671,5 @@ production FastAPI deployment active on Vercel.
 - [Modal environments](https://modal.com/docs/guide/environments)
 - [Upstash Redis](https://upstash.com/docs/redis/overall/getstarted)
 - [Stripe meters](https://docs.stripe.com/billing/subscriptions/usage-based/meters/configure)
+- [Sentry FastAPI](https://docs.sentry.io/platforms/python/integrations/fastapi/)
+- [PostHog Python](https://posthog.com/docs/libraries/python)

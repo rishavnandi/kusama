@@ -29,6 +29,23 @@ def client():
     api.app.dependency_overrides.clear()
 
 
+def test_observability_configures_posthog_for_serverless(monkeypatch):
+    monkeypatch.setenv("POSTHOG_API_KEY", "phc_test")
+    monkeypatch.setenv("POSTHOG_HOST", "https://eu.i.posthog.com")
+    monkeypatch.delenv("SENTRY_DSN", raising=False)
+    monkeypatch.setattr(operations.posthog, "api_key", None)
+    monkeypatch.setattr(operations.posthog, "host", None)
+    monkeypatch.setattr(operations.posthog, "sync_mode", False)
+    monkeypatch.setattr(operations.resend, "api_key", "")
+    monkeypatch.setattr(operations.stripe, "api_key", "")
+
+    operations.initialize_observability()
+
+    assert operations.posthog.api_key == "phc_test"
+    assert operations.posthog.host == "https://eu.i.posthog.com"
+    assert operations.posthog.sync_mode is True
+
+
 def test_legacy_multipart_upload_is_not_available(client):
     response = client.post("/datasets")
 

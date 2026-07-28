@@ -29,8 +29,9 @@ def initialize_observability() -> None:
     if dsn := os.environ.get("SENTRY_DSN"):
         sentry_sdk.init(dsn=dsn, traces_sample_rate=0.1, send_default_pii=False)
     if key := os.environ.get("POSTHOG_API_KEY"):
-        posthog.project_api_key = key
+        posthog.api_key = key
         posthog.host = os.environ.get("POSTHOG_HOST", "https://us.i.posthog.com")
+        posthog.sync_mode = True
     resend.api_key = os.environ.get("RESEND_API_KEY", "")
     stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
     stripe.api_version = "2026-06-24.dahlia"
