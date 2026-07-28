@@ -166,17 +166,18 @@ Follow this section once, from top to bottom.
 Choose the URLs before configuring any provider:
 
 ```text
-APP_URL=https://app.example.com
-API_URL=https://api.example.com
+APP_URL=https://app.kusama.autos
+API_URL=https://api.kusama.autos
 ```
 
-You may instead use unique generated URLs such as
-`https://kusama-web.vercel.app` and `https://kusama-api.vercel.app`. Use the
-same exact URLs everywhere, without trailing slashes.
+Porkbun remains the registrar, but Cloudflare is authoritative because the
+domain uses Cloudflare nameservers. Create and edit DNS records only in
+Cloudflare. The existing apex, `www`, and Resend mail records can remain in
+place.
 
-If using generated URLs, open Vercel's import form now and confirm both intended
-project names are accepted before continuing. Do not configure providers from
-guessed project URLs.
+The two Vercel projects initially receive generated URLs such as
+`https://kusama-web.vercel.app` and `https://kusama-api.vercel.app`. Do not use
+those generated URLs in production provider settings.
 
 Create the ignored production worksheet:
 
@@ -185,8 +186,8 @@ test -f .env || cp deploy/api.env.example .env
 chmod 600 .env
 ```
 
-Replace every `example.com` and placeholder in `.env` as the following steps
-provide values. This file is a worksheet; Vercel does not read the root file
+Replace every remaining placeholder in `.env` as the following steps provide
+values. This file is a worksheet; Vercel does not read the root file
 automatically.
 
 Set the exact confirmed Google email that should receive the admin override:
@@ -498,13 +499,26 @@ The complete server groups are:
 | Product                | Resource bounds and `KUSAMA_ADMIN_EMAILS`             |
 | Optional observability | `SENTRY_DSN`, `POSTHOG_API_KEY`, `POSTHOG_HOST`       |
 
-Click **Deploy**, attach `API_URL` under **Settings -> Domains**, and enable
-Vercel system environment variables. Do not protect `/api/inngest`.
+Click **Deploy** and enable Vercel system environment variables. Do not protect
+`/api/inngest`.
+
+Attach the API hostname:
+
+1. Open **Settings -> Domains** in `kusama-api`.
+2. Add `api.kusama.autos`.
+3. Copy the exact CNAME target Vercel displays.
+4. In Cloudflare **DNS -> Records**, add a `CNAME` named `api` with that target,
+   **DNS only** (gray cloud), and TTL **Auto**.
+5. If Vercel requests a TXT ownership record, add it exactly as displayed and
+   keep it DNS-only.
+6. Return to Vercel and wait for **Valid Configuration** and the automatic TLS
+   certificate.
 
 Verify:
 
 ```bash
-curl --fail API_URL/health
+dig +short api.kusama.autos CNAME
+curl --fail https://api.kusama.autos/health
 ```
 
 Expected: JSON with `"status":"ok"`.
@@ -539,8 +553,49 @@ NEXT_PUBLIC_APP_URL=APP_URL
 NEXT_PUBLIC_API_URL=API_URL
 ```
 
-Click **Deploy** and attach `APP_URL` under **Settings -> Domains**. Do not put
-the Supabase service-role key or any API secret in this project.
+Click **Deploy**. Do not put the Supabase service-role key or any API secret in
+this project.
+
+Attach the web hostname:
+
+1. Open **Settings -> Domains** in `kusama-web`.
+2. Add `app.kusama.autos`.
+3. Copy the exact CNAME target Vercel displays.
+4. In Cloudflare **DNS -> Records**, add a `CNAME` named `app` with that target,
+   **DNS only** (gray cloud), and TTL **Auto**.
+5. Add any TXT ownership record requested by Vercel.
+6. Wait for **Valid Configuration** and TLS, then open
+   `https://app.kusama.autos`.
+
+Do not reuse the apex Vercel A record for these subdomains, and remove any
+duplicate `app` or `api` A/AAAA records before adding the CNAMEs. Keep the
+Cloudflare proxy disabled: Vercel terminates TLS and serves these SaaS-hosted
+applications directly.
+
+After both domains are valid, confirm the production variables exactly match:
+
+```text
+kusama-api: WEB_URL=https://app.kusama.autos
+kusama-web: NEXT_PUBLIC_APP_URL=https://app.kusama.autos
+kusama-web: NEXT_PUBLIC_API_URL=https://api.kusama.autos
+```
+
+Redeploy both projects after changing variables. The API permits one exact CORS
+origin, so `WEB_URL` must not have a trailing slash.
+
+The URL-dependent provider settings from the earlier steps now resolve to:
+
+| Provider          | Production value                                   |
+| ----------------- | -------------------------------------------------- |
+| Supabase Site URL | `https://app.kusama.autos`                         |
+| Supabase redirect | `https://app.kusama.autos/auth/callback`           |
+| Google JS origin  | `https://app.kusama.autos`                         |
+| Google redirect   | `https://PROJECT_REF.supabase.co/auth/v1/callback` |
+| Stripe webhook    | `https://api.kusama.autos/billing/webhooks/stripe` |
+| Inngest sync URL  | `https://api.kusama.autos/api/inngest`             |
+
+The Resend `send.kusama.autos` MX, SPF, and DKIM records are independent of the
+web CNAMEs; do not replace or proxy them.
 
 Add Preview variables only when Preview uses separate backend resources;
 otherwise Preview should not mutate production data.
@@ -550,7 +605,7 @@ otherwise Preview should not mutate production data.
 In the Inngest Production environment open **Apps -> Sync new app** and enter:
 
 ```text
-API_URL/api/inngest
+https://api.kusama.autos/api/inngest
 ```
 
 Confirm app `kusama` and its ingestion, run, reconciliation, notification, and
@@ -577,7 +632,7 @@ In GitHub open **Settings -> Secrets and variables -> Actions -> Secrets**:
 On the **Variables** tab add:
 
 ```text
-API_BASE_URL=API_URL
+API_BASE_URL=https://api.kusama.autos
 API_DEPLOYMENT_TARGET=vercel
 ```
 
@@ -590,7 +645,7 @@ admin override and unlimited product quotas. Settings should show
 
 ### 10. Smoke test
 
-1. `API_URL/health` returns 200 with the current Vercel commit.
+1. `https://api.kusama.autos/health` returns 200 with the current Vercel commit.
 2. Inngest lists all Kusama functions.
 3. A new Google account completes the Resend OTP.
 4. A small CSV reaches Ready without refreshing.
@@ -663,6 +718,8 @@ production FastAPI deployment active on Vercel.
 - [Vercel monorepos](https://vercel.com/docs/monorepos)
 - [Vercel environment variables](https://vercel.com/docs/environment-variables)
 - [Vercel FastAPI](https://vercel.com/docs/frameworks/backend/fastapi)
+- [Vercel custom domains](https://vercel.com/docs/domains/set-up-custom-domain)
+- [Cloudflare proxy status](https://developers.cloudflare.com/dns/proxy-status/)
 - [Supabase Google login](https://supabase.com/docs/guides/auth/social-login/auth-google)
 - [Supabase redirect URLs](https://supabase.com/docs/guides/auth/redirect-urls)
 - [Supabase custom access-token hook](https://supabase.com/docs/guides/auth/auth-hooks/custom-access-token-hook)
