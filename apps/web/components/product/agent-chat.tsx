@@ -4,6 +4,7 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import posthog from "posthog-js"
 
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
@@ -221,133 +222,150 @@ export function AgentChat({
     }
   }
 
-  const applyStreamEvent = useCallback((event: StreamEvent, assistantId: string) => {
-    if (event.type === "delta") {
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantId
-            ? { ...message, content: message.content + event.content }
-            : message
+  const applyStreamEvent = useCallback(
+    (event: StreamEvent, assistantId: string) => {
+      if (event.type === "delta") {
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId
+              ? { ...message, content: message.content + event.content }
+              : message
+          )
         )
-      )
-    } else if (event.type === "done") {
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantId
-            ? {
-                ...event.message,
-                activities: message.activities,
-                startedAt: message.startedAt,
-                durationMs: message.startedAt
-                  ? Date.now() - message.startedAt
-                  : undefined,
-                working: false,
-              }
-            : message
+      } else if (event.type === "done") {
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...event.message,
+                  activities: message.activities,
+                  startedAt: message.startedAt,
+                  durationMs: message.startedAt
+                    ? Date.now() - message.startedAt
+                    : undefined,
+                  working: false,
+                }
+              : message
+          )
         )
-      )
-    } else if (event.type === "tool-start") {
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantId
-            ? {
-                ...message,
-                activities: [
-                  ...(message.activities ?? []),
-                  { id: event.tool_call_id, tool: event.tool, status: "running" },
-                ],
-              }
-            : message
+      } else if (event.type === "tool-start") {
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  activities: [
+                    ...(message.activities ?? []),
+                    {
+                      id: event.tool_call_id,
+                      tool: event.tool,
+                      status: "running",
+                    },
+                  ],
+                }
+              : message
+          )
         )
-      )
-    } else if (event.type === "tool-end") {
-      setMessages((current) =>
-        current.map((message) =>
-          message.id === assistantId
-            ? {
-                ...message,
-                activities: (message.activities ?? []).map((activity) =>
-                  activity.id === event.tool_call_id
-                    ? { ...activity, status: event.status }
-                    : activity
-                ),
-              }
-            : message
+      } else if (event.type === "tool-end") {
+        setMessages((current) =>
+          current.map((message) =>
+            message.id === assistantId
+              ? {
+                  ...message,
+                  activities: (message.activities ?? []).map((activity) =>
+                    activity.id === event.tool_call_id
+                      ? { ...activity, status: event.status }
+                      : activity
+                  ),
+                }
+              : message
+          )
         )
-      )
-    } else if (event.type === "error") {
-      throw new Error(event.message)
-    }
-  }, [])
+      } else if (event.type === "error") {
+        throw new Error(event.message)
+      }
+    },
+    []
+  )
 
-  const sendPrompt = useCallback(async (promptValue: string) => {
-    const prompt = promptValue.trim()
-    if (!prompt || running) return
+  const sendPrompt = useCallback(
+    async (promptValue: string) => {
+      const prompt = promptValue.trim()
+      if (!prompt || running) return
 
-    const stamp = Date.now()
-    const assistantId = `assistant-${stamp}`
-    setMessages((current) => [
-      ...current,
-      { id: `user-${stamp}`, role: "user", content: prompt },
-      {
-        id: assistantId,
-        role: "assistant",
-        content: "",
-        activities: [],
-        startedAt: Date.now(),
-        working: true,
-      },
-    ])
-    setInput("")
-    setError("")
-    setRunning(true)
-    const controller = new AbortController()
-    streamController.current = controller
+      posthog.capture("agent_message_sent", {
+        dataset_id: dataset.id,
+        prompt_length: prompt.length,
+      })
 
-    try {
-      const response = await authenticatedFetch(
-        `${apiUrl}/datasets/${dataset.id}/chat`,
+      const stamp = Date.now()
+      const assistantId = `assistant-${stamp}`
+      setMessages((current) => [
+        ...current,
+        { id: `user-${stamp}`, role: "user", content: prompt },
         {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ message: prompt }),
-          signal: controller.signal,
-        }
-      )
-      if (!response.ok || !response.body) {
-        const body = await response.json().catch(() => null)
-        throw new Error(body?.detail ?? "The agent could not respond")
-      }
+          id: assistantId,
+          role: "assistant",
+          content: "",
+          activities: [],
+          startedAt: Date.now(),
+          working: true,
+        },
+      ])
+      setInput("")
+      setError("")
+      setRunning(true)
+      const controller = new AbortController()
+      streamController.current = controller
 
-      const reader = response.body.getReader()
-      const decoder = new TextDecoder()
-      let buffer = ""
-
-      while (true) {
-        const { done, value } = await reader.read()
-        buffer += decoder.decode(value, { stream: !done })
-        const lines = buffer.split("\n")
-        buffer = lines.pop() ?? ""
-        for (const line of lines) {
-          if (line) applyStreamEvent(JSON.parse(line), assistantId)
+      try {
+        const response = await authenticatedFetch(
+          `${apiUrl}/datasets/${dataset.id}/chat`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ message: prompt }),
+            signal: controller.signal,
+          }
+        )
+        if (!response.ok || !response.body) {
+          const body = await response.json().catch(() => null)
+          throw new Error(body?.detail ?? "The agent could not respond")
         }
-        if (done) break
+
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        let buffer = ""
+
+        while (true) {
+          const { done, value } = await reader.read()
+          buffer += decoder.decode(value, { stream: !done })
+          const lines = buffer.split("\n")
+          buffer = lines.pop() ?? ""
+          for (const line of lines) {
+            if (line) applyStreamEvent(JSON.parse(line), assistantId)
+          }
+          if (done) break
+        }
+        if (buffer) applyStreamEvent(JSON.parse(buffer), assistantId)
+      } catch (reason) {
+        setMessages((current) =>
+          current.filter((message) => message.id !== assistantId)
+        )
+        setError(
+          reason instanceof Error
+            ? reason.message
+            : "The agent could not respond"
+        )
+      } finally {
+        if (streamController.current === controller) {
+          streamController.current = null
+        }
+        setRunning(false)
       }
-      if (buffer) applyStreamEvent(JSON.parse(buffer), assistantId)
-    } catch (reason) {
-      setMessages((current) =>
-        current.filter((message) => message.id !== assistantId)
-      )
-      setError(
-        reason instanceof Error ? reason.message : "The agent could not respond"
-      )
-    } finally {
-      if (streamController.current === controller) {
-        streamController.current = null
-      }
-      setRunning(false)
-    }
-  }, [applyStreamEvent, dataset.id, running])
+    },
+    [applyStreamEvent, dataset.id, running]
+  )
 
   function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -355,7 +373,12 @@ export function AgentChat({
   }
 
   useEffect(() => {
-    if (loading || running || !initialPrompt.trim() || initialPromptSent.current) {
+    if (
+      loading ||
+      running ||
+      !initialPrompt.trim() ||
+      initialPromptSent.current
+    ) {
       return
     }
     initialPromptSent.current = true
@@ -397,7 +420,8 @@ export function AgentChat({
             href={`/datasets/${dataset.id}`}
             className={buttonVariants({ size: "sm", variant: "outline" })}
           >
-            <MatrixGlyph name="arrow" size={15} className="rotate-180" /> Dataset
+            <MatrixGlyph name="arrow" size={15} className="rotate-180" />{" "}
+            Dataset
           </Link>
         </div>
       </header>
@@ -414,8 +438,12 @@ export function AgentChat({
           ) : messages.length === 0 ? (
             <div className="max-w-xl border-l border-primary pl-4">
               <p className="flex items-center gap-2 text-sm font-medium">
-                <MatrixGlyph name="sparkle" size={16} className="text-primary" /> Ask about this
-                dataset
+                <MatrixGlyph
+                  name="sparkle"
+                  size={16}
+                  className="text-primary"
+                />{" "}
+                Ask about this dataset
               </p>
               <p className="mt-2 text-sm leading-6 text-muted-foreground">
                 Try “Summarize data quality issues” or “Which segments have the
@@ -444,66 +472,74 @@ export function AgentChat({
                     <ReactMarkdown
                       remarkPlugins={[remarkGfm]}
                       components={{
-                      h1: ({ children }) => (
-                        <h1 className="mt-4 mb-2 text-lg font-semibold first:mt-0">
-                          {children}
-                        </h1>
-                      ),
-                      h2: ({ children }) => (
-                        <h2 className="mt-4 mb-2 text-base font-semibold first:mt-0">
-                          {children}
-                        </h2>
-                      ),
-                      h3: ({ children }) => (
-                        <h3 className="mt-4 mb-1 text-sm font-semibold first:mt-0">
-                          {children}
-                        </h3>
-                      ),
-                      p: ({ children }) => <p className="my-2">{children}</p>,
-                      ul: ({ children }) => (
-                        <ul className="my-2 list-disc space-y-1 pl-5">{children}</ul>
-                      ),
-                      ol: ({ children }) => (
-                        <ol className="my-2 list-decimal space-y-1 pl-5">{children}</ol>
-                      ),
-                      blockquote: ({ children }) => (
-                        <blockquote className="my-3 border-l-2 border-primary/50 pl-3 text-muted-foreground">
-                          {children}
-                        </blockquote>
-                      ),
-                      code: ({ children }) => (
-                        <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">
-                          {children}
-                        </code>
-                      ),
-                      pre: ({ children }) => (
-                        <pre className="my-3 overflow-x-auto rounded border bg-muted/50 p-3 font-mono text-xs">
-                          {children}
-                        </pre>
-                      ),
-                      table: ({ children }) => (
-                        <div className="my-3 overflow-x-auto border">
-                          <table className="w-full text-left text-xs">{children}</table>
-                        </div>
-                      ),
-                      th: ({ children }) => (
-                        <th className="border-b bg-muted/40 px-3 py-2 font-medium">
-                          {children}
-                        </th>
-                      ),
-                      td: ({ children }) => (
-                        <td className="border-b px-3 py-2 align-top">{children}</td>
-                      ),
-                      a: ({ children, href }) => (
-                        <a
-                          href={href}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-primary underline underline-offset-2"
-                        >
-                          {children}
-                        </a>
-                      ),
+                        h1: ({ children }) => (
+                          <h1 className="mt-4 mb-2 text-lg font-semibold first:mt-0">
+                            {children}
+                          </h1>
+                        ),
+                        h2: ({ children }) => (
+                          <h2 className="mt-4 mb-2 text-base font-semibold first:mt-0">
+                            {children}
+                          </h2>
+                        ),
+                        h3: ({ children }) => (
+                          <h3 className="mt-4 mb-1 text-sm font-semibold first:mt-0">
+                            {children}
+                          </h3>
+                        ),
+                        p: ({ children }) => <p className="my-2">{children}</p>,
+                        ul: ({ children }) => (
+                          <ul className="my-2 list-disc space-y-1 pl-5">
+                            {children}
+                          </ul>
+                        ),
+                        ol: ({ children }) => (
+                          <ol className="my-2 list-decimal space-y-1 pl-5">
+                            {children}
+                          </ol>
+                        ),
+                        blockquote: ({ children }) => (
+                          <blockquote className="my-3 border-l-2 border-primary/50 pl-3 text-muted-foreground">
+                            {children}
+                          </blockquote>
+                        ),
+                        code: ({ children }) => (
+                          <code className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">
+                            {children}
+                          </code>
+                        ),
+                        pre: ({ children }) => (
+                          <pre className="my-3 overflow-x-auto rounded border bg-muted/50 p-3 font-mono text-xs">
+                            {children}
+                          </pre>
+                        ),
+                        table: ({ children }) => (
+                          <div className="my-3 overflow-x-auto border">
+                            <table className="w-full text-left text-xs">
+                              {children}
+                            </table>
+                          </div>
+                        ),
+                        th: ({ children }) => (
+                          <th className="border-b bg-muted/40 px-3 py-2 font-medium">
+                            {children}
+                          </th>
+                        ),
+                        td: ({ children }) => (
+                          <td className="border-b px-3 py-2 align-top">
+                            {children}
+                          </td>
+                        ),
+                        a: ({ children, href }) => (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-primary underline underline-offset-2"
+                          >
+                            {children}
+                          </a>
+                        ),
                       }}
                     >
                       {message.content}

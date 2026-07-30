@@ -1,6 +1,7 @@
 "use client"
 
 import { useActionState } from "react"
+import posthog from "posthog-js"
 
 import type { AuthState } from "@/app/auth/actions"
 import { Button } from "@/components/ui/button"
@@ -16,7 +17,11 @@ export function AuthForm({
   const [state, formAction, pending] = useActionState(action, undefined)
 
   return (
-    <form action={formAction} className="space-y-5">
+    <form
+      action={formAction}
+      className="space-y-5"
+      onSubmit={() => posthog.capture("google_sign_in_started")}
+    >
       <input type="hidden" name="next" value={next} />
       {state?.error && (
         <p
@@ -26,11 +31,7 @@ export function AuthForm({
           {state.error}
         </p>
       )}
-      <Button
-        type="submit"
-        className="w-full"
-        disabled={pending}
-      >
+      <Button type="submit" className="w-full" disabled={pending}>
         {pending ? (
           <MatrixGlyph name="sparkle" size={16} animated />
         ) : (

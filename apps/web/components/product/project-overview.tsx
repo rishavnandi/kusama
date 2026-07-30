@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { FormEvent, useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
+import posthog from "posthog-js"
 
 import { useProjectCatalog } from "@/components/product/project-catalog-context"
 import { Badge } from "@/components/ui/badge"
@@ -24,19 +25,25 @@ export function ProjectOverview() {
     catalog?.datasets.some((dataset) => dataset.status === "processing") ??
     false
   const projectId = catalog?.active.project_id
-  const readyDatasets = catalog?.datasets.filter(
-    (dataset) => dataset.status === "ready" && dataset.version_id
-  ) ?? []
+  const readyDatasets =
+    catalog?.datasets.filter(
+      (dataset) => dataset.status === "ready" && dataset.version_id
+    ) ?? []
   const [selectedVersionId, setSelectedVersionId] = useState("")
   const [prompt, setPrompt] = useState("")
-  const effectiveVersionId =
-    readyDatasets.some((dataset) => dataset.version_id === selectedVersionId)
-      ? selectedVersionId
-      : (readyDatasets[0]?.version_id ?? "")
+  const effectiveVersionId = readyDatasets.some(
+    (dataset) => dataset.version_id === selectedVersionId
+  )
+    ? selectedVersionId
+    : (readyDatasets[0]?.version_id ?? "")
 
   function askAgent(event: FormEvent) {
     event.preventDefault()
     if (!effectiveVersionId || !prompt.trim()) return
+    posthog.capture("analysis_started", {
+      dataset_version_id: effectiveVersionId,
+      prompt_length: prompt.trim().length,
+    })
     router.push(
       `/analysis/${effectiveVersionId}?prompt=${encodeURIComponent(prompt.trim())}`
     )
@@ -100,26 +107,37 @@ export function ProjectOverview() {
   return (
     <div className="min-h-[calc(100svh-52px)]">
       <header className="relative overflow-hidden border-b px-5 py-9 sm:px-8 lg:py-12">
-        <div className="pointer-events-none absolute inset-0 opacity-20 [background-image:radial-gradient(var(--color-primary)_1px,transparent_1px)] [background-size:18px_18px]" />
+        <div className="pointer-events-none absolute inset-0 [background-image:radial-gradient(var(--color-primary)_1px,transparent_1px)] [background-size:18px_18px] opacity-20" />
         <div className="relative mx-auto max-w-4xl">
           <p className="font-mono text-[10px] text-primary">
-            {catalog.active.workspace_name.toUpperCase()} · {catalog.active.project_name.toUpperCase()}
+            {catalog.active.workspace_name.toUpperCase()} ·{" "}
+            {catalog.active.project_name.toUpperCase()}
           </p>
           <div className="mt-4 flex items-center gap-3">
-            <MatrixGlyph name="agent" size={32} animated className="text-primary" />
+            <MatrixGlyph
+              name="agent"
+              size={32}
+              animated
+              className="text-primary"
+            />
             <h1 className="text-3xl font-medium tracking-tight sm:text-4xl">
               What should Kusama investigate?
             </h1>
           </div>
           <p className="mt-3 max-w-2xl text-sm leading-6 text-muted-foreground">
-            Start with a dataset question, build an analysis, or move directly into a model run. Every action remains reviewable and traceable.
+            Start with a dataset question, build an analysis, or move directly
+            into a model run. Every action remains reviewable and traceable.
           </p>
           <form onSubmit={askAgent} className="mt-7 border bg-background/95">
             <textarea
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
               className="min-h-28 w-full resize-none bg-transparent p-4 text-sm outline-none placeholder:text-muted-foreground"
-              placeholder={readyDatasets.length ? "Find the strongest drivers, validate them with SQL, and explain the caveats…" : "Import a dataset to begin an analysis…"}
+              placeholder={
+                readyDatasets.length
+                  ? "Find the strongest drivers, validate them with SQL, and explain the caveats…"
+                  : "Import a dataset to begin an analysis…"
+              }
               disabled={!readyDatasets.length}
             />
             <div className="flex flex-wrap items-center gap-2 border-t p-2">
@@ -129,13 +147,23 @@ export function ProjectOverview() {
                 value={effectiveVersionId}
                 onChange={(event) => setSelectedVersionId(event.target.value)}
               >
-                {readyDatasets.length ? readyDatasets.map((dataset) => (
-                  <option key={dataset.version_id} value={dataset.version_id ?? ""}>
-                    {dataset.name} · v{dataset.version_number}
-                  </option>
-                )) : <option value="">No ready datasets</option>}
+                {readyDatasets.length ? (
+                  readyDatasets.map((dataset) => (
+                    <option
+                      key={dataset.version_id}
+                      value={dataset.version_id ?? ""}
+                    >
+                      {dataset.name} · v{dataset.version_number}
+                    </option>
+                  ))
+                ) : (
+                  <option value="">No ready datasets</option>
+                )}
               </select>
-              <Link href="/datasets/new" className={buttonVariants({ variant: "outline", size: "sm" })}>
+              <Link
+                href="/datasets/new"
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+              >
                 Import data
               </Link>
               <button
@@ -148,7 +176,11 @@ export function ProjectOverview() {
             </div>
           </form>
           <div className="mt-3 flex flex-wrap gap-2">
-            {["Profile data quality", "Find the strongest drivers", "Compare dataset versions"].map((suggestion) => (
+            {[
+              "Profile data quality",
+              "Find the strongest drivers",
+              "Compare dataset versions",
+            ].map((suggestion) => (
               <button
                 key={suggestion}
                 type="button"
@@ -158,7 +190,10 @@ export function ProjectOverview() {
                 {suggestion}
               </button>
             ))}
-            <Link href="/studio" className="border px-3 py-2 font-mono text-[10px] text-muted-foreground hover:border-primary hover:text-primary">
+            <Link
+              href="/studio"
+              className="border px-3 py-2 font-mono text-[10px] text-muted-foreground hover:border-primary hover:text-primary"
+            >
               Train a model →
             </Link>
           </div>
@@ -169,11 +204,7 @@ export function ProjectOverview() {
         <div className="min-w-0">
           <section id="datasets" className="border-b p-5 sm:p-8">
             <div className="mb-5 flex items-center gap-3">
-              <MatrixGlyph
-                name="database"
-                size={22}
-                className="text-primary"
-              />
+              <MatrixGlyph name="database" size={22} className="text-primary" />
               <div>
                 <h2 className="text-lg font-medium">Datasets</h2>
                 <p className="font-mono text-[9px] text-muted-foreground">
@@ -271,7 +302,11 @@ export function ProjectOverview() {
                         {formatTimestamp(analysis.updated_at)}
                       </p>
                     </div>
-                    <MatrixGlyph name="arrow" size={15} className="shrink-0 text-muted-foreground" />
+                    <MatrixGlyph
+                      name="arrow"
+                      size={15}
+                      className="shrink-0 text-muted-foreground"
+                    />
                   </Link>
                 ))}
               </div>
@@ -281,11 +316,7 @@ export function ProjectOverview() {
 
         <aside className="border-t p-5 sm:p-8 xl:border-t-0 xl:border-l">
           <div className="mb-5 flex items-center gap-3">
-            <MatrixGlyph
-              name="history"
-              size={22}
-              className="text-primary"
-            />
+            <MatrixGlyph name="history" size={22} className="text-primary" />
             <div>
               <h2 className="text-lg font-medium">Recent activity</h2>
               <p className="font-mono text-[9px] text-muted-foreground">

@@ -8,10 +8,12 @@ import { getProjectCatalog } from "@/lib/project-context"
 async function ProductContent({
   accessToken,
   email,
+  userId,
   children,
 }: {
   accessToken: string
   email: string
+  userId: string
   children: React.ReactNode
 }) {
   let catalog = null
@@ -22,7 +24,7 @@ async function ProductContent({
   }
 
   return (
-    <AppShell email={email} catalog={catalog}>
+    <AppShell email={email} userId={userId} catalog={catalog}>
       {children}
     </AppShell>
   )
@@ -39,6 +41,7 @@ export default async function ProductLayout({
       <ProductContent
         accessToken={accessToken}
         email={user.email ?? "Signed in"}
+        userId={user.id}
       >
         {children}
       </ProductContent>
