@@ -348,7 +348,14 @@ export function AppShell({
               <span className="hidden size-8 place-items-center border font-mono text-[10px] sm:grid">
                 {initials}
               </span>
-              <form action={logout} className="hidden sm:block">
+              <form
+                action={logout}
+                className="hidden sm:block"
+                onSubmit={() => {
+                  posthog.capture("user_signed_out")
+                  posthog.reset()
+                }}
+              >
                 <button
                   type="submit"
                   aria-label="Sign out"
@@ -383,7 +390,14 @@ export function AppShell({
                       <span className="min-w-0 truncate font-mono text-[10px] text-muted-foreground">
                         {email}
                       </span>
-                      <form action={logout} className="ml-auto shrink-0">
+                      <form
+                        action={logout}
+                        className="ml-auto shrink-0"
+                        onSubmit={() => {
+                          posthog.capture("user_signed_out")
+                          posthog.reset()
+                        }}
+                      >
                         <button
                           type="submit"
                           aria-label="Sign out"

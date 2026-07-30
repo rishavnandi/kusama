@@ -144,7 +144,7 @@ export function StudioDashboard({
       if (!response.ok) {
         throw new Error(body?.detail ?? "Training could not be submitted")
       }
-      posthog.capture("training_started", {
+      posthog.capture("training_submitted", {
         dataset_version_id: datasetVersionId,
         target_column: target.trim(),
         cpu,
@@ -192,6 +192,11 @@ export function StudioDashboard({
       const body = await response.json().catch(() => null)
       if (!response.ok)
         throw new Error(body?.detail ?? "Command could not be submitted")
+      if (command.kind === "model.register") {
+        posthog.capture("model_registration_submitted")
+      } else if (command.kind === "deployment.promote") {
+        posthog.capture("deployment_change_submitted")
+      }
       setStudio((current) => ({
         ...current,
         runs: [
@@ -472,10 +477,6 @@ export function StudioDashboard({
                             item.rank === 1
                         )
                         if (candidate) {
-                          posthog.capture("model_registered", {
-                            experiment_id: experiment.id,
-                            experiment_name: experiment.name,
-                          })
                           void submitCommand({
                             kind: "model.register",
                             experiment_id: experiment.id,
@@ -524,11 +525,6 @@ export function StudioDashboard({
                       const action = studio.deployments.length
                         ? "rolled_back"
                         : "promoted"
-                      posthog.capture("model_deployed", {
-                        model_id: model.id,
-                        model_name: model.name,
-                        action,
-                      })
                       void submitCommand({
                         kind: "deployment.promote",
                         model_version_id: model.id,

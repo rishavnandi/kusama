@@ -209,7 +209,7 @@ export function DatasetImport({
       }
       if (cancelledRef.current || attempt !== attemptRef.current) return
       localStorage.removeItem(storageKey)
-      posthog.capture("dataset_import_completed", {
+      posthog.capture("dataset_import_accepted", {
         version_id: intent.version_id,
         is_new_dataset: !datasetId,
       })

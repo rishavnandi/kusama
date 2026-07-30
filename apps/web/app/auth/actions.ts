@@ -4,7 +4,6 @@ import { redirect } from "next/navigation"
 
 import { createClient } from "@/lib/supabase/server"
 import { safeRedirectPath } from "@/lib/redirect-path"
-import { getPostHogClient } from "@/lib/posthog-server"
 
 export type AuthState = { error?: string } | undefined
 
@@ -29,15 +28,6 @@ export async function signInWithGoogle(
 
 export async function logout() {
   const supabase = await createClient()
-  const { data } = await supabase.auth.getUser()
-  const posthog = getPostHogClient()
-  if (posthog && data.user) {
-    posthog.capture({
-      distinctId: data.user.id,
-      event: "user_signed_out",
-    })
-    await posthog.shutdown()
-  }
   await supabase.auth.signOut()
   redirect("/login")
 }

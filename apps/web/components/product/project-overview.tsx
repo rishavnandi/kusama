@@ -3,7 +3,6 @@
 import Link from "next/link"
 import { FormEvent, useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
-import posthog from "posthog-js"
 
 import { useProjectCatalog } from "@/components/product/project-catalog-context"
 import { Badge } from "@/components/ui/badge"
@@ -40,10 +39,6 @@ export function ProjectOverview() {
   function askAgent(event: FormEvent) {
     event.preventDefault()
     if (!effectiveVersionId || !prompt.trim()) return
-    posthog.capture("analysis_started", {
-      dataset_version_id: effectiveVersionId,
-      prompt_length: prompt.trim().length,
-    })
     router.push(
       `/analysis/${effectiveVersionId}?prompt=${encodeURIComponent(prompt.trim())}`
     )

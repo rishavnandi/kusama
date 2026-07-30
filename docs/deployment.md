@@ -416,12 +416,15 @@ Key**—not a personal API key—and the ingestion host:
 ```text
 POSTHOG_API_KEY=phc_...
 POSTHOG_HOST=https://us.i.posthog.com
+NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_...
+NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
-Use `https://eu.i.posthog.com` for an EU Cloud project. These values belong only
-on `kusama-api`. Kusama currently has no built-in PostHog product events or
-frontend session recording; configuring PostHog prepares API event delivery
-without collecting dataset rows, prompts, credentials, or prediction inputs.
+Use `https://eu.i.posthog.com` for an EU Cloud project. Put the non-public pair
+on `kusama-api` and the `NEXT_PUBLIC_` pair on `kusama-web`. The project token is
+safe to expose in the browser. Kusama records explicit product events without
+dataset rows, prompt contents, credentials, or prediction inputs; browser
+autocapture and session recording are disabled.
 
 Optionally verify the project before deployment:
 
@@ -564,6 +567,8 @@ NEXT_PUBLIC_SUPABASE_URL=https://PROJECT_REF.supabase.co
 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=...
 NEXT_PUBLIC_APP_URL=APP_URL
 NEXT_PUBLIC_API_URL=API_URL
+NEXT_PUBLIC_POSTHOG_PROJECT_TOKEN=phc_...
+NEXT_PUBLIC_POSTHOG_HOST=https://us.i.posthog.com
 ```
 
 Click **Deploy**. Do not put the Supabase service-role key or any API secret in

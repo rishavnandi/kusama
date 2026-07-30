@@ -77,6 +77,7 @@ export function EmailOtpForm({ email, next }: { email: string; next: string }) {
       if (sessionData.user) {
         posthog.identify(sessionData.user.id, { email })
         posthog.capture("email_otp_verified")
+        posthog.capture("user_signed_in")
       }
       router.replace(next)
       router.refresh()

@@ -1,4 +1,4 @@
-import { type NextRequest, NextResponse } from "next/server"
+import { after, type NextRequest, NextResponse } from "next/server"
 
 import { createClient } from "@/lib/supabase/server"
 import { safeRedirectPath } from "@/lib/redirect-path"
@@ -26,7 +26,7 @@ export async function GET(request: NextRequest) {
         })
         posthog.capture({
           distinctId: data.user.id,
-          event: "user_signed_in",
+          event: "google_oauth_completed",
           properties: {
             provider: "google",
             email_otp_verified: Boolean(
@@ -34,7 +34,15 @@ export async function GET(request: NextRequest) {
             ),
           },
         })
-        await posthog.shutdown()
+        if (data.user.app_metadata.email_otp_verified) {
+          posthog.capture({
+            distinctId: data.user.id,
+            event: "user_signed_in",
+          })
+        }
+        after(async () => {
+          await posthog.shutdown().catch(() => undefined)
+        })
       }
       if (!data.user.app_metadata.email_otp_verified) {
         const verification = new URL("/verify-email", request.url)

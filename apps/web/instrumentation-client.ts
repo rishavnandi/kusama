@@ -16,11 +16,16 @@ if (!key || !host) {
     )
   }
 } else {
-  posthog.init(key, {
-    api_host: "/ingest",
-    ui_host: "https://us.posthog.com",
-    defaults: "2026-01-30",
-    capture_exceptions: true,
-    debug: process.env.NODE_ENV === "development",
-  })
+  try {
+    posthog.init(key, {
+      api_host: host,
+      defaults: "2026-01-30",
+      autocapture: false,
+      disable_session_recording: true,
+      capture_exceptions: true,
+      debug: process.env.NODE_ENV === "development",
+    })
+  } catch (error) {
+    console.warn("PostHog initialization failed", error)
+  }
 }

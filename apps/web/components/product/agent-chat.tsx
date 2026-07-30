@@ -293,11 +293,6 @@ export function AgentChat({
       const prompt = promptValue.trim()
       if (!prompt || running) return
 
-      posthog.capture("agent_message_sent", {
-        dataset_id: dataset.id,
-        prompt_length: prompt.length,
-      })
-
       const stamp = Date.now()
       const assistantId = `assistant-${stamp}`
       setMessages((current) => [
@@ -332,6 +327,10 @@ export function AgentChat({
           const body = await response.json().catch(() => null)
           throw new Error(body?.detail ?? "The agent could not respond")
         }
+        posthog.capture("agent_message_sent", {
+          dataset_id: dataset.id,
+          prompt_length: prompt.length,
+        })
 
         const reader = response.body.getReader()
         const decoder = new TextDecoder()
