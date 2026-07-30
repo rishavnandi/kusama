@@ -38,6 +38,7 @@ image = (
         "jsonschema==4.26.0",
         "redis==8.0.1",
         "supabase==2.31.0",
+        "tenacity==9.1.4",
     )
     .add_local_python_source("kusama")
 )
