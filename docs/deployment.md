@@ -293,10 +293,19 @@ Do not sync the app yet; FastAPI is not public.
 
 #### Modal
 
-Create the production environment and token:
+Modal environments are separate namespaces inside the same workspace. Secrets
+and deployed functions must be in the same environment that the API uses.
+Every workspace already has a `main` environment, so use that for the simplest
+hobby deployment:
 
 ```bash
 uv run --package kusama-api modal token new
+```
+
+If you want an isolated environment instead, create it once and use
+`production` consistently in every command below:
+
+```bash
 uv run --package kusama-api modal environment create production
 ```
 
@@ -305,9 +314,13 @@ Put the token values in `.env`:
 ```text
 MODAL_TOKEN_ID=...
 MODAL_TOKEN_SECRET=...
-MODAL_ENVIRONMENT=production
+MODAL_ENVIRONMENT=main
 KUSAMA_INGESTION_BACKEND=modal
 ```
+
+Do not mix environments: `main` secrets are not visible to a `production`
+deployment. If you created `production`, change the value above and replace
+every `--env main` below with `--env production`.
 
 Generate the connector encryption key:
 
@@ -444,18 +457,18 @@ Publish the secrets and applications:
 
 ```bash
 uv run --package kusama-api modal secret create kusama-supabase \
-  --env production --from-dotenv .secrets/modal-supabase.env --force
+  --env main --from-dotenv .secrets/modal-supabase.env --force
 uv run --package kusama-api modal secret create kusama-redis \
-  --env production --from-dotenv .secrets/modal-redis.env --force
+  --env main --from-dotenv .secrets/modal-redis.env --force
 uv run --package kusama-api modal secret create kusama-connectors \
-  --env production --from-dotenv .secrets/modal-connectors.env --force
+  --env main --from-dotenv .secrets/modal-connectors.env --force
 uv run --package kusama-api modal secret create kusama-composio \
-  --env production --from-dotenv .secrets/modal-composio.env --force
+  --env main --from-dotenv .secrets/modal-composio.env --force
 uv run --package kusama-api modal secret create kusama-inngest \
-  --env production --from-dotenv .secrets/modal-inngest.env --force
+  --env main --from-dotenv .secrets/modal-inngest.env --force
 cd apps/api
-uv run modal deploy -m kusama.modal_ingestion --env production
-uv run modal deploy -m kusama.modal_product --env production
+uv run modal deploy -m kusama.modal_ingestion --env main
+uv run modal deploy -m kusama.modal_product --env main
 cd ../..
 ```
 
