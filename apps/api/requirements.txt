@@ -86,7 +86,7 @@ h11==0.16.0
     #   httpcore
     #   httpcore2
     #   uvicorn
-h2==4.3.0
+h2==4.4.0
     # via
     #   grpclib
     #   httpx
