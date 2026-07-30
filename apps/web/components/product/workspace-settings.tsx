@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useState } from "react"
+import posthog from "posthog-js"
 
 import { Button } from "@/components/ui/button"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
@@ -49,27 +50,28 @@ export function WorkspaceSettings({
     String(operations?.budget?.monthly_limit_usd ?? 25)
   )
   const [message, setMessage] = useState<string | null>(null)
-  const [connections, setConnections] = useState(
-    operations?.connections ?? []
-  )
+  const [connections, setConnections] = useState(operations?.connections ?? [])
   const [billing, setBilling] = useState<BillingStatus | null>(null)
 
-  const request = useCallback(async (path: string, method: string, body?: unknown) => {
-    const { data } = await createClient().auth.getSession()
-    const token = data.session?.access_token
-    if (!token) throw new Error("Your session expired")
-    const response = await fetch(`${apiUrl}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        "content-type": "application/json",
-      },
-      body: body ? JSON.stringify(body) : undefined,
-    })
-    if (!response.ok)
-      throw new Error((await response.json()).detail ?? "Request failed")
-    return response.json()
-  }, [])
+  const request = useCallback(
+    async (path: string, method: string, body?: unknown) => {
+      const { data } = await createClient().auth.getSession()
+      const token = data.session?.access_token
+      if (!token) throw new Error("Your session expired")
+      const response = await fetch(`${apiUrl}${path}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          "content-type": "application/json",
+        },
+        body: body ? JSON.stringify(body) : undefined,
+      })
+      if (!response.ok)
+        throw new Error((await response.json()).detail ?? "Request failed")
+      return response.json()
+    },
+    []
+  )
 
   const refreshConnection = useCallback(
     async (connectionId: string) => {
@@ -79,7 +81,9 @@ export function WorkspaceSettings({
       )) as Operations["connections"][number]
       setConnections((current) =>
         current.map((connection) =>
-          connection.id === result.id ? { ...connection, ...result } : connection
+          connection.id === result.id
+            ? { ...connection, ...result }
+            : connection
         )
       )
       return result
@@ -123,13 +127,18 @@ export function WorkspaceSettings({
   }, [request])
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).get("connection") !== "complete")
+    if (
+      new URLSearchParams(window.location.search).get("connection") !==
+      "complete"
+    )
       return
     const pending = connections.filter(
       (connection) =>
         connection.provider === "composio" && connection.status === "pending"
     )
-    void Promise.all(pending.map((connection) => refreshConnection(connection.id)))
+    void Promise.all(
+      pending.map((connection) => refreshConnection(connection.id))
+    )
       .then(() => setMessage("Connection status updated"))
       .catch((error: Error) => setMessage(error.message))
       .finally(() => {
@@ -187,6 +196,7 @@ export function WorkspaceSettings({
                   { email, role: "editor" }
                 )
                   .then(() => {
+                    posthog.capture("member_invited", { role: "editor" })
                     setEmail("")
                     setMessage("Invitation sent")
                   })
@@ -218,12 +228,16 @@ export function WorkspaceSettings({
             <h2 className="text-lg font-medium">Usage and billing</h2>
           </div>
           <p className="mt-3 font-mono text-[10px] text-muted-foreground">
-            {billing ? `${billing.plan.toUpperCase()} · ${billing.subscription_status.toUpperCase()}` : "LOADING PLAN…"}
+            {billing
+              ? `${billing.plan.toUpperCase()} · ${billing.subscription_status.toUpperCase()}`
+              : "LOADING PLAN…"}
           </p>
           {billing?.current_period_end && (
             <p className="mt-1 text-xs text-muted-foreground">
               {billing.cancel_at_period_end ? "Access ends" : "Renews"}{" "}
-              {new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date(billing.current_period_end))}
+              {new Intl.DateTimeFormat(undefined, {
+                dateStyle: "medium",
+              }).format(new Date(billing.current_period_end))}
             </p>
           )}
           <p className="mt-2 text-sm text-muted-foreground">
@@ -259,16 +273,25 @@ export function WorkspaceSettings({
               billing.plan === "admin" ||
               (!billing.portal_available && !billing.checkout_configured)
             }
-            onClick={() =>
+            onClick={() => {
+              const action = billing?.portal_available
+                ? "manage_subscription"
+                : "upgrade_to_pro"
+              posthog.capture("billing_upgrade_started", {
+                action,
+                current_plan: billing?.plan,
+              })
               void request(
-                billing?.portal_available ? "/billing/portal" : "/billing/checkout",
+                billing?.portal_available
+                  ? "/billing/portal"
+                  : "/billing/checkout",
                 "POST"
               )
                 .then((result: { url: string }) => {
                   window.location.href = result.url
                 })
                 .catch((error: Error) => setMessage(error.message))
-            }
+            }}
           >
             {billing?.plan === "admin"
               ? "Unlimited admin account"
@@ -279,10 +302,13 @@ export function WorkspaceSettings({
         </section>
         <section id="connections" className="p-5 sm:p-8 lg:col-span-2">
           <p className="font-mono text-[10px] text-primary">CONNECTIONS</p>
-          <h2 className="mt-2 text-lg font-medium">Bring data in. Send results out.</h2>
+          <h2 className="mt-2 text-lg font-medium">
+            Bring data in. Send results out.
+          </h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            Connect Google Drive for dataset imports, Gmail for approved delivery,
-            or a Postgres source. OAuth credentials remain in Composio.
+            Connect Google Drive for dataset imports, Gmail for approved
+            delivery, or a Postgres source. OAuth credentials remain in
+            Composio.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
             {(["googledrive", "gmail"] as const).map((toolkit) => (
@@ -308,7 +334,10 @@ export function WorkspaceSettings({
           {!!connections.length && (
             <div className="mt-4 divide-y border">
               {connections.map((connection) => (
-                <div key={connection.id} className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs">
+                <div
+                  key={connection.id}
+                  className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs"
+                >
                   <span>{connection.name}</span>
                   <div className="flex items-center gap-2 font-mono text-[9px] text-muted-foreground">
                     <span>{connection.status.toUpperCase()}</span>
@@ -318,7 +347,9 @@ export function WorkspaceSettings({
                         className="border px-2 py-1 hover:text-primary"
                         onClick={() =>
                           void refreshConnection(connection.id)
-                            .then((result: { status: string }) => setMessage(`${connection.name}: ${result.status}`))
+                            .then((result: { status: string }) =>
+                              setMessage(`${connection.name}: ${result.status}`)
+                            )
                             .catch((error: Error) => setMessage(error.message))
                         }
                       >

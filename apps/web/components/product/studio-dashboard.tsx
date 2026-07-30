@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
+import posthog from "posthog-js"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -45,10 +46,12 @@ export function StudioDashboard({
   const [emailSubject, setEmailSubject] = useState("Kusama analysis")
   const [emailBody, setEmailBody] = useState("")
   const driveConnection = studio.connections.find(
-    (connection) => connection.toolkit === "googledrive" && connection.status === "active"
+    (connection) =>
+      connection.toolkit === "googledrive" && connection.status === "active"
   )
   const gmailConnection = studio.connections.find(
-    (connection) => connection.toolkit === "gmail" && connection.status === "active"
+    (connection) =>
+      connection.toolkit === "gmail" && connection.status === "active"
   )
   const refresh = useCallback(async () => {
     try {
@@ -141,9 +144,20 @@ export function StudioDashboard({
       if (!response.ok) {
         throw new Error(body?.detail ?? "Training could not be submitted")
       }
+      posthog.capture("training_started", {
+        dataset_version_id: datasetVersionId,
+        target_column: target.trim(),
+        cpu,
+        memory_mb: memoryMb,
+        gpu,
+        timeout_seconds: timeoutSeconds,
+      })
       setStudio((current) => ({
         ...current,
-        runs: [body as StudioRun, ...current.runs.filter((run) => run.id !== body.id)],
+        runs: [
+          body as StudioRun,
+          ...current.runs.filter((run) => run.id !== body.id),
+        ],
       }))
     } catch (submissionError) {
       setError(
@@ -176,10 +190,14 @@ export function StudioDashboard({
         }),
       })
       const body = await response.json().catch(() => null)
-      if (!response.ok) throw new Error(body?.detail ?? "Command could not be submitted")
+      if (!response.ok)
+        throw new Error(body?.detail ?? "Command could not be submitted")
       setStudio((current) => ({
         ...current,
-        runs: [body as StudioRun, ...current.runs.filter((run) => run.id !== body.id)],
+        runs: [
+          body as StudioRun,
+          ...current.runs.filter((run) => run.id !== body.id),
+        ],
       }))
     } catch (commandError) {
       setError(
@@ -227,7 +245,10 @@ export function StudioDashboard({
         </p>
       </header>
       {error && (
-        <p role="alert" className="border-b bg-destructive/5 px-5 py-3 text-xs text-destructive sm:px-8">
+        <p
+          role="alert"
+          className="border-b bg-destructive/5 px-5 py-3 text-xs text-destructive sm:px-8"
+        >
           {error}
         </p>
       )}
@@ -278,7 +299,9 @@ export function StudioDashboard({
               >
                 {[0.5, 1, 2, 4, 8, 16]
                   .filter((value) => value <= (policy?.max_cpu ?? 1))
-                  .map((value) => <option key={value}>{value}</option>)}
+                  .map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
               </select>
             </label>
             <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
@@ -291,7 +314,9 @@ export function StudioDashboard({
                 {[1024, 2048, 4096, 8192, 16384, 32768, 65536]
                   .filter((value) => value <= (policy?.max_memory_mb ?? 2048))
                   .map((value) => (
-                    <option key={value} value={value}>{value / 1024} GiB</option>
+                    <option key={value} value={value}>
+                      {value / 1024} GiB
+                    </option>
                   ))}
               </select>
             </label>
@@ -322,10 +347,15 @@ export function StudioDashboard({
               >
                 {[1, 2, 4, 8]
                   .filter((value) => {
-                    const hardwareLimit = gpu === "A10" ? 4 : gpu === "RTX-PRO-6000" ? 1 : 8
-                    return value <= Math.min(policy?.max_gpus ?? 1, hardwareLimit)
+                    const hardwareLimit =
+                      gpu === "A10" ? 4 : gpu === "RTX-PRO-6000" ? 1 : 8
+                    return (
+                      value <= Math.min(policy?.max_gpus ?? 1, hardwareLimit)
+                    )
                   })
-                  .map((value) => <option key={value}>{value}</option>)}
+                  .map((value) => (
+                    <option key={value}>{value}</option>
+                  ))}
               </select>
             </label>
             <label className="grid gap-2 font-mono text-[10px] text-muted-foreground">
@@ -333,10 +363,14 @@ export function StudioDashboard({
               <select
                 className="h-10 border bg-background px-3 text-sm text-foreground"
                 value={timeoutSeconds}
-                onChange={(event) => setTimeoutSeconds(Number(event.target.value))}
+                onChange={(event) =>
+                  setTimeoutSeconds(Number(event.target.value))
+                }
               >
                 {[60, 120, 300, 600, 1800, 3600]
-                  .filter((value) => value <= (policy?.max_runtime_seconds ?? 120))
+                  .filter(
+                    (value) => value <= (policy?.max_runtime_seconds ?? 120)
+                  )
                   .map((value) => (
                     <option key={value} value={value}>
                       {value < 60 ? `${value}s` : `${value / 60} min`}
@@ -437,7 +471,11 @@ export function StudioDashboard({
                             item.experiment_id === experiment.id &&
                             item.rank === 1
                         )
-                        if (candidate)
+                        if (candidate) {
+                          posthog.capture("model_registered", {
+                            experiment_id: experiment.id,
+                            experiment_name: experiment.name,
+                          })
                           void submitCommand({
                             kind: "model.register",
                             experiment_id: experiment.id,
@@ -445,6 +483,7 @@ export function StudioDashboard({
                             name: experiment.name,
                             approved: true,
                           })
+                        }
                       }}
                     >
                       Register best
@@ -481,18 +520,24 @@ export function StudioDashboard({
                     size="sm"
                     variant="outline"
                     disabled={submitting}
-                    onClick={() =>
+                    onClick={() => {
+                      const action = studio.deployments.length
+                        ? "rolled_back"
+                        : "promoted"
+                      posthog.capture("model_deployed", {
+                        model_id: model.id,
+                        model_name: model.name,
+                        action,
+                      })
                       void submitCommand({
                         kind: "deployment.promote",
                         model_version_id: model.id,
                         deployment_id: studio.deployments[0]?.id,
                         name: "production",
-                        action: studio.deployments.length
-                          ? "rolled_back"
-                          : "promoted",
+                        action,
                         approved: true,
                       })
-                    }
+                    }}
                   >
                     {studio.deployments.length
                       ? "Promote / rollback"
@@ -542,8 +587,8 @@ export function StudioDashboard({
           <p className="font-mono text-[10px] text-primary">CONNECTED DATA</p>
           <h2 className="mt-2 text-lg font-medium">Import from Google Drive</h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            Paste a CSV, Parquet, or Excel file ID. The approved run downloads it
-            through your connected account and creates a versioned dataset.
+            Paste a CSV, Parquet, or Excel file ID. The approved run downloads
+            it through your connected account and creates a versioned dataset.
           </p>
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
             <input
@@ -555,25 +600,33 @@ export function StudioDashboard({
             <Button
               variant="outline"
               disabled={!driveConnection || !driveFileId.trim() || submitting}
-              onClick={() => driveConnection && void submitCommand({
-                kind: "connector.import",
-                connection_id: driveConnection.id,
-                resource: driveFileId.trim(),
-                name: "Drive import",
-                approved: true,
-              })}
+              onClick={() =>
+                driveConnection &&
+                void submitCommand({
+                  kind: "connector.import",
+                  connection_id: driveConnection.id,
+                  resource: driveFileId.trim(),
+                  name: "Drive import",
+                  approved: true,
+                })
+              }
             >
               Import
             </Button>
           </div>
           {!driveConnection && (
-            <Link href="/settings#connections" className="mt-3 inline-block text-xs text-primary">
+            <Link
+              href="/settings#connections"
+              className="mt-3 inline-block text-xs text-primary"
+            >
               Connect Google Drive →
             </Link>
           )}
         </div>
         <div className="border-t p-5 sm:p-8 lg:border-t-0 lg:border-l">
-          <p className="font-mono text-[10px] text-primary">APPROVED DELIVERY</p>
+          <p className="font-mono text-[10px] text-primary">
+            APPROVED DELIVERY
+          </p>
           <h2 className="mt-2 text-lg font-medium">Email an analysis</h2>
           <p className="mt-2 text-sm text-muted-foreground">
             Delivery is an explicit, auditable command. Kusama never sends email
@@ -609,21 +662,27 @@ export function StudioDashboard({
                 !emailBody.trim() ||
                 submitting
               }
-              onClick={() => gmailConnection && void submitCommand({
-                kind: "connector.action",
-                connection_id: gmailConnection.id,
-                action: "email_analysis",
-                recipient_email: recipientEmail.trim(),
-                subject: emailSubject.trim(),
-                body: emailBody.trim(),
-                approved: true,
-              })}
+              onClick={() =>
+                gmailConnection &&
+                void submitCommand({
+                  kind: "connector.action",
+                  connection_id: gmailConnection.id,
+                  action: "email_analysis",
+                  recipient_email: recipientEmail.trim(),
+                  subject: emailSubject.trim(),
+                  body: emailBody.trim(),
+                  approved: true,
+                })
+              }
             >
               Send
             </Button>
           </div>
           {!gmailConnection && (
-            <Link href="/settings#connections" className="mt-3 inline-block text-xs text-primary">
+            <Link
+              href="/settings#connections"
+              className="mt-3 inline-block text-xs text-primary"
+            >
               Connect Gmail →
             </Link>
           )}

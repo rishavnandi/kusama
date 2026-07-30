@@ -3,6 +3,7 @@
 import { FormEvent, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Upload } from "tus-js-client"
+import posthog from "posthog-js"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -90,6 +91,12 @@ export function DatasetImport({
     setSubmitting(true)
     setError("")
     cancelledRef.current = false
+
+    posthog.capture("dataset_import_started", {
+      file_type: file.name.toLowerCase().endsWith(".csv") ? "csv" : "parquet",
+      file_size_bytes: file.size,
+      is_new_dataset: !datasetId,
+    })
 
     try {
       const {
@@ -202,6 +209,10 @@ export function DatasetImport({
       }
       if (cancelledRef.current || attempt !== attemptRef.current) return
       localStorage.removeItem(storageKey)
+      posthog.capture("dataset_import_completed", {
+        version_id: intent.version_id,
+        is_new_dataset: !datasetId,
+      })
       router.push(`/datasets/${intent.version_id}`)
       router.refresh()
     } catch (reason) {
@@ -209,9 +220,12 @@ export function DatasetImport({
         if (attemptRef.current === attempt + 1) setSubmitting(false)
         return
       }
-      setError(
+      const errorMessage =
         reason instanceof Error ? reason.message : "Dataset import failed"
+      posthog.captureException(
+        reason instanceof Error ? reason : new Error(errorMessage)
       )
+      setError(errorMessage)
       setSubmitting(false)
     } finally {
       uploadRef.current = null
@@ -223,6 +237,9 @@ export function DatasetImport({
     cancelledRef.current = true
     attemptRef.current += 1
     const hasVersion = versionRef.current !== null
+    posthog.capture("dataset_import_cancelled", {
+      had_upload_version: hasVersion,
+    })
     try {
       await uploadRef.current?.abort(true)
     } catch {
@@ -283,7 +300,11 @@ export function DatasetImport({
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
             />
             <span>
-              <MatrixGlyph name="upload" size={28} className="mx-auto text-primary" />
+              <MatrixGlyph
+                name="upload"
+                size={28}
+                className="mx-auto text-primary"
+              />
               <span className="mt-4 block text-sm font-medium">
                 {file ? file.name : "Choose a CSV or Parquet file"}
               </span>

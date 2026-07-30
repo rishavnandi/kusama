@@ -1,13 +1,8 @@
 "use client"
 
-import {
-  FormEvent,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from "react"
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
+import posthog from "posthog-js"
 
 import { BrandMark } from "@/components/brand-mark"
 import { Button } from "@/components/ui/button"
@@ -16,13 +11,7 @@ import { authenticatedFetch } from "@/lib/api-client"
 import { createClient } from "@/lib/supabase/client"
 import { apiUrl } from "@/lib/datasets"
 
-export function EmailOtpForm({
-  email,
-  next,
-}: {
-  email: string
-  next: string
-}) {
+export function EmailOtpForm({ email, next }: { email: string; next: string }) {
   const router = useRouter()
   const requested = useRef(false)
   const [code, setCode] = useState("")
@@ -84,7 +73,11 @@ export function EmailOtpForm({
       if (!response.ok) {
         throw new Error(payload.detail ?? "The code could not be verified.")
       }
-      await createClient().auth.refreshSession()
+      const { data: sessionData } = await createClient().auth.refreshSession()
+      if (sessionData.user) {
+        posthog.identify(sessionData.user.id, { email })
+        posthog.capture("email_otp_verified")
+      }
       router.replace(next)
       router.refresh()
     } catch (reason) {
@@ -107,7 +100,9 @@ export function EmailOtpForm({
         </header>
         <div className="p-6 sm:p-8">
           <p className="font-mono text-[10px] text-primary">VERIFY EMAIL</p>
-          <h1 className="mt-2 text-2xl font-medium">Enter your one-time code</h1>
+          <h1 className="mt-2 text-2xl font-medium">
+            Enter your one-time code
+          </h1>
           <p className="mt-2 text-sm leading-6 text-muted-foreground">
             {message}
           </p>

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
+import posthog from "posthog-js"
 
 import { logout } from "@/app/auth/actions"
 import { BrandMark } from "@/components/brand-mark"
@@ -83,10 +84,7 @@ function Navigation({ compact = false }: { compact?: boolean }) {
         )
         const content = (
           <>
-            <MatrixGlyph
-              name={item.icon}
-              size={18}
-            />
+            <MatrixGlyph name={item.icon} size={18} />
             {!compact && <span>{item.label}</span>}
           </>
         )
@@ -215,7 +213,8 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
     {
       label: "Models",
       href: "/studio#models",
-      resources: studio?.models.map((item) => `${item.name} · v${item.version}`) ?? [],
+      resources:
+        studio?.models.map((item) => `${item.name} · v${item.version}`) ?? [],
     },
     {
       label: "Deployments",
@@ -303,12 +302,18 @@ function ResourceTree({ catalog }: { catalog: ProjectCatalog | null }) {
 export function AppShell({
   children,
   email,
+  userId,
   catalog,
 }: {
   children: ReactNode
   email: string
+  userId: string
   catalog: ProjectCatalog | null
 }) {
+  useEffect(() => {
+    posthog.identify(userId, { email })
+  }, [userId, email])
+
   const initials = email.slice(0, 2).toUpperCase()
 
   return (
@@ -416,10 +421,7 @@ export function AppShell({
               +
             </Link>
           </div>
-          <ResourceTree
-            key={catalog?.active.project_id}
-            catalog={catalog}
-          />
+          <ResourceTree key={catalog?.active.project_id} catalog={catalog} />
         </aside>
 
         <main className="pt-[52px] lg:pl-14 xl:pl-[240px]">{children}</main>
