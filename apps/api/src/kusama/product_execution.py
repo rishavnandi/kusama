@@ -116,7 +116,7 @@ async def dispatch_remote_product(run: dict) -> str:
             register_remote_execution, completion_token, call.object_id
         )
     except BaseException:
-        await asyncio.to_thread(call.cancel, terminate_containers=True)
+        await asyncio.to_thread(call.cancel)
         raise
     return completion_token
 
@@ -249,14 +249,14 @@ def cancel_remote_execution(run: dict) -> None:
     if not execution_id:
         return
     if run.get("external_execution_kind") == "function_call":
-        modal.FunctionCall.from_id(execution_id).cancel(terminate_containers=True)
+        modal.FunctionCall.from_id(execution_id).cancel()
     elif run.get("external_execution_kind") == "sandbox":
         modal.Sandbox.from_id(execution_id).terminate()
 
 
 def cancel_modal_call(execution_id: str | None) -> None:
     if execution_id:
-        modal.FunctionCall.from_id(execution_id).cancel(terminate_containers=True)
+        modal.FunctionCall.from_id(execution_id).cancel()
 
 
 def cancel_modal_execution(execution: dict) -> None:

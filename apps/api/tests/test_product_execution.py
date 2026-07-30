@@ -161,7 +161,7 @@ async def test_remote_product_retry_does_not_spawn_again(monkeypatch):
     assert token == product_execution._completion_token("training.start", "run-1")
 
 
-def test_cancel_remote_execution_terminates_function_container(monkeypatch):
+def test_cancel_remote_execution_cancels_function_call(monkeypatch):
     cancelled = []
     call = SimpleNamespace(cancel=lambda **options: cancelled.append(options))
     monkeypatch.setattr(
@@ -177,7 +177,7 @@ def test_cancel_remote_execution_terminates_function_container(monkeypatch):
         }
     )
 
-    assert cancelled == [{"terminate_containers": True}]
+    assert cancelled == [{}]
 
 
 @pytest.mark.anyio
@@ -227,4 +227,20 @@ async def test_remote_product_cancels_call_when_registration_loses_race(monkeypa
             }
         )
 
-    assert cancelled == [{"terminate_containers": True}]
+    assert cancelled == [{}]
+
+
+def test_cancel_modal_execution_cancels_registered_call(monkeypatch):
+    cancelled = []
+    call = SimpleNamespace(cancel=lambda **options: cancelled.append(options))
+    monkeypatch.setattr(
+        product_execution.modal.FunctionCall,
+        "from_id",
+        lambda execution_id: call if execution_id == "fc-remote" else None,
+    )
+
+    product_execution.cancel_modal_execution(
+        {"external_execution_id": "fc-remote", "child_execution_id": None}
+    )
+
+    assert cancelled == [{}]
