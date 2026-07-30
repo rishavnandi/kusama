@@ -100,9 +100,9 @@ jobs:
           python-version: "3.14"
       - run: uv sync --locked
         working-directory: apps/api
-      - run: uv run modal deploy -m kusama.modal_ingestion --env production
+      - run: uv run modal deploy -m kusama.modal_ingestion --env main
         working-directory: apps/api
-      - run: uv run modal deploy -m kusama.modal_product --env production
+      - run: uv run modal deploy -m kusama.modal_product --env main
         working-directory: apps/api
 
   api:

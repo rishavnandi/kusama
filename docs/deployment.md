@@ -321,6 +321,7 @@ KUSAMA_INGESTION_BACKEND=modal
 Do not mix environments: `main` secrets are not visible to a `production`
 deployment. If you created `production`, change the value above and replace
 every `--env main` below with `--env production`.
+The included GitHub production workflow deploys Modal to `main`.
 
 Generate the connector encryption key:
 
