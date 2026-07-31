@@ -384,7 +384,7 @@ export function StudioDashboard({
         </p>
       )}
 
-      <section className="grid border-b lg:grid-cols-[minmax(0,1fr)_360px]">
+      <section className="border-b">
         <div className="p-5 sm:p-8">
           <div className="mb-5 flex items-center gap-3">
             <MatrixGlyph name="experiment" className="text-primary" />

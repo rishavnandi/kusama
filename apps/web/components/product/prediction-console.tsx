@@ -10,7 +10,7 @@ import { authenticatedFetch } from "@/lib/api-client"
 import { apiUrl } from "@/lib/datasets"
 
 type SchemaProperty = {
-  type?: string
+  type?: string | string[]
   title?: string
   description?: string
   default?: unknown
@@ -44,17 +44,28 @@ type PredictionResponse = {
   latency_ms?: number
 }
 
+function schemaType(property: SchemaProperty) {
+  const types = Array.isArray(property.type)
+    ? property.type
+    : property.type
+      ? [property.type]
+      : []
+  return types.find((type) => type !== "null")
+}
+
 function initialValue(property: SchemaProperty) {
+  const type = schemaType(property)
   if (property.default !== undefined) return String(property.default)
-  if (property.type === "boolean") return "false"
-  if (property.type === "number" || property.type === "integer") return "0"
+  if (type === "boolean") return "false"
+  if (type === "number" || type === "integer") return "0"
   return ""
 }
 
 function parseValue(value: string, property: SchemaProperty) {
-  if (property.type === "boolean") return value === "true"
-  if (property.type === "number") return Number(value)
-  if (property.type === "integer") return Number.parseInt(value, 10)
+  const type = schemaType(property)
+  if (type === "boolean") return value === "true"
+  if (type === "number") return Number(value)
+  if (type === "integer") return Number.parseInt(value, 10)
   return value
 }
 
@@ -305,45 +316,47 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
               </p>
             ) : (
               <div className="space-y-3">
-                {Object.entries(properties).map(([name, property]) => (
-                  <label key={name} className="block">
-                    <span className="mb-1 block font-mono text-[10px] text-muted-foreground">
-                      {name.toUpperCase()}
-                      {required.includes(name) ? " · REQUIRED" : ""}
-                    </span>
-                    {property.type === "boolean" ? (
-                      <select
-                        value={values[name] ?? "false"}
-                        onChange={(event) =>
-                          setValues((current) => ({
-                            ...current,
-                            [name]: event.target.value,
-                          }))
-                        }
-                        className="h-8 w-full border bg-background px-2 text-xs"
-                      >
-                        <option value="false">false</option>
-                        <option value="true">true</option>
-                      </select>
-                    ) : (
-                      <Input
-                        value={values[name] ?? ""}
-                        type={
-                          property.type === "number" ||
-                          property.type === "integer"
-                            ? "number"
-                            : "text"
-                        }
-                        onValueChange={(value) =>
-                          setValues((current) => ({
-                            ...current,
-                            [name]: value,
-                          }))
-                        }
-                      />
-                    )}
-                  </label>
-                ))}
+                {Object.entries(properties).map(([name, property]) => {
+                  const type = schemaType(property)
+                  return (
+                    <label key={name} className="block">
+                      <span className="mb-1 block font-mono text-[10px] text-muted-foreground">
+                        {name.toUpperCase()}
+                        {required.includes(name) ? " · REQUIRED" : ""}
+                      </span>
+                      {type === "boolean" ? (
+                        <select
+                          value={values[name] ?? "false"}
+                          onChange={(event) =>
+                            setValues((current) => ({
+                              ...current,
+                              [name]: event.target.value,
+                            }))
+                          }
+                          className="h-8 w-full border bg-background px-2 text-xs"
+                        >
+                          <option value="false">false</option>
+                          <option value="true">true</option>
+                        </select>
+                      ) : (
+                        <Input
+                          value={values[name] ?? ""}
+                          type={
+                            type === "number" || type === "integer"
+                              ? "number"
+                              : "text"
+                          }
+                          onValueChange={(value) =>
+                            setValues((current) => ({
+                              ...current,
+                              [name]: value,
+                            }))
+                          }
+                        />
+                      )}
+                    </label>
+                  )
+                })}
               </div>
             )}
             <Button

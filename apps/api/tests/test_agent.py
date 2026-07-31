@@ -50,7 +50,7 @@ def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
         lambda _version_id, _user_id: Normalized(),
     )
 
-    def fail_query(*_args):
+    def fail_query(*_args, **_kwargs):
         raise DatasetQueryError("Table with name train does not exist")
 
     monkeypatch.setattr(agent, "query_dataset", fail_query)
@@ -236,6 +236,60 @@ def test_build_agent_prompt_includes_verified_state_for_contextual_turns():
     assert "run-1" in prompt
     assert "read-only data" in prompt
     assert prompt.endswith("Current user request:\nWhat training is running?")
+
+
+def test_compact_agent_history_keeps_chat_turns_without_tool_transcript():
+    history = [
+        {
+            "kind": "request",
+            "parts": [
+                {"part_kind": "user-prompt", "content": "Profile the dataset"}
+            ],
+        },
+        {
+            "kind": "response",
+            "parts": [
+                {
+                    "part_kind": "tool-call",
+                    "tool_name": "run_dataset_sql",
+                    "args": {"sql": "SELECT * FROM dataset"},
+                }
+            ],
+        },
+        {
+            "kind": "request",
+            "parts": [
+                {
+                    "part_kind": "tool-return",
+                    "tool_name": "run_dataset_sql",
+                    "content": "rows...",
+                }
+            ],
+        },
+        {
+            "kind": "response",
+            "parts": [
+                {"part_kind": "text", "content": "The dataset has 891 rows."}
+            ],
+        },
+    ]
+
+    compact = agent._compact_agent_history(history)
+
+    assert compact == [
+        {
+            "kind": "request",
+            "parts": [
+                {"part_kind": "user-prompt", "content": "Profile the dataset"}
+            ],
+        },
+        {
+            "kind": "response",
+            "parts": [
+                {"part_kind": "text", "content": "The dataset has 891 rows."}
+            ],
+        },
+    ]
 
 
 @pytest.mark.anyio
