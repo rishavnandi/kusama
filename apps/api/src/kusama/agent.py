@@ -122,6 +122,10 @@ dataset_agent = Agent(
         "reviewable approval requests; clearly tell the user that approval is "
         "still required. When asked about training or other runs, call "
         "get_project_run_context instead of inferring status from chat history. "
+        "For strongest-driver, correlation, or feature-importance questions, "
+        "inspect the schema once and use one or two grouped SQL queries; do not "
+        "run one query per column or repeat an equivalent query. Keep the final "
+        "answer concise and rank the findings with caveats. "
         "Use list_selected_dataset_runs when the user specifically asks for runs "
         "created from this dataset. Never claim a run started, completed, or was "
         "approved unless the current project context or a tool result verifies it. "
@@ -145,6 +149,55 @@ APPROVAL_CONFIRMATIONS = frozenset(
         "yes, proceed",
     }
 )
+MAX_AGENT_HISTORY_TURNS = 6
+MAX_AGENT_HISTORY_TEXT_CHARS = 4_000
+AGENT_QUERY_MAX_RESULT_BYTES = int(
+    os.environ.get("KUSAMA_AGENT_QUERY_MAX_RESULT_BYTES", str(256 * 1024))
+)
+
+
+def _compact_agent_history(history_data: list[dict]) -> list[dict]:
+    """Keep conversational turns while dropping tool-call transcripts."""
+    compact: list[dict] = []
+    for message in history_data:
+        if not isinstance(message, dict):
+            continue
+        kind = message.get("kind")
+        parts = message.get("parts")
+        if not isinstance(parts, list):
+            continue
+        if kind == "request":
+            user_parts = [
+                {
+                    "part_kind": "user-prompt",
+                    "content": part["content"][:MAX_AGENT_HISTORY_TEXT_CHARS],
+                }
+                for part in parts
+                if isinstance(part, dict)
+                and part.get("part_kind") == "user-prompt"
+                and isinstance(part.get("content"), str)
+            ]
+            if user_parts:
+                compact.append({"kind": "request", "parts": user_parts})
+        elif kind == "response":
+            text_parts = [
+                {
+                    "part_kind": "text",
+                    "content": part["content"][:MAX_AGENT_HISTORY_TEXT_CHARS],
+                }
+                for part in parts
+                if isinstance(part, dict)
+                and part.get("part_kind") == "text"
+                and isinstance(part.get("content"), str)
+                and part["content"]
+            ]
+            if text_parts:
+                compact.append({"kind": "response", "parts": text_parts})
+
+    compact = compact[-(MAX_AGENT_HISTORY_TURNS * 2) :]
+    while compact and compact[0].get("kind") != "request":
+        compact.pop(0)
+    return compact
 
 
 def _is_approval_confirmation(prompt: str) -> bool:
@@ -363,7 +416,11 @@ def run_dataset_sql(ctx: RunContext[DatasetAgentDeps], sql: str) -> dict:
     try:
         start_run(str(run["id"]))
         with download_normalized(ctx.deps.version_id, ctx.deps.user_id) as normalized:
-            result = query_dataset(Path(normalized.name), sql)
+            result = query_dataset(
+                Path(normalized.name),
+                sql,
+                max_result_bytes=AGENT_QUERY_MAX_RESULT_BYTES,
+            )
         complete_analysis_run(
             str(run["id"]), result.columns, result.rows, result.truncated
         )
@@ -612,7 +669,9 @@ async def _stream_claimed_chat(
     token_budget: int,
 ) -> AsyncIterator[dict]:
     await asyncio.to_thread(append_agent_message, thread_id, "user", prompt)
-    history = ModelMessagesTypeAdapter.validate_python(history_data)
+    history = ModelMessagesTypeAdapter.validate_python(
+        _compact_agent_history(history_data)
+    )
     deps = DatasetAgentDeps(
         version_id=version_id,
         user_id=user_id,
@@ -712,11 +771,11 @@ async def _stream_claimed_chat(
             message_history=history,
             usage_limits=UsageLimits(
                 request_limit=8,
-                tool_calls_limit=8,
+                tool_calls_limit=16,
                 total_tokens_limit=remaining_tokens,
             ),
             usage=tracked_usage,
-            model_settings={"max_tokens": min(4_096, remaining_tokens)},
+            model_settings={"max_tokens": min(3_072, remaining_tokens)},
         ) as events:
             async for event in events:
                 if isinstance(event, ToolCallEvent):
@@ -759,6 +818,6 @@ async def _stream_claimed_chat(
         update_agent_history,
         thread_id,
         lock_token,
-        to_jsonable_python(run_result.all_messages()),
+        _compact_agent_history(to_jsonable_python(run_result.all_messages())),
     )
     yield {"type": "done", "message": message}

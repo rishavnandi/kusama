@@ -10,7 +10,7 @@ import { authenticatedFetch } from "@/lib/api-client"
 import { apiUrl } from "@/lib/datasets"
 
 type SchemaProperty = {
-  type?: string
+  type?: string | string[]
   title?: string
   description?: string
   default?: unknown
@@ -44,24 +44,66 @@ type PredictionResponse = {
   latency_ms?: number
 }
 
+function schemaType(property: SchemaProperty) {
+  const types = Array.isArray(property.type)
+    ? property.type
+    : property.type
+      ? [property.type]
+      : []
+  return types.find((type) => type !== "null")
+}
+
 function initialValue(property: SchemaProperty) {
+  const type = schemaType(property)
   if (property.default !== undefined) return String(property.default)
-  if (property.type === "boolean") return "false"
-  if (property.type === "number" || property.type === "integer") return "0"
+  if (type === "boolean") return "false"
+  if (type === "number" || type === "integer") return "0"
   return ""
 }
 
 function parseValue(value: string, property: SchemaProperty) {
-  if (property.type === "boolean") return value === "true"
-  if (property.type === "number") return Number(value)
-  if (property.type === "integer") return Number.parseInt(value, 10)
+  const type = schemaType(property)
+  if (type === "boolean") return value === "true"
+  if (type === "number") return Number(value)
+  if (type === "integer") return Number.parseInt(value, 10)
   return value
+}
+
+function predictionKeyStorageKey(deploymentId: string) {
+  return `kusama:prediction-key:${deploymentId}`
+}
+
+function readStoredPredictionKey(deploymentId: string) {
+  if (typeof window === "undefined") return ""
+  try {
+    return window.sessionStorage.getItem(predictionKeyStorageKey(deploymentId)) ?? ""
+  } catch {
+    return ""
+  }
+}
+
+function storePredictionKey(deploymentId: string, key: string) {
+  try {
+    window.sessionStorage.setItem(predictionKeyStorageKey(deploymentId), key)
+  } catch {
+    // Private browsing or storage restrictions should not block predictions.
+  }
+}
+
+function clearStoredPredictionKey(deploymentId: string) {
+  try {
+    window.sessionStorage.removeItem(predictionKeyStorageKey(deploymentId))
+  } catch {
+    // Private browsing or storage restrictions should not block predictions.
+  }
 }
 
 export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
   const [config, setConfig] = useState<PredictionConfig | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
-  const [apiKey, setApiKey] = useState("")
+  const [apiKey, setApiKey] = useState(() =>
+    readStoredPredictionKey(deploymentId)
+  )
   const [result, setResult] = useState<PredictionResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
@@ -138,6 +180,7 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
       if (!response.ok || !body?.key)
         throw new Error(body?.detail ?? "Prediction key could not be created")
       setApiKey(body.key)
+      storePredictionKey(deploymentId, body.key)
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -189,10 +232,15 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
       })
       const body = (await response.json().catch(() => null)) as
         PredictionResponse | { detail?: string } | null
-      if (!response.ok)
+      if (!response.ok) {
+        if (response.status === 401) {
+          setApiKey("")
+          clearStoredPredictionKey(deploymentId)
+        }
         throw new Error(
           body && "detail" in body ? body.detail : "Prediction request failed"
         )
+      }
       setResult(body as PredictionResponse)
     } catch (reason) {
       setError(
@@ -305,45 +353,47 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
               </p>
             ) : (
               <div className="space-y-3">
-                {Object.entries(properties).map(([name, property]) => (
-                  <label key={name} className="block">
-                    <span className="mb-1 block font-mono text-[10px] text-muted-foreground">
-                      {name.toUpperCase()}
-                      {required.includes(name) ? " · REQUIRED" : ""}
-                    </span>
-                    {property.type === "boolean" ? (
-                      <select
-                        value={values[name] ?? "false"}
-                        onChange={(event) =>
-                          setValues((current) => ({
-                            ...current,
-                            [name]: event.target.value,
-                          }))
-                        }
-                        className="h-8 w-full border bg-background px-2 text-xs"
-                      >
-                        <option value="false">false</option>
-                        <option value="true">true</option>
-                      </select>
-                    ) : (
-                      <Input
-                        value={values[name] ?? ""}
-                        type={
-                          property.type === "number" ||
-                          property.type === "integer"
-                            ? "number"
-                            : "text"
-                        }
-                        onValueChange={(value) =>
-                          setValues((current) => ({
-                            ...current,
-                            [name]: value,
-                          }))
-                        }
-                      />
-                    )}
-                  </label>
-                ))}
+                {Object.entries(properties).map(([name, property]) => {
+                  const type = schemaType(property)
+                  return (
+                    <label key={name} className="block">
+                      <span className="mb-1 block font-mono text-[10px] text-muted-foreground">
+                        {name.toUpperCase()}
+                        {required.includes(name) ? " · REQUIRED" : ""}
+                      </span>
+                      {type === "boolean" ? (
+                        <select
+                          value={values[name] ?? "false"}
+                          onChange={(event) =>
+                            setValues((current) => ({
+                              ...current,
+                              [name]: event.target.value,
+                            }))
+                          }
+                          className="h-8 w-full border bg-background px-2 text-xs"
+                        >
+                          <option value="false">false</option>
+                          <option value="true">true</option>
+                        </select>
+                      ) : (
+                        <Input
+                          value={values[name] ?? ""}
+                          type={
+                            type === "number" || type === "integer"
+                              ? "number"
+                              : "text"
+                          }
+                          onValueChange={(value) =>
+                            setValues((current) => ({
+                              ...current,
+                              [name]: value,
+                            }))
+                          }
+                        />
+                      )}
+                    </label>
+                  )
+                })}
               </div>
             )}
             <Button
