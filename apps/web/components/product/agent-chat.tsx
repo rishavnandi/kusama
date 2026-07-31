@@ -225,6 +225,40 @@ export function AgentChat({
     }
   }
 
+  async function deleteAnalysis() {
+    if (running || deleting) return
+    if (
+      !window.confirm(
+        "Delete this analysis? The chat and saved SQL analysis for this dataset will be permanently removed."
+      )
+    ) {
+      return
+    }
+    setDeleting(true)
+    setError("")
+    try {
+      const response = await authenticatedFetch(
+        `${apiUrl}/analysis/${dataset.id}`,
+        {
+          method: "DELETE",
+        }
+      )
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.detail ?? "Could not delete this analysis")
+      }
+      router.push("/analysis")
+      router.refresh()
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Could not delete this analysis"
+      )
+      setDeleting(false)
+    }
+  }
+
   const applyStreamEvent = useCallback(
     (event: StreamEvent, assistantId: string) => {
       if (event.type === "delta") {
@@ -417,6 +451,17 @@ export function AgentChat({
               <MatrixGlyph name="add" size={15} />
             )}
             New chat
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            onClick={() => void deleteAnalysis()}
+            disabled={running || loading || deleting}
+          >
+            <MatrixGlyph name="delete" size={15} />
+            Delete analysis
           </Button>
           <Link
             href={`/datasets/${dataset.id}`}

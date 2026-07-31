@@ -45,7 +45,9 @@ from kusama.store import (
     cancel_dataset_upload,
     compare_dataset_versions,
     create_dataset_upload_intent,
+    delete_analysis_workspace,
     delete_agent_thread,
+    delete_dataset,
     download_normalized,
     get_agent_chat,
     get_dataset,
@@ -697,6 +699,38 @@ def read_agent_chat(
         raise HTTPException(404, "Dataset version not found") from error
     except ValueError as error:
         raise HTTPException(400, "Invalid dataset version ID") from error
+
+
+@app.delete("/analysis/{version_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_analysis_workspace_route(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        delete_analysis_workspace(version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Analysis not found") from error
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
+    except ValueError as error:
+        raise HTTPException(400, "Invalid dataset version ID") from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@app.delete("/datasets/{version_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_dataset_route(
+    version_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        delete_dataset(version_id, user_id)
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset not found") from error
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/datasets/{version_id}/chat")

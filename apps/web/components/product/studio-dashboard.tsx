@@ -20,6 +20,7 @@ function timestamp(value: string) {
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone: "UTC",
   }).format(new Date(value))
 }
 
@@ -46,14 +47,7 @@ export function StudioDashboard({
   const [gpu, setGpu] = useState("none")
   const [gpuCount, setGpuCount] = useState(1)
   const [timeoutSeconds, setTimeoutSeconds] = useState(120)
-  const [driveFileId, setDriveFileId] = useState("")
   const [recipientEmail, setRecipientEmail] = useState("")
-  const [emailSubject, setEmailSubject] = useState("Kusama analysis")
-  const [emailBody, setEmailBody] = useState("")
-  const driveConnection = studio.connections.find(
-    (connection) =>
-      connection.toolkit === "googledrive" && connection.status === "active"
-  )
   const gmailConnection = studio.connections.find(
     (connection) =>
       connection.toolkit === "gmail" && connection.status === "active"
@@ -281,6 +275,66 @@ export function StudioDashboard({
     }
   }
 
+  async function deleteResource(
+    resourceType: "experiments" | "models" | "deployments",
+    resourceId: string,
+    label: string
+  ) {
+    if (
+      !window.confirm(
+        `Delete ${label}? This cannot be undone and may require dependent resources to be deleted first.`
+      )
+    ) {
+      return
+    }
+    setSubmitting(true)
+    setError(null)
+    try {
+      const { data } = await createClient().auth.getSession()
+      const token = data.session?.access_token
+      if (!token) throw new Error("Your session expired")
+      const response = await fetch(
+        `${apiUrl}/projects/${catalog.active.project_id}/resources/${resourceType}/${resourceId}`,
+        { method: "DELETE", headers: { authorization: `Bearer ${token}` } }
+      )
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.detail ?? "Resource could not be deleted")
+      }
+      setStudio((current) => ({
+        ...current,
+        experiments:
+          resourceType === "experiments"
+            ? current.experiments.filter((item) => item.id !== resourceId)
+            : current.experiments,
+        candidates:
+          resourceType === "experiments"
+            ? current.candidates.filter(
+                (item) => item.experiment_id !== resourceId
+              )
+            : current.candidates,
+        models:
+          resourceType === "models"
+            ? current.models.filter((item) => item.id !== resourceId)
+            : current.models,
+        deployments:
+          resourceType === "deployments"
+            ? current.deployments.filter((item) => item.id !== resourceId)
+            : current.deployments,
+      }))
+    } catch (deletionError) {
+      setError(
+        deletionError instanceof Error
+          ? deletionError.message
+          : "Resource could not be deleted"
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const visibleRuns = studio.runs.slice(0, 25)
+
   return (
     <div className="min-h-[calc(100svh-52px)]">
       <header className="border-b px-5 py-8 sm:px-8">
@@ -467,7 +521,7 @@ export function StudioDashboard({
           <p className="font-mono text-[10px] text-muted-foreground">
             DURABLE RUNS
           </p>
-          <p className="mt-3 text-3xl font-medium">{studio.runs.length}</p>
+          <p className="mt-3 text-3xl font-medium">{visibleRuns.length}</p>
           <p className="mt-2 text-sm text-muted-foreground">
             Queued, approval-gated, running, completed, failed, and cancelled
             attempts.
@@ -552,6 +606,22 @@ export function StudioDashboard({
                       Register best
                     </Button>
                   )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-destructive hover:text-destructive"
+                    disabled={submitting}
+                    aria-label={`Delete ${experiment.name}`}
+                    onClick={() =>
+                      void deleteResource(
+                        "experiments",
+                        experiment.id,
+                        `experiment ${experiment.name}`
+                      )
+                    }
+                  >
+                    <MatrixGlyph name="delete" size={15} />
+                  </Button>
                 </div>
               </div>
             ))
@@ -579,28 +649,46 @@ export function StudioDashboard({
                       VERSION {model.version} · {model.task}
                     </p>
                   </div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={submitting}
-                    onClick={() => {
-                      const action = studio.deployments.length
-                        ? "rolled_back"
-                        : "promoted"
-                      void submitCommand({
-                        kind: "deployment.promote",
-                        model_version_id: model.id,
-                        deployment_id: studio.deployments[0]?.id,
-                        name: "production",
-                        action,
-                        approved: true,
-                      })
-                    }}
-                  >
-                    {studio.deployments.length
-                      ? "Promote / rollback"
-                      : "Deploy"}
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={submitting}
+                      onClick={() => {
+                        const action = studio.deployments.length
+                          ? "rolled_back"
+                          : "promoted"
+                        void submitCommand({
+                          kind: "deployment.promote",
+                          model_version_id: model.id,
+                          deployment_id: studio.deployments[0]?.id,
+                          name: "production",
+                          action,
+                          approved: true,
+                        })
+                      }}
+                    >
+                      {studio.deployments.length
+                        ? "Promote / rollback"
+                        : "Deploy"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive hover:text-destructive"
+                      disabled={submitting}
+                      aria-label={`Delete ${model.name}`}
+                      onClick={() =>
+                        void deleteResource(
+                          "models",
+                          model.id,
+                          `model ${model.name}`
+                        )
+                      }
+                    >
+                      <MatrixGlyph name="delete" size={15} />
+                    </Button>
+                  </div>
                 </div>
               ))
             ) : (
@@ -628,7 +716,25 @@ export function StudioDashboard({
                       UPDATED {timestamp(deployment.updated_at)}
                     </p>
                   </div>
-                  <Badge variant="outline">{deployment.status}</Badge>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline">{deployment.status}</Badge>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive hover:text-destructive"
+                      disabled={submitting}
+                      aria-label={`Delete ${deployment.name}`}
+                      onClick={() =>
+                        void deleteResource(
+                          "deployments",
+                          deployment.id,
+                          `deployment ${deployment.name}`
+                        )
+                      }
+                    >
+                      <MatrixGlyph name="delete" size={15} />
+                    </Button>
+                  </div>
                 </div>
               ))
             ) : (
@@ -646,115 +752,49 @@ export function StudioDashboard({
         </section>
       )}
 
-      <section id="connections" className="grid border-b lg:grid-cols-2">
-        <div className="p-5 sm:p-8">
-          <p className="font-mono text-[10px] text-primary">CONNECTED DATA</p>
-          <h2 className="mt-2 text-lg font-medium">Import from Google Drive</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Paste a CSV, Parquet, or Excel file ID. The approved run downloads
-            it through your connected account and creates a versioned dataset.
-          </p>
-          <div className="mt-4 grid gap-2 sm:grid-cols-2">
-            <Input
-              className="h-10"
-              placeholder="Google Drive file ID"
-              value={driveFileId}
-              onValueChange={setDriveFileId}
-            />
-            <Button
-              variant="outline"
-              disabled={!driveConnection || !driveFileId.trim() || submitting}
-              onClick={() =>
-                driveConnection &&
-                void submitCommand({
-                  kind: "connector.import",
-                  connection_id: driveConnection.id,
-                  resource: driveFileId.trim(),
-                  name: "Drive import",
-                  approved: true,
-                })
-              }
-            >
-              <ProviderIcon provider="googledrive" size={17} />
-              Import
-            </Button>
-          </div>
-          {!driveConnection && (
-            <Link
-              href="/settings#connections"
-              className="mt-3 inline-flex items-center gap-2 text-xs text-primary"
-            >
-              <ProviderIcon provider="googledrive" size={15} />
-              Connect Google Drive →
-            </Link>
-          )}
+      <section className="border-b p-5 sm:p-8">
+        <p className="font-mono text-[10px] text-primary">APPROVED DELIVERY</p>
+        <h2 className="mt-2 text-lg font-medium">Email best model metrics</h2>
+        <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
+          Kusama builds the message from the strongest completed model in this
+          project. Enter a recipient and approve the delivery; the subject and
+          content stay consistent and auditable.
+        </p>
+        <div className="mt-4 flex max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
+          <Input
+            type="email"
+            className="h-10"
+            placeholder="you@example.com"
+            value={recipientEmail}
+            onValueChange={setRecipientEmail}
+          />
+          <Button
+            variant="outline"
+            disabled={!gmailConnection || !recipientEmail.trim() || submitting}
+            onClick={() =>
+              gmailConnection &&
+              void submitCommand({
+                kind: "connector.action",
+                connection_id: gmailConnection.id,
+                action: "email_model_metrics",
+                recipient_email: recipientEmail.trim(),
+                approved: true,
+              })
+            }
+          >
+            <ProviderIcon provider="gmail" size={17} />
+            Email metrics
+          </Button>
         </div>
-        <div className="border-t p-5 sm:p-8 lg:border-t-0 lg:border-l">
-          <p className="font-mono text-[10px] text-primary">
-            APPROVED DELIVERY
-          </p>
-          <h2 className="mt-2 text-lg font-medium">Email an analysis</h2>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Delivery is an explicit, auditable command. Kusama never sends email
-            solely because a model suggested it.
-          </p>
-          <div className="mt-4 grid gap-2 sm:grid-cols-2">
-            <Input
-              type="email"
-              className="h-10"
-              placeholder="you@example.com"
-              value={recipientEmail}
-              onValueChange={setRecipientEmail}
-            />
-            <Input
-              className="h-10"
-              placeholder="Subject"
-              value={emailSubject}
-              onValueChange={setEmailSubject}
-            />
-            <textarea
-              className="min-h-28 border bg-background p-3 text-sm sm:col-span-2"
-              placeholder="Paste the analysis or summary to send"
-              value={emailBody}
-              onChange={(event) => setEmailBody(event.target.value)}
-            />
-            <Button
-              variant="outline"
-              className="sm:col-span-2 sm:justify-self-start"
-              disabled={
-                !gmailConnection ||
-                !recipientEmail.trim() ||
-                !emailSubject.trim() ||
-                !emailBody.trim() ||
-                submitting
-              }
-              onClick={() =>
-                gmailConnection &&
-                void submitCommand({
-                  kind: "connector.action",
-                  connection_id: gmailConnection.id,
-                  action: "email_analysis",
-                  recipient_email: recipientEmail.trim(),
-                  subject: emailSubject.trim(),
-                  body: emailBody.trim(),
-                  approved: true,
-                })
-              }
-            >
-              <ProviderIcon provider="gmail" size={17} />
-              Send
-            </Button>
-          </div>
-          {!gmailConnection && (
-            <Link
-              href="/settings#connections"
-              className="mt-3 inline-flex items-center gap-2 text-xs text-primary"
-            >
-              <ProviderIcon provider="gmail" size={15} />
-              Connect Gmail →
-            </Link>
-          )}
-        </div>
+        {!gmailConnection && (
+          <Link
+            href="/settings#connections"
+            className="mt-3 inline-flex items-center gap-2 text-xs text-primary"
+          >
+            <ProviderIcon provider="gmail" size={15} />
+            Connect Gmail →
+          </Link>
+        )}
       </section>
 
       <section id="runs" className="p-5 sm:p-8">
@@ -762,7 +802,8 @@ export function StudioDashboard({
           <div>
             <h2 className="text-lg font-medium">Run history</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Auditable attempts survive refreshes and retries.
+              Showing the latest {visibleRuns.length} attempts. Older runs stay
+              out of the working surface so this page remains usable.
             </p>
           </div>
           <Link href="/overview" className="text-xs text-primary">
@@ -770,7 +811,7 @@ export function StudioDashboard({
           </Link>
         </div>
         <div className="mt-5 divide-y border">
-          {studio.runs.map((run) => (
+          {visibleRuns.map((run) => (
             <div
               key={run.id}
               className="grid gap-2 p-4 sm:grid-cols-[1fr_auto]"

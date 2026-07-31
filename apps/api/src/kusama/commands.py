@@ -182,15 +182,21 @@ class ConnectorImportCommand(BaseModel):
 class ConnectorActionCommand(BaseModel):
     kind: Literal["connector.action"] = "connector.action"
     connection_id: UUIDString
-    action: Literal["email_analysis"]
+    action: Literal["email_analysis", "email_model_metrics"]
     recipient_email: str = Field(
         min_length=3,
         max_length=320,
         pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$",
     )
-    subject: str = Field(min_length=1, max_length=200)
-    body: str = Field(min_length=1, max_length=20_000)
+    subject: str | None = Field(default=None, max_length=200)
+    body: str | None = Field(default=None, max_length=20_000)
     approved: bool
+
+    @model_validator(mode="after")
+    def validate_email_payload(self) -> "ConnectorActionCommand":
+        if self.action == "email_analysis" and (not self.subject or not self.body):
+            raise ValueError("An analysis email requires a subject and body")
+        return self
 
 
 RunCommand = Annotated[

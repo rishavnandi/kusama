@@ -581,8 +581,15 @@ def run_composio_command(run: dict) -> dict:
             file_download_dir=directory,
         )
         if run["command_type"] == "connector.action":
-            if payload.get("action") != "email_analysis":
+            if payload.get("action") not in {"email_analysis", "email_model_metrics"}:
                 raise ValueError("Unsupported connector action")
+            subject = payload.get("subject")
+            body = payload.get("body")
+            if payload.get("action") == "email_model_metrics":
+                subject = "Kusama best model metrics"
+                body = "Current best model metrics are available in Kusama Studio."
+            if not subject or not body:
+                raise ValueError("Email content is unavailable")
             result = composio.tools.execute(
                 "GMAIL_SEND_EMAIL",
                 version=toolkit_version("gmail"),
@@ -590,8 +597,8 @@ def run_composio_command(run: dict) -> dict:
                 connected_account_id=account_id,
                 arguments={
                     "recipient_email": payload["recipient_email"],
-                    "subject": payload["subject"],
-                    "body": payload["body"],
+                    "subject": subject,
+                    "body": body,
                     "is_html": False,
                 },
             )
@@ -603,7 +610,7 @@ def run_composio_command(run: dict) -> dict:
                     {
                         "position": 0,
                         "output_type": "markdown",
-                        "payload": {"content": "Analysis email sent."},
+                        "payload": {"content": "Best model metrics email sent."},
                     }
                 ],
                 "cost_usd": 0,

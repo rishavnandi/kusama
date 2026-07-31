@@ -1,12 +1,50 @@
 from __future__ import annotations
 
 from kusama.connectors import composio_client, toolkit_version
-from kusama.store import get_client
+from kusama.store import get_client, get_product_studio
+
+
+def _best_model_email(studio: dict) -> tuple[str, str]:
+    experiments = {item["id"]: item for item in studio.get("experiments", [])}
+    best: tuple[float, dict, dict] | None = None
+    for candidate in studio.get("candidates", []):
+        experiment = experiments.get(candidate.get("experiment_id"))
+        if not experiment:
+            continue
+        metric_name = experiment.get("primary_metric") or "primary_score"
+        raw_score = (candidate.get("metrics") or {}).get(metric_name)
+        try:
+            score = float(raw_score)
+        except (TypeError, ValueError):
+            continue
+        lower_is_better = metric_name in {"rmse", "mae", "log_loss"}
+        if best is None or (
+            score < best[0] if lower_is_better else score > best[0]
+        ):
+            best = (score, candidate, experiment)
+    if best is None:
+        return (
+            "No completed model metrics are available yet.",
+            "Train and register a model in Kusama Studio, then try again.",
+        )
+    _, candidate, experiment = best
+    metrics = candidate.get("metrics") or {}
+    lines = [
+        "Current best Kusama model metrics",
+        "",
+        f"Model: {experiment.get('name', 'Model')}",
+        f"Task: {str(experiment.get('task', 'model')).replace('_', ' ')}",
+        f"Target: {experiment.get('target_column', '—')}",
+        f"Algorithm: {candidate.get('algorithm', '—')}",
+        "",
+        *[f"{key}: {value}" for key, value in metrics.items()],
+    ]
+    return "\n".join(lines), "Best model metrics email sent."
 
 
 def execute_connector_action(run: dict) -> dict:
     payload = run["command_payload"]
-    if payload.get("action") != "email_analysis":
+    if payload.get("action") not in {"email_analysis", "email_model_metrics"}:
         raise ValueError("Unsupported connector action")
 
     response = (
@@ -23,6 +61,17 @@ def execute_connector_action(run: dict) -> dict:
     if not response or not response.data or response.data["status"] != "active":
         raise ValueError("Composio connection is not active")
 
+    subject = payload.get("subject")
+    body = payload.get("body")
+    output_message = "Analysis email sent."
+    if payload.get("action") == "email_model_metrics":
+        body, output_message = _best_model_email(
+            get_product_studio(run["actor_id"], run["project_id"])
+        )
+        subject = "Kusama best model metrics"
+    if not subject or not body:
+        raise ValueError("Email content is unavailable")
+
     result = composio_client().tools.execute(
         "GMAIL_SEND_EMAIL",
         version=toolkit_version("gmail"),
@@ -30,8 +79,8 @@ def execute_connector_action(run: dict) -> dict:
         connected_account_id=response.data["external_account_id"],
         arguments={
             "recipient_email": payload["recipient_email"],
-            "subject": payload["subject"],
-            "body": payload["body"],
+            "subject": subject,
+            "body": body,
             "is_html": False,
         },
     )
@@ -43,7 +92,7 @@ def execute_connector_action(run: dict) -> dict:
             {
                 "position": 0,
                 "output_type": "markdown",
-                "payload": {"content": "Analysis email sent."},
+                "payload": {"content": output_message},
             }
         ],
         "cost_usd": 0,

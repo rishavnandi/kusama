@@ -5,6 +5,7 @@ import { FormEvent, useEffect, useState } from "react"
 import { useRouter } from "next/navigation"
 
 import { useProjectCatalog } from "@/components/product/project-catalog-context"
+import { DriveImportPanel } from "@/components/product/drive-import-panel"
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
@@ -14,6 +15,7 @@ function formatTimestamp(value: string) {
   return new Intl.DateTimeFormat(undefined, {
     dateStyle: "medium",
     timeStyle: "short",
+    timeZone: "UTC",
   }).format(new Date(value))
 }
 
@@ -109,11 +111,7 @@ export function ProjectOverview() {
             {catalog.active.project_name.toUpperCase()}
           </p>
           <div className="mt-4 flex items-center gap-3">
-            <MatrixGlyph
-              name="agent"
-              size={32}
-              className="text-primary"
-            />
+            <MatrixGlyph name="agent" size={32} className="text-primary" />
             <h1 className="text-3xl font-medium tracking-tight sm:text-4xl">
               What should Kusama investigate?
             </h1>
@@ -194,6 +192,8 @@ export function ProjectOverview() {
         </div>
       </header>
 
+      <DriveImportPanel projectId={catalog.active.project_id} />
+
       <div className="grid xl:grid-cols-[minmax(0,1fr)_340px]">
         <div className="min-w-0">
           <section id="datasets" className="border-b p-5 sm:p-8">
@@ -262,11 +262,7 @@ export function ProjectOverview() {
 
           <section id="analyses" className="p-5 sm:p-8">
             <div className="mb-5 flex items-center gap-3">
-              <MatrixGlyph
-                name="agent"
-                size={22}
-                className="text-primary"
-              />
+              <MatrixGlyph name="agent" size={22} className="text-primary" />
               <div>
                 <h2 className="text-lg font-medium">Analyses</h2>
                 <p className="font-mono text-[9px] text-muted-foreground">

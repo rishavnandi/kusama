@@ -22,6 +22,7 @@ import { Settings2 } from "pixelarticons/react/Settings2"
 import { Sparkle } from "pixelarticons/react/Sparkle"
 import { Terminal } from "pixelarticons/react/Terminal"
 import { TestTube } from "pixelarticons/react/TestTube"
+import { Trash } from "pixelarticons/react/Trash"
 import { Upload } from "pixelarticons/react/Upload"
 
 import { cn } from "@/lib/utils"
@@ -52,6 +53,7 @@ const glyphs = {
   send: Send,
   arrow: ArrowRight,
   sparkle: Sparkle,
+  delete: Trash,
 } satisfies Record<string, ComponentType<SVGProps<SVGSVGElement>>>
 
 export type MatrixGlyphName = keyof typeof glyphs

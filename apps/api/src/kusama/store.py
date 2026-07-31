@@ -586,6 +586,60 @@ def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
     return dataset
 
 
+@with_transient_retries
+def delete_dataset(version_id: str, user_id: str) -> None:
+    dataset = get_dataset(version_id, user_id, write=True)
+    dataset_id = dataset["dataset_id"]
+    versions_response = (
+        get_client()
+        .table("dataset_versions")
+        .select("source_path,normalized_path")
+        .eq("dataset_id", dataset_id)
+        .execute()
+    )
+    paths = {
+        path
+        for version in (versions_response.data or [])
+        for path in (version.get("source_path"), version.get("normalized_path"))
+        if path
+    }
+    try:
+        response = (
+            get_client()
+            .table("datasets")
+            .delete()
+            .eq("id", dataset_id)
+            .eq("project_id", dataset["datasets"]["project_id"])
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "23503":
+            raise ValueError(
+                "Delete dependent analyses, experiments, models, or derived datasets first."
+            ) from error
+        raise
+    if response is None:
+        raise RuntimeError("Dataset could not be deleted")
+    if paths:
+        get_client().storage.from_(BUCKET).remove(sorted(paths))
+
+
+@with_transient_retries
+def delete_analysis_workspace(version_id: str, user_id: str) -> None:
+    dataset = get_dataset(version_id, user_id, write=True)
+    project_id = dataset["datasets"]["project_id"]
+    delete_agent_thread(version_id, user_id)
+    get_client().table("analyses").delete().eq(
+        "dataset_version_id", version_id
+    ).eq("project_id", project_id).execute()
+    get_client().table("analysis_plans").update({"supersedes_id": None}).eq(
+        "dataset_version_id", version_id
+    ).eq("project_id", project_id).execute()
+    get_client().table("analysis_plans").delete().eq(
+        "dataset_version_id", version_id
+    ).eq("project_id", project_id).execute()
+
+
 def list_dataset_versions(version_id: str, user_id: str) -> list[dict]:
     dataset = get_dataset(version_id, user_id)
     response = retry_transient(

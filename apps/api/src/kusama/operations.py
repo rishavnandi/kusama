@@ -12,13 +12,19 @@ import resend
 import sentry_sdk
 import stripe
 from cryptography.fernet import Fernet
-from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from postgrest.exceptions import APIError
 from uuid import uuid4
 
 from kusama.auth import authenticated_user_id
-from kusama.connectors import create_connect_link, read_connection_status
+from kusama.connectors import (
+    composio_client,
+    create_connect_link,
+    read_connection_status,
+    toolkit_version,
+)
 from kusama.store import get_active_project, get_client, get_product_studio
 
 router = APIRouter()
@@ -520,6 +526,113 @@ def refresh_composio_connection(
         .execute()
     )
     return updated.data[0]
+
+
+@router.get("/connections/{connection_id}/drive-files")
+def list_drive_files(
+    connection_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    connection = (
+        get_client()
+        .table("connections")
+        .select("id,project_id,provider,toolkit,external_account_id,status")
+        .eq("id", connection_id)
+        .maybe_single()
+        .execute()
+    )
+    if not connection.data or connection.data.get("toolkit") != "googledrive":
+        raise HTTPException(404, "Google Drive connection not found")
+    _active_project(user_id, connection.data["project_id"])
+    if connection.data.get("provider") != "composio" or connection.data.get(
+        "status"
+    ) != "active":
+        raise HTTPException(409, "Google Drive connection is not active")
+    try:
+        result = composio_client().tools.execute(
+            "GOOGLEDRIVE_FIND_FILE",
+            version=toolkit_version("googledrive"),
+            user_id=user_id,
+            connected_account_id=connection.data["external_account_id"],
+            arguments={"q": "trashed = false", "page_size": 100},
+        )
+    except Exception as error:
+        raise HTTPException(503, "Google Drive files are unavailable") from error
+    if not result.get("successful"):
+        raise HTTPException(503, "Google Drive files are unavailable")
+    payload = result.get("data")
+    if isinstance(payload, dict):
+        candidates = payload.get("files") or payload.get("items") or payload.get(
+            "data", []
+        )
+    else:
+        candidates = payload or []
+    allowed_suffixes = (".csv", ".parquet", ".pq", ".xlsx", ".xls")
+    files = []
+    for item in candidates if isinstance(candidates, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or item.get("filename") or "")
+        file_id = item.get("id") or item.get("file_id")
+        if not file_id or not name.lower().endswith(allowed_suffixes):
+            continue
+        files.append(
+            {
+                "id": str(file_id),
+                "name": name,
+                "mime_type": item.get("mimeType") or item.get("mime_type"),
+                "modified_time": item.get("modifiedTime")
+                or item.get("modified_time"),
+                "size_bytes": item.get("size"),
+            }
+        )
+    return {"files": files[:100]}
+
+
+RESOURCE_TABLES = {
+    "experiments": "experiments",
+    "models": "model_versions",
+    "deployments": "deployments",
+}
+
+
+@router.delete(
+    "/projects/{project_id}/resources/{resource_type}/{resource_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_project_resource(
+    project_id: str,
+    resource_type: str,
+    resource_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    table = RESOURCE_TABLES.get(resource_type)
+    if table is None:
+        raise HTTPException(404, "Resource type not found")
+    _active_project(user_id, project_id)
+    resource = (
+        get_client()
+        .table(table)
+        .select("id,project_id")
+        .eq("id", resource_id)
+        .eq("project_id", project_id)
+        .maybe_single()
+        .execute()
+    )
+    if not resource.data:
+        raise HTTPException(404, "Resource not found")
+    try:
+        get_client().table(table).delete().eq("id", resource_id).eq(
+            "project_id", project_id
+        ).execute()
+    except APIError as error:
+        if error.code == "23503":
+            raise HTTPException(
+                409,
+                "Delete dependent resources first before deleting this resource.",
+            ) from error
+        raise
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/deployments/{deployment_id}/keys", status_code=201)

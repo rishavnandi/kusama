@@ -200,7 +200,7 @@ export function WorkspaceSettings({
             Add an editor to this workspace. They will receive a secure sign-in
             link.
           </p>
-          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="mt-5 flex max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               className="h-9"
               placeholder="teammate@example.com"
@@ -261,13 +261,14 @@ export function WorkspaceSettings({
               {billing.cancel_at_period_end ? "Access ends" : "Renews"}{" "}
               {new Intl.DateTimeFormat(undefined, {
                 dateStyle: "medium",
+                timeZone: "UTC",
               }).format(new Date(billing.current_period_end))}
             </p>
           )}
           <p className="mt-2 text-sm text-muted-foreground">
             ${used.toFixed(2)} used this month
           </p>
-          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="mt-4 flex max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
             <Input
               className="h-9"
               type="number"

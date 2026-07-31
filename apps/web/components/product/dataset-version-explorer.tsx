@@ -216,7 +216,9 @@ export function DatasetVersionExplorer({
   ])
 
   if (refreshError) {
-    return <DatasetRefreshError dataset={currentDataset} message={refreshError} />
+    return (
+      <DatasetRefreshError dataset={currentDataset} message={refreshError} />
+    )
   }
 
   if (currentDataset.status !== "ready") {
@@ -301,6 +303,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
   const [metadataError, setMetadataError] = useState("")
   const [runName, setRunName] = useState("Saved SQL analysis")
   const [submitting, setSubmitting] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const submissionKey = useRef<string | null>(null)
   const submissionKind = useRef<string | null>(null)
   const columns = dataset.dataset_columns
@@ -444,6 +447,40 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
     }
   }
 
+  async function deleteDataset() {
+    if (submitting || deleting) return
+    if (
+      !window.confirm(
+        `Delete the ${dataset.datasets.name} dataset and all of its versions? This cannot be undone.`
+      )
+    ) {
+      return
+    }
+    setDeleting(true)
+    setMetadataError("")
+    try {
+      const response = await authenticatedFetch(
+        `${apiUrl}/datasets/${dataset.id}`,
+        {
+          method: "DELETE",
+        }
+      )
+      if (!response.ok) {
+        const body = await response.json().catch(() => null)
+        throw new Error(body?.detail ?? "Dataset could not be deleted")
+      }
+      router.push("/datasets")
+      router.refresh()
+    } catch (reason) {
+      setMetadataError(
+        reason instanceof Error
+          ? reason.message
+          : "Dataset could not be deleted"
+      )
+      setDeleting(false)
+    }
+  }
+
   return (
     <div className="min-h-[calc(100svh-52px)] p-3 sm:p-4">
       <div className="mb-4 flex flex-col justify-between gap-4 border-b pb-4 md:flex-row md:items-end">
@@ -470,8 +507,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
             href={`/analysis/${dataset.id}`}
             className={buttonVariants({ size: "sm" })}
           >
-            <MatrixGlyph name="agent" size={15} animated /> Ask
-            agent
+            <MatrixGlyph name="agent" size={15} animated /> Ask agent
           </Link>
           <Link
             href={`/datasets/new?datasetId=${dataset.dataset_id}&name=${encodeURIComponent(dataset.datasets.name)}`}
@@ -479,6 +515,16 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
           >
             <MatrixGlyph name="add" size={15} /> Add version
           </Link>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="text-destructive hover:text-destructive"
+            onClick={() => void deleteDataset()}
+            disabled={submitting || deleting}
+          >
+            <MatrixGlyph name="delete" size={15} />
+            Delete
+          </Button>
         </div>
       </div>
 
@@ -669,11 +715,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
                 key={`${edge.relationship}-${index}`}
                 className="flex items-center gap-3 border-b py-3 font-mono text-[10px] last:border-0"
               >
-                <MatrixGlyph
-                  name="branch"
-                  size={16}
-                  className="text-primary"
-                />
+                <MatrixGlyph name="branch" size={16} className="text-primary" />
                 <span>{edge.upstream_type}</span>
                 <span className="text-muted-foreground">
                   — {edge.relationship} →
