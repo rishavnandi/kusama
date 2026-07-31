@@ -21,6 +21,7 @@ type PredictionConfig = {
   deployment_id: string
   name: string
   status: string
+  endpoint_path: string
   endpoint_url: string | null
   active_model_version_id: string | null
   model: {
@@ -231,6 +232,10 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
                 <p className="mt-1 text-xs text-muted-foreground">
                   Edit a row and send it to the deployed model.
                 </p>
+                <p className="mt-2 max-w-md text-xs leading-5 text-muted-foreground">
+                  The inference API key authorizes requests to this deployment.
+                  Keep it private; it is shown only once.
+                </p>
               </div>
               {!apiKey && (
                 <Button
@@ -240,6 +245,31 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
                 >
                   Create API key
                 </Button>
+              )}
+            </div>
+            <div className="border p-3 text-[10px]">
+              <p className="font-mono text-muted-foreground">INFERENCE URL</p>
+              {config?.endpoint_url ? (
+                <div className="mt-2 flex items-center gap-2">
+                  <code className="min-w-0 flex-1 break-all">
+                    {config.endpoint_url}
+                  </code>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() =>
+                      void copy("endpoint", config.endpoint_url ?? "")
+                    }
+                  >
+                    {copied === "endpoint" ? "Copied" : "Copy"}
+                  </Button>
+                </div>
+              ) : (
+                <p className="mt-2 leading-5 text-destructive">
+                  The inference service URL is not configured. The API path is{" "}
+                  {config?.endpoint_path ?? "unavailable"}; configure the
+                  deployment host before running predictions.
+                </p>
               )}
             </div>
             {apiKey && (
@@ -255,6 +285,18 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
                     {copied === "key" ? "Copied" : "Copy"}
                   </Button>
                 </div>
+                {config?.endpoint_url && (
+                  <pre className="mt-3 overflow-x-auto border-t border-primary/20 pt-3 font-mono text-[9px] leading-4 text-muted-foreground">
+                    {[
+                      "curl -X POST '" +
+                        config.endpoint_url +
+                        "' \\",
+                      "  -H 'Authorization: Bearer <API_KEY>' \\",
+                      "  -H 'Content-Type: application/json' \\",
+                      "  -d '[{\"feature\":\"value\"}]'",
+                    ].join("\n")}
+                  </pre>
+                )}
               </div>
             )}
             {Object.entries(properties).length === 0 ? (
@@ -323,25 +365,6 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
                 Predictions and probabilities returned by the API.
               </p>
             </div>
-            {config?.endpoint_url && (
-              <div className="border p-3 text-[10px]">
-                <p className="font-mono text-muted-foreground">API ENDPOINT</p>
-                <div className="mt-2 flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate">
-                    {config.endpoint_url}
-                  </code>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() =>
-                      void copy("endpoint", config.endpoint_url ?? "")
-                    }
-                  >
-                    {copied === "endpoint" ? "Copied" : "Copy"}
-                  </Button>
-                </div>
-              </div>
-            )}
             {result ? (
               <pre className="max-h-80 overflow-auto border bg-muted/20 p-4 font-mono text-[10px] leading-5">
                 {JSON.stringify(result, null, 2)}

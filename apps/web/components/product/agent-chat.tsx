@@ -57,6 +57,7 @@ function toolLabel(tool: string) {
     check_dataset_scope: "Checking request scope",
     inspect_dataset: "Inspecting the dataset",
     run_dataset_sql: "Analyzing with SQL",
+    get_project_run_context: "Checking project run status",
     compare_dataset_versions: "Comparing dataset versions",
     web_search: "Searching the web",
     search: "Searching the web",

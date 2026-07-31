@@ -581,13 +581,28 @@ def run_composio_command(run: dict) -> dict:
             file_download_dir=directory,
         )
         if run["command_type"] == "connector.action":
+            from kusama.connector_execution import _best_model_email
+
             if payload.get("action") not in {"email_analysis", "email_model_metrics"}:
                 raise ValueError("Unsupported connector action")
             subject = payload.get("subject")
             body = payload.get("body")
+            output_message = "Analysis email sent."
             if payload.get("action") == "email_model_metrics":
+                studio = (
+                    _client()
+                    .rpc(
+                        "get_product_studio",
+                        {
+                            "p_user_id": run["actor_id"],
+                            "p_project_id": run["project_id"],
+                        },
+                    )
+                    .execute()
+                    .data
+                )
+                body, output_message = _best_model_email(studio or {})
                 subject = "Kusama best model metrics"
-                body = "Current best model metrics are available in Kusama Studio."
             if not subject or not body:
                 raise ValueError("Email content is unavailable")
             result = composio.tools.execute(
@@ -610,7 +625,7 @@ def run_composio_command(run: dict) -> dict:
                     {
                         "position": 0,
                         "output_type": "markdown",
-                        "payload": {"content": "Best model metrics email sent."},
+                        "payload": {"content": output_message},
                     }
                 ],
                 "cost_usd": 0,

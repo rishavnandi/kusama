@@ -196,10 +196,12 @@ export function WorkspaceSettings({
             <MatrixGlyph name="connections" className="text-primary" />
             <h2 className="text-lg font-medium">Invite a member</h2>
           </div>
-          <p className="mt-2 text-sm leading-6 text-muted-foreground">
-            Add an editor to this workspace. They will receive a secure sign-in
-            link.
-          </p>
+          <div className="mt-3 min-h-[3.25rem]">
+            <p className="text-sm leading-6 text-muted-foreground">
+              Add an editor to this workspace. They will receive a secure
+              sign-in link.
+            </p>
+          </div>
           <div className="mt-4 grid w-full gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
             <Input
               className="h-9 min-w-0"
@@ -252,23 +254,25 @@ export function WorkspaceSettings({
             <MatrixGlyph name="sparkle" className="text-primary" />
             <h2 className="text-lg font-medium">Usage and billing</h2>
           </div>
-          <p className="mt-3 font-mono text-[10px] text-muted-foreground">
-            {billing
-              ? `${billing.plan.toUpperCase()} · ${billing.subscription_status.toUpperCase()}`
-              : "LOADING PLAN…"}
-          </p>
-          {billing?.current_period_end && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {billing.cancel_at_period_end ? "Access ends" : "Renews"}{" "}
-              {new Intl.DateTimeFormat(undefined, {
-                dateStyle: "medium",
-                timeZone: "UTC",
-              }).format(new Date(billing.current_period_end))}
+          <div className="mt-3 min-h-[3.25rem]">
+            <p className="font-mono text-[10px] text-muted-foreground">
+              {billing
+                ? `${billing.plan.toUpperCase()} · ${billing.subscription_status.toUpperCase()}`
+                : "LOADING PLAN…"}
             </p>
-          )}
-          <p className="mt-2 text-sm text-muted-foreground">
-            ${used.toFixed(2)} used this month
-          </p>
+            {billing?.current_period_end && (
+              <p className="mt-1 text-xs text-muted-foreground">
+                {billing.cancel_at_period_end ? "Access ends" : "Renews"}{" "}
+                {new Intl.DateTimeFormat(undefined, {
+                  dateStyle: "medium",
+                  timeZone: "UTC",
+                }).format(new Date(billing.current_period_end))}
+              </p>
+            )}
+            <p className="mt-2 text-sm text-muted-foreground">
+              ${used.toFixed(2)} used this month
+            </p>
+          </div>
           <div className="mt-4 grid w-full gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
             <Input
               className="h-9 min-w-0"

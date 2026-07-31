@@ -46,6 +46,21 @@ def test_observability_configures_posthog_for_serverless(monkeypatch):
     assert operations.posthog.sync_mode is True
 
 
+def test_inference_base_url_prefers_explicit_configuration(monkeypatch):
+    monkeypatch.setenv(
+        "KUSAMA_INFERENCE_BASE_URL",
+        "https://inference.example.com/",
+    )
+    operations._inference_base_url.cache_clear()
+
+    assert (
+        operations._inference_base_url()
+        == "https://inference.example.com"
+    )
+
+    operations._inference_base_url.cache_clear()
+
+
 def test_legacy_multipart_upload_is_not_available(client):
     response = client.post("/datasets")
 

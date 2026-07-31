@@ -24,12 +24,49 @@ def test_connect_link_is_scoped_to_stable_user(monkeypatch):
         "user-123", "gmail", "https://app.example/settings"
     )
 
-    assert calls[0] == {"user_id": "user-123", "toolkits": ["gmail"]}
+    assert calls[0] == {
+        "user_id": "user-123",
+        "toolkits": ["gmail"],
+        "multi_account": {"enable": True},
+    }
     assert calls[1] == (
         "gmail",
         {"callback_url": "https://app.example/settings"},
     )
     assert result["connected_account_id"] == "ca-123"
+
+
+def test_auth_config_connect_allows_multiple_accounts(monkeypatch):
+    calls = []
+
+    client = SimpleNamespace(
+        connected_accounts=SimpleNamespace(
+            link=lambda **options: (
+                calls.append(options)
+                or SimpleNamespace(
+                    id="ca-456",
+                    redirect_url="https://connect.example/drive-link",
+                    status="INITIATED",
+                )
+            )
+        )
+    )
+    monkeypatch.setenv("COMPOSIO_GOOGLEDRIVE_AUTH_CONFIG_ID", "ac-drive")
+    monkeypatch.setattr(connectors, "composio_client", lambda: client)
+
+    result = connectors.create_connect_link(
+        "user-123", "googledrive", "https://app.example/settings"
+    )
+
+    assert calls == [
+        {
+            "user_id": "user-123",
+            "auth_config_id": "ac-drive",
+            "callback_url": "https://app.example/settings",
+            "allow_multiple": True,
+        }
+    ]
+    assert result["connected_account_id"] == "ca-456"
 
 
 def test_connection_status_is_reduced_to_public_states(monkeypatch):

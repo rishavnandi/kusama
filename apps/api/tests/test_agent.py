@@ -182,6 +182,62 @@ def test_list_selected_dataset_runs_reports_only_selected_dataset(monkeypatch):
     ]
 
 
+def test_get_project_run_context_reports_verified_selected_state(monkeypatch):
+    monkeypatch.setattr(
+        agent,
+        "get_product_studio",
+        lambda _user_id, _project_id: {
+            "runs": [
+                {
+                    "id": "run-1",
+                    "command_type": "training.start",
+                    "status": "running",
+                    "command_payload": {
+                        "dataset_version_id": "version-1",
+                        "name": "Churn model",
+                        "config": {"target": "churned", "primary_metric": "f1"},
+                    },
+                },
+                {
+                    "id": "run-2",
+                    "command_type": "training.start",
+                    "status": "waiting_approval",
+                    "command_payload": {
+                        "dataset_version_id": "other-version",
+                    },
+                },
+            ]
+        },
+    )
+
+    result = agent.get_project_run_context(
+        SimpleNamespace(
+            deps=agent.DatasetAgentDeps(
+                version_id="version-1",
+                user_id="user-1",
+                project_id="project-1",
+            )
+        )
+    )
+
+    assert result["selected_dataset_version_id"] == "version-1"
+    assert [run["run_id"] for run in result["active_runs"]] == ["run-1"]
+    assert result["pending_approval_runs"] == []
+
+
+def test_build_agent_prompt_includes_verified_state_for_contextual_turns():
+    context = {
+        "selected_dataset_version_id": "version-1",
+        "active_runs": [{"run_id": "run-1", "status": "running"}],
+    }
+
+    prompt = agent._build_agent_prompt("What training is running?", context)
+
+    assert "run-1" in prompt
+    assert "read-only data" in prompt
+    assert prompt.endswith("Current user request:\nWhat training is running?")
+
+
 @pytest.mark.anyio
 async def test_approval_follow_up_approves_pending_training_in_dataset_chat(
     monkeypatch,
@@ -239,12 +295,6 @@ async def test_approval_follow_up_approves_pending_training_in_dataset_chat(
     monkeypatch.setattr(agent, "append_agent_message", append)
     monkeypatch.setattr(agent, "update_agent_history", lambda *_args: None)
 
-    async def out_of_scope(_prompt, _token_budget, usage):
-        usage.update(input_tokens=3, output_tokens=1)
-        return False
-
-    monkeypatch.setattr(agent, "request_is_in_scope", out_of_scope)
-
     with agent.dataset_agent.override(
         model=TestModel(
             call_tools=[],
@@ -266,7 +316,11 @@ async def test_approval_follow_up_approves_pending_training_in_dataset_chat(
     assert stored_messages[-1] == {
         "id": 2,
         "role": "assistant",
-        "content": "Training approval recorded.",
+        "content": (
+            "Approval recorded. Training run run-1 is now **queued** and has been "
+            "dispatched. I will use the run status from Kusama's project state for "
+            "any follow-up—no second approval is needed."
+        ),
     }
     assert events[-1]["type"] == "done"
 

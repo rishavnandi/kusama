@@ -44,9 +44,14 @@ def create_connect_link(user_id: str, toolkit: str, callback_url: str) -> dict:
             user_id=user_id,
             auth_config_id=auth_config_id,
             callback_url=callback_url,
+            allow_multiple=True,
         )
     else:
-        session = client.create(user_id=user_id, toolkits=[toolkit])
+        session = client.create(
+            user_id=user_id,
+            toolkits=[toolkit],
+            multi_account={"enable": True},
+        )
         request = session.authorize(toolkit, callback_url=callback_url)
     if not request.redirect_url:
         raise RuntimeError("Composio did not return a connect link")

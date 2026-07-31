@@ -52,12 +52,24 @@ export function StudioDashboard({
   const [gpuCount, setGpuCount] = useState(1)
   const [timeoutSeconds, setTimeoutSeconds] = useState(120)
   const [recipientEmail, setRecipientEmail] = useState("")
+  const [emailRunId, setEmailRunId] = useState<string | null>(null)
   const [confirmRequest, setConfirmRequest] =
     useState<KusamaConfirmRequest | null>(null)
   const gmailConnection = studio.connections.find(
     (connection) =>
       connection.toolkit === "gmail" && connection.status === "active"
   )
+  const hasCompletedModelMetrics = studio.experiments.some((experiment) =>
+    studio.candidates.some(
+      (candidate) =>
+        candidate.experiment_id === experiment.id &&
+        experiment.status === "succeeded" &&
+        Object.keys(candidate.metrics).length > 0
+    )
+  )
+  const emailRun = emailRunId
+    ? studio.runs.find((run) => run.id === emailRunId)
+    : undefined
   const refresh = useCallback(async () => {
     try {
       const { data } = await createClient().auth.getSession()
@@ -248,6 +260,9 @@ export function StudioDashboard({
           ...current.runs.filter((run) => run.id !== body.id),
         ],
       }))
+      if (command.kind === "connector.action") {
+        setEmailRunId((body as StudioRun).id)
+      }
     } catch (commandError) {
       setError(
         commandError instanceof Error ? commandError.message : "Command failed"
@@ -530,15 +545,6 @@ export function StudioDashboard({
             </p>
           )}
         </div>
-        <div className="border-t p-5 sm:p-8 lg:border-t-0 lg:border-l">
-          <p className="font-mono text-[10px] text-muted-foreground">
-            RUN ACTIVITY
-          </p>
-          <p className="mt-3 text-sm leading-6 text-muted-foreground">
-            Approval-gated training, inference, and deployment activity is
-            tracked in the run history below.
-          </p>
-        </div>
       </section>
 
       <section id="experiments" className="border-b p-5 sm:p-8">
@@ -769,8 +775,8 @@ export function StudioDashboard({
         <h2 className="mt-2 text-lg font-medium">Email best model metrics</h2>
         <p className="mt-2 max-w-2xl text-sm text-muted-foreground">
           Kusama builds the message from the strongest completed model in this
-          project. Enter a recipient and approve the delivery; the subject and
-          content stay consistent and auditable.
+          project. Enter a recipient to send the current metrics through your
+          connected Gmail account.
         </p>
         <div className="mt-4 flex max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
           <Input
@@ -782,7 +788,12 @@ export function StudioDashboard({
           />
           <Button
             variant="outline"
-            disabled={!gmailConnection || !recipientEmail.trim() || submitting}
+            disabled={
+              !gmailConnection ||
+              !recipientEmail.trim() ||
+              !hasCompletedModelMetrics ||
+              submitting
+            }
             onClick={() =>
               gmailConnection &&
               void submitCommand({
@@ -806,6 +817,29 @@ export function StudioDashboard({
             <ProviderIcon provider="gmail" size={15} />
             Connect Gmail →
           </Link>
+        )}
+        {!hasCompletedModelMetrics && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Complete a successful training run before sending model metrics.
+          </p>
+        )}
+        {emailRun &&
+          ["queued", "waiting_approval", "running"].includes(
+            emailRun.status
+          ) && (
+            <p role="status" className="mt-3 text-xs text-primary">
+              Metrics email queued; waiting for Gmail confirmation…
+            </p>
+          )}
+        {emailRun?.status === "succeeded" && (
+          <p role="status" className="mt-3 text-xs text-primary">
+            Metrics email sent to {recipientEmail.trim()}.
+          </p>
+        )}
+        {emailRun && ["failed", "cancelled"].includes(emailRun.status) && (
+          <p role="alert" className="mt-3 text-xs text-destructive">
+            {emailRun.error_message ?? "Metrics email could not be sent."}
+          </p>
         )}
       </section>
 

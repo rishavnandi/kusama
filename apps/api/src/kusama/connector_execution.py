@@ -9,10 +9,16 @@ def _best_model_email(studio: dict) -> tuple[str, str]:
     best: tuple[float, dict, dict] | None = None
     for candidate in studio.get("candidates", []):
         experiment = experiments.get(candidate.get("experiment_id"))
-        if not experiment:
+        if not experiment or experiment.get("status") not in {None, "succeeded"}:
             continue
         metric_name = experiment.get("primary_metric") or "primary_score"
-        raw_score = (candidate.get("metrics") or {}).get(metric_name)
+        metrics = candidate.get("metrics") or {}
+        raw_score = metrics.get(metric_name)
+        if raw_score is None:
+            # Training candidates persist the normalized score as
+            # ``primary_score`` even when the experiment's metric is named
+            # ``accuracy``, ``roc_auc``, or another task-specific metric.
+            raw_score = metrics.get("primary_score")
         try:
             score = float(raw_score)
         except (TypeError, ValueError):
@@ -29,6 +35,7 @@ def _best_model_email(studio: dict) -> tuple[str, str]:
         )
     _, candidate, experiment = best
     metrics = candidate.get("metrics") or {}
+    metric_name = experiment.get("primary_metric") or "primary_score"
     lines = [
         "Current best Kusama model metrics",
         "",
@@ -36,8 +43,13 @@ def _best_model_email(studio: dict) -> tuple[str, str]:
         f"Task: {str(experiment.get('task', 'model')).replace('_', ' ')}",
         f"Target: {experiment.get('target_column', '—')}",
         f"Algorithm: {candidate.get('algorithm', '—')}",
+        f"{metric_name}: {metrics.get(metric_name, metrics.get('primary_score', '—'))}",
         "",
-        *[f"{key}: {value}" for key, value in metrics.items()],
+        *[
+            f"{key}: {value}"
+            for key, value in metrics.items()
+            if key not in {"primary_score", metric_name}
+        ],
     ]
     return "\n".join(lines), "Best model metrics email sent."
 

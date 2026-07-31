@@ -5,6 +5,38 @@ import pytest
 from kusama import connector_execution
 
 
+def test_best_model_email_uses_normalized_primary_score():
+    body, message = connector_execution._best_model_email(
+        {
+            "experiments": [
+                {
+                    "id": "experiment-1",
+                    "name": "Churn model",
+                    "status": "succeeded",
+                    "task": "binary_classification",
+                    "target_column": "churned",
+                    "primary_metric": "accuracy",
+                }
+            ],
+            "candidates": [
+                {
+                    "experiment_id": "experiment-1",
+                    "algorithm": "WeightedEnsemble",
+                    "metrics": {
+                        "primary_score": 0.91,
+                        "predictor_model": "WeightedEnsemble_L2",
+                    },
+                }
+            ],
+        }
+    )
+
+    assert message == "Best model metrics email sent."
+    assert "Model: Churn model" in body
+    assert "accuracy: 0.91" in body
+    assert "primary_score" not in body
+
+
 def test_email_action_uses_pinned_user_scoped_connection(monkeypatch):
     calls = []
     filters = []

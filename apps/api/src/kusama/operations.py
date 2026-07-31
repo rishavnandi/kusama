@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import secrets
 import logging
+from functools import lru_cache
 from html import escape
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -42,6 +43,27 @@ def initialize_observability() -> None:
     stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
     stripe.api_version = "2026-06-24.dahlia"
     stripe.max_network_retries = 2
+
+
+@lru_cache(maxsize=1)
+def _inference_base_url() -> str | None:
+    configured = os.environ.get("KUSAMA_INFERENCE_BASE_URL", "").strip()
+    if configured:
+        return configured.rstrip("/")
+
+    try:
+        import modal
+
+        function = modal.Function.from_name(
+            os.environ.get("KUSAMA_PRODUCT_MODAL_APP_NAME", "kusama-product"),
+            "inference_app",
+            environment_name=os.environ.get("MODAL_ENVIRONMENT") or None,
+        )
+        url = function.get_web_url()
+        return url.rstrip("/") if url else None
+    except Exception:
+        logger.debug("Inference web URL could not be resolved from Modal", exc_info=True)
+        return None
 
 
 def _account_entitlement(user_id: str) -> dict:
@@ -711,14 +733,16 @@ def prediction_config(
             .maybe_single()
             .execute()
         )
-        model = model_response.data
-    base_url = os.environ.get("KUSAMA_INFERENCE_BASE_URL", "").rstrip("/")
+    model = model_response.data
+    endpoint_path = f"/predict/{deployment_id}"
+    base_url = _inference_base_url()
     return {
         "deployment_id": deployment.data["id"],
         "name": deployment.data["name"],
         "status": deployment.data["status"],
         "active_model_version_id": model_id,
-        "endpoint_url": f"{base_url}/predict/{deployment_id}" if base_url else None,
+        "endpoint_path": endpoint_path,
+        "endpoint_url": f"{base_url}{endpoint_path}" if base_url else None,
         "model": model,
     }
 
