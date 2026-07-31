@@ -6,9 +6,11 @@ import posthog from "posthog-js"
 
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { PredictionConsole } from "@/components/product/prediction-console"
-import { apiUrl } from "@/lib/datasets"
+import { ProviderIcon } from "@/components/product/provider-icon"
+import { apiUrl, type DatasetColumn } from "@/lib/datasets"
 import type { ProjectCatalog } from "@/lib/project-context"
 import type { ExecutionPolicy, ProductStudio, StudioRun } from "@/lib/studio"
 import { createClient } from "@/lib/supabase/client"
@@ -34,6 +36,8 @@ export function StudioDashboard({
     catalog.datasets.find((dataset) => dataset.status === "ready")
       ?.version_id ?? ""
   )
+  const [datasetColumns, setDatasetColumns] = useState<DatasetColumn[]>([])
+  const [schemaLoading, setSchemaLoading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [policy, setPolicy] = useState<ExecutionPolicy | null>(null)
@@ -70,6 +74,45 @@ export function StudioDashboard({
   }, [catalog.active.project_id])
 
   useProjectLifecycle(catalog.active.project_id, refresh)
+
+  useEffect(() => {
+    let cancelled = false
+    if (!datasetVersionId) {
+      return
+    }
+
+    async function loadDatasetSchema() {
+      setSchemaLoading(true)
+      try {
+        const { data } = await createClient().auth.getSession()
+        const token = data.session?.access_token
+        if (!token) return
+        const response = await fetch(`${apiUrl}/datasets/${datasetVersionId}`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
+        if (!response.ok) throw new Error("Dataset schema unavailable")
+        const body = (await response.json()) as {
+          dataset_columns?: DatasetColumn[]
+        }
+        if (!cancelled) {
+          setDatasetColumns(
+            [...(body.dataset_columns ?? [])].sort(
+              (left, right) => left.position - right.position
+            )
+          )
+        }
+      } catch {
+        if (!cancelled) setDatasetColumns([])
+      } finally {
+        if (!cancelled) setSchemaLoading(false)
+      }
+    }
+
+    void loadDatasetSchema()
+    return () => {
+      cancelled = true
+    }
+  }, [datasetVersionId])
 
   useEffect(() => {
     let cancelled = false
@@ -269,9 +312,14 @@ export function StudioDashboard({
             <label className="grid gap-2 text-xs">
               Ready dataset
               <select
-                className="h-10 border bg-background px-3 text-sm"
+                className="h-10 w-full border bg-background px-3 text-sm"
                 value={datasetVersionId}
-                onChange={(event) => setDatasetVersionId(event.target.value)}
+                onChange={(event) => {
+                  setDatasetVersionId(event.target.value)
+                  setTarget("")
+                  setDatasetColumns([])
+                  setSchemaLoading(Boolean(event.target.value))
+                }}
               >
                 {catalog.datasets
                   .filter((dataset) => dataset.status === "ready")
@@ -287,12 +335,25 @@ export function StudioDashboard({
             </label>
             <label className="grid gap-2 text-xs">
               Target column
-              <input
-                className="h-10 border bg-background px-3 text-sm"
+              <select
+                className="h-10 w-full border bg-background px-3 text-sm"
                 value={target}
+                disabled={schemaLoading || !datasetColumns.length}
                 onChange={(event) => setTarget(event.target.value)}
-                placeholder="churned"
-              />
+              >
+                <option value="">
+                  {schemaLoading
+                    ? "Loading columns…"
+                    : datasetColumns.length
+                      ? "Select a target column"
+                      : "No columns available"}
+                </option>
+                {datasetColumns.map((column) => (
+                  <option key={column.name} value={column.name}>
+                    {column.name} · {column.data_type}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
           <div className="mt-4 grid gap-4 border p-4 sm:grid-cols-2 xl:grid-cols-5">
@@ -594,11 +655,11 @@ export function StudioDashboard({
             it through your connected account and creates a versioned dataset.
           </p>
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
-            <input
-              className="h-10 min-w-0 flex-1 border bg-background px-3 text-sm"
+            <Input
+              className="h-10"
               placeholder="Google Drive file ID"
               value={driveFileId}
-              onChange={(event) => setDriveFileId(event.target.value)}
+              onValueChange={setDriveFileId}
             />
             <Button
               variant="outline"
@@ -614,14 +675,16 @@ export function StudioDashboard({
                 })
               }
             >
+              <ProviderIcon provider="googledrive" size={17} />
               Import
             </Button>
           </div>
           {!driveConnection && (
             <Link
               href="/settings#connections"
-              className="mt-3 inline-block text-xs text-primary"
+              className="mt-3 inline-flex items-center gap-2 text-xs text-primary"
             >
+              <ProviderIcon provider="googledrive" size={15} />
               Connect Google Drive →
             </Link>
           )}
@@ -636,18 +699,18 @@ export function StudioDashboard({
             solely because a model suggested it.
           </p>
           <div className="mt-4 grid gap-2 sm:grid-cols-2">
-            <input
+            <Input
               type="email"
-              className="h-10 min-w-0 flex-1 border bg-background px-3 text-sm"
+              className="h-10"
               placeholder="you@example.com"
               value={recipientEmail}
-              onChange={(event) => setRecipientEmail(event.target.value)}
+              onValueChange={setRecipientEmail}
             />
-            <input
-              className="h-10 min-w-0 border bg-background px-3 text-sm"
+            <Input
+              className="h-10"
               placeholder="Subject"
               value={emailSubject}
-              onChange={(event) => setEmailSubject(event.target.value)}
+              onValueChange={setEmailSubject}
             />
             <textarea
               className="min-h-28 border bg-background p-3 text-sm sm:col-span-2"
@@ -678,14 +741,16 @@ export function StudioDashboard({
                 })
               }
             >
+              <ProviderIcon provider="gmail" size={17} />
               Send
             </Button>
           </div>
           {!gmailConnection && (
             <Link
               href="/settings#connections"
-              className="mt-3 inline-block text-xs text-primary"
+              className="mt-3 inline-flex items-center gap-2 text-xs text-primary"
             >
+              <ProviderIcon provider="gmail" size={15} />
               Connect Gmail →
             </Link>
           )}

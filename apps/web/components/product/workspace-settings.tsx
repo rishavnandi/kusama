@@ -4,7 +4,12 @@ import { useCallback, useEffect, useState } from "react"
 import posthog from "posthog-js"
 
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
+import {
+  ProviderIcon,
+  type ProviderKind,
+} from "@/components/product/provider-icon"
 import { apiUrl } from "@/lib/datasets"
 import type { ProjectCatalog } from "@/lib/project-context"
 import { createClient } from "@/lib/supabase/client"
@@ -35,6 +40,13 @@ type BillingStatus = {
   cancel_at_period_end: boolean
   checkout_configured: boolean
   portal_available: boolean
+}
+
+function providerKind(
+  connection: Operations["connections"][number]
+): ProviderKind {
+  if (connection.provider === "postgres") return "postgres"
+  return connection.toolkit === "gmail" ? "gmail" : "googledrive"
 }
 
 export function WorkspaceSettings({
@@ -180,15 +192,24 @@ export function WorkspaceSettings({
       )}
       <div className="grid lg:grid-cols-2">
         <section className="border-b p-5 sm:p-8 lg:border-r">
-          <h2 className="text-lg font-medium">Invite a member</h2>
-          <div className="mt-4 flex gap-2">
-            <input
-              className="h-10 min-w-0 flex-1 border bg-background px-3 text-sm"
+          <div className="flex items-center gap-3">
+            <MatrixGlyph name="connections" className="text-primary" />
+            <h2 className="text-lg font-medium">Invite a member</h2>
+          </div>
+          <p className="mt-2 text-sm leading-6 text-muted-foreground">
+            Add an editor to this workspace. They will receive a secure sign-in
+            link.
+          </p>
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Input
+              className="h-9"
               placeholder="teammate@example.com"
               value={email}
-              onChange={(event) => setEmail(event.target.value)}
+              onValueChange={setEmail}
             />
             <Button
+              size="lg"
+              disabled={!email.trim()}
               onClick={() =>
                 void request(
                   `/workspaces/${catalog.active.workspace_id}/invitations`,
@@ -203,28 +224,31 @@ export function WorkspaceSettings({
                   .catch((error: Error) => setMessage(error.message))
               }
             >
+              <MatrixGlyph name="send" size={15} />
               Invite
             </Button>
           </div>
-          <div className="mt-5 divide-y border">
-            {operations?.invitations.map((invitation) => (
-              <div
-                key={invitation.id}
-                className="flex justify-between gap-3 p-3 text-xs"
-              >
-                <span>
-                  {invitation.email} · {invitation.role}
-                </span>
-                <span className="text-muted-foreground">
-                  {invitation.accepted_at ? "accepted" : "pending"}
-                </span>
-              </div>
-            ))}
-          </div>
+          {!!operations?.invitations.length && (
+            <div className="mt-5 divide-y border">
+              {operations.invitations.map((invitation) => (
+                <div
+                  key={invitation.id}
+                  className="flex justify-between gap-3 p-3 text-xs"
+                >
+                  <span>
+                    {invitation.email} · {invitation.role}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {invitation.accepted_at ? "accepted" : "pending"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
         <section className="border-b p-5 sm:p-8">
           <div className="flex items-center gap-3">
-            <MatrixGlyph name="runs" className="text-primary" />
+            <MatrixGlyph name="sparkle" className="text-primary" />
             <h2 className="text-lg font-medium">Usage and billing</h2>
           </div>
           <p className="mt-3 font-mono text-[10px] text-muted-foreground">
@@ -243,15 +267,17 @@ export function WorkspaceSettings({
           <p className="mt-2 text-sm text-muted-foreground">
             ${used.toFixed(2)} used this month
           </p>
-          <div className="mt-4 flex gap-2">
-            <input
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Input
+              className="h-9"
               type="number"
-              min="0"
-              className="h-10 min-w-0 flex-1 border bg-background px-3 text-sm"
+              min={0}
               value={limit}
-              onChange={(event) => setLimit(event.target.value)}
+              onValueChange={setLimit}
             />
             <Button
+              size="lg"
+              disabled={!limit || Number(limit) < 0}
               onClick={() =>
                 void request(
                   `/workspaces/${catalog.active.workspace_id}/budget`,
@@ -262,12 +288,13 @@ export function WorkspaceSettings({
                   .catch((error: Error) => setMessage(error.message))
               }
             >
+              <MatrixGlyph name="save" size={15} />
               Save hard limit
             </Button>
           </div>
           <Button
-            variant="outline"
-            className="mt-3"
+            variant={billing?.portal_available ? "outline" : "default"}
+            className="mt-4"
             disabled={
               !billing ||
               billing.plan === "admin" ||
@@ -298,6 +325,9 @@ export function WorkspaceSettings({
               : billing?.portal_available
                 ? "Manage subscription"
                 : "Upgrade to Pro · $20/month"}
+            {billing?.plan !== "admin" && (
+              <MatrixGlyph name="arrow" size={15} />
+            )}
           </Button>
         </section>
         <section id="connections" className="p-5 sm:p-8 lg:col-span-2">
@@ -314,6 +344,7 @@ export function WorkspaceSettings({
             {(["googledrive", "gmail"] as const).map((toolkit) => (
               <Button
                 key={toolkit}
+                size="lg"
                 variant="outline"
                 onClick={() =>
                   void request(
@@ -327,6 +358,7 @@ export function WorkspaceSettings({
                     .catch((error: Error) => setMessage(error.message))
                 }
               >
+                <ProviderIcon provider={toolkit} size={17} />
                 Connect {toolkit === "gmail" ? "Gmail" : "Google Drive"}
               </Button>
             ))}
@@ -338,13 +370,21 @@ export function WorkspaceSettings({
                   key={connection.id}
                   className="flex flex-wrap items-center justify-between gap-3 p-3 text-xs"
                 >
-                  <span>{connection.name}</span>
+                  <span className="flex items-center gap-2">
+                    <ProviderIcon
+                      provider={providerKind(connection)}
+                      size={17}
+                    />
+                    {connection.name}
+                  </span>
                   <div className="flex items-center gap-2 font-mono text-[9px] text-muted-foreground">
-                    <span>{connection.status.toUpperCase()}</span>
+                    <span className="border px-2 py-1">
+                      {connection.status.toUpperCase()}
+                    </span>
                     {connection.provider === "composio" && (
-                      <button
-                        type="button"
-                        className="border px-2 py-1 hover:text-primary"
+                      <Button
+                        size="xs"
+                        variant="outline"
                         onClick={() =>
                           void refreshConnection(connection.id)
                             .then((result: { status: string }) =>
@@ -353,24 +393,30 @@ export function WorkspaceSettings({
                             .catch((error: Error) => setMessage(error.message))
                         }
                       >
+                        <MatrixGlyph name="history" size={13} />
                         Refresh
-                      </button>
+                      </Button>
                     )}
                   </div>
                 </div>
               ))}
             </div>
           )}
-          <h3 className="mt-7 text-sm font-medium">Postgres source</h3>
-          <div className="mt-4 flex gap-2">
-            <input
+          <h3 className="mt-7 flex items-center gap-2 text-sm font-medium">
+            <ProviderIcon provider="postgres" size={17} />
+            Postgres source
+          </h3>
+          <div className="mt-4 flex flex-col gap-2 sm:flex-row sm:items-center">
+            <Input
+              className="h-9"
               type="password"
-              className="h-10 min-w-0 flex-1 border bg-background px-3 text-sm"
               placeholder="postgresql://…"
               value={dsn}
-              onChange={(event) => setDsn(event.target.value)}
+              onValueChange={setDsn}
             />
             <Button
+              size="lg"
+              disabled={!dsn.trim()}
               onClick={() =>
                 void request(
                   `/projects/${catalog.active.project_id}/connections`,
@@ -384,6 +430,7 @@ export function WorkspaceSettings({
                   .catch((error: Error) => setMessage(error.message))
               }
             >
+              <ProviderIcon provider="postgres" size={17} />
               Save connection
             </Button>
           </div>
