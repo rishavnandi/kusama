@@ -766,7 +766,10 @@ export function StudioDashboard({
 
       {studio.deployments[0] && (
         <section className="border-b p-5 sm:p-8">
-          <PredictionConsole deploymentId={studio.deployments[0].id} />
+          <PredictionConsole
+            key={studio.deployments[0].id}
+            deploymentId={studio.deployments[0].id}
+          />
         </section>
       )}
 

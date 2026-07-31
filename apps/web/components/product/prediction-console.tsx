@@ -69,10 +69,41 @@ function parseValue(value: string, property: SchemaProperty) {
   return value
 }
 
+function predictionKeyStorageKey(deploymentId: string) {
+  return `kusama:prediction-key:${deploymentId}`
+}
+
+function readStoredPredictionKey(deploymentId: string) {
+  if (typeof window === "undefined") return ""
+  try {
+    return window.sessionStorage.getItem(predictionKeyStorageKey(deploymentId)) ?? ""
+  } catch {
+    return ""
+  }
+}
+
+function storePredictionKey(deploymentId: string, key: string) {
+  try {
+    window.sessionStorage.setItem(predictionKeyStorageKey(deploymentId), key)
+  } catch {
+    // Private browsing or storage restrictions should not block predictions.
+  }
+}
+
+function clearStoredPredictionKey(deploymentId: string) {
+  try {
+    window.sessionStorage.removeItem(predictionKeyStorageKey(deploymentId))
+  } catch {
+    // Private browsing or storage restrictions should not block predictions.
+  }
+}
+
 export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
   const [config, setConfig] = useState<PredictionConfig | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
-  const [apiKey, setApiKey] = useState("")
+  const [apiKey, setApiKey] = useState(() =>
+    readStoredPredictionKey(deploymentId)
+  )
   const [result, setResult] = useState<PredictionResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
@@ -149,6 +180,7 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
       if (!response.ok || !body?.key)
         throw new Error(body?.detail ?? "Prediction key could not be created")
       setApiKey(body.key)
+      storePredictionKey(deploymentId, body.key)
     } catch (reason) {
       setError(
         reason instanceof Error
@@ -200,10 +232,15 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
       })
       const body = (await response.json().catch(() => null)) as
         PredictionResponse | { detail?: string } | null
-      if (!response.ok)
+      if (!response.ok) {
+        if (response.status === 401) {
+          setApiKey("")
+          clearStoredPredictionKey(deploymentId)
+        }
         throw new Error(
           body && "detail" in body ? body.detail : "Prediction request failed"
         )
+      }
       setResult(body as PredictionResponse)
     } catch (reason) {
       setError(
