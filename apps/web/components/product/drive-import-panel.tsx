@@ -173,12 +173,12 @@ export function DriveImportPanel({ projectId }: { projectId: string }) {
             </p>
           ) : files.length ? (
             <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
-              <div className="divide-y">
+              <div className="h-full divide-y">
                 {files.map((file) => (
                   <button
                     key={file.id}
                     type="button"
-                    className={`flex w-full items-center justify-between gap-3 p-3 text-left text-sm transition-colors hover:bg-muted/40 ${selectedFileId === file.id ? "bg-primary/10 text-primary" : ""}`}
+                    className={`flex min-h-14 w-full items-center justify-between gap-3 p-3 text-left text-sm transition-colors hover:bg-muted/40 ${selectedFileId === file.id ? "bg-primary/10 text-primary" : ""}`}
                     onClick={() => setSelectedFileId(file.id)}
                   >
                     <span className="flex min-w-0 items-center gap-2">

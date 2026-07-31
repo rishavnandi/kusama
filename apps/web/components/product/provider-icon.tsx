@@ -1,4 +1,4 @@
-import { LuDatabase, LuHardDrive, LuMail } from "react-icons/lu"
+import { SiGmail, SiGoogledrive, SiPostgresql } from "react-icons/si"
 
 export type ProviderKind = "googledrive" | "gmail" | "postgres"
 
@@ -11,14 +11,10 @@ export function ProviderIcon({
 }) {
   const Icon =
     provider === "postgres"
-      ? LuDatabase
+      ? SiPostgresql
       : provider === "gmail"
-        ? LuMail
-        : LuHardDrive
+        ? SiGmail
+        : SiGoogledrive
 
-  return (
-    <span className="inline-flex size-5 shrink-0 items-center justify-center text-primary">
-      <Icon aria-hidden="true" size={size} strokeWidth={1.8} />
-    </span>
-  )
+  return <Icon aria-hidden="true" className="text-primary" size={size} />
 }
