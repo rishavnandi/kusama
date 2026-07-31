@@ -153,9 +153,7 @@ def _split_training_frame(frame, target: str, task: str, config: dict):
         return ordered.iloc[:-validation_rows], ordered.iloc[-validation_rows:]
 
     stratify = (
-        frame[target]
-        if strategy == "stratified" and task != "regression"
-        else None
+        frame[target] if strategy == "stratified" and task != "regression" else None
     )
     try:
         return train_test_split(
@@ -165,7 +163,9 @@ def _split_training_frame(frame, target: str, task: str, config: dict):
             stratify=stratify,
         )
     except ValueError as error:
-        raise ValueError("Dataset cannot satisfy the configured training split") from error
+        raise ValueError(
+            "Dataset cannot satisfy the configured training split"
+        ) from error
 
 
 @app.function(
@@ -273,9 +273,7 @@ def train_model(run: dict) -> dict:
                     "algorithm": str(row.get("model", f"candidate-{rank}")),
                     "metrics": {
                         "primary_score": score,
-                        "predictor_model": str(
-                            row.get("model", f"candidate-{rank}")
-                        ),
+                        "predictor_model": str(row.get("model", f"candidate-{rank}")),
                     },
                     "artifact_storage_path": artifact_path,
                     "runtime_ms": int(row.get("fit_time", 0) * 1000),
@@ -762,10 +760,19 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
 def inference_app():
     import pandas as pd
     from fastapi import FastAPI, Header, HTTPException
+    from fastapi.middleware.cors import CORSMiddleware
     from jsonschema import Draft202012Validator
     from postgrest.exceptions import APIError
 
     api = FastAPI(title="Kusama inference")
+    allowed_origin = os.environ.get("KUSAMA_INFERENCE_ALLOWED_ORIGIN", "*")
+    api.add_middleware(
+        CORSMiddleware,
+        allow_origins=[allowed_origin],
+        allow_credentials=False,
+        allow_methods=["POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type"],
+    )
 
     @api.post("/predict/{deployment_id}")
     def predict(deployment_id: str, rows: list[dict], authorization: str = Header()):
@@ -806,7 +813,9 @@ def inference_app():
                 event_id = reservation.data
             except APIError as error:
                 if error.code == "P0001":
-                    raise HTTPException(429, "Prediction rate limit exceeded") from error
+                    raise HTTPException(
+                        429, "Prediction rate limit exceeded"
+                    ) from error
                 if error.code == "22023":
                     raise HTTPException(409, "Deployment is not active") from error
                 if error.code == "42501":
@@ -819,11 +828,7 @@ def inference_app():
             input_schema = deployment["model_versions"]["input_schema"]
             validator = Draft202012Validator(input_schema)
             validation_error = next(
-                (
-                    error
-                    for row in rows
-                    for error in validator.iter_errors(row)
-                ),
+                (error for row in rows for error in validator.iter_errors(row)),
                 None,
             )
             if validation_error is not None:

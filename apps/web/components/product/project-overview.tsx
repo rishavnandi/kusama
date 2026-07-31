@@ -112,7 +112,6 @@ export function ProjectOverview() {
             <MatrixGlyph
               name="agent"
               size={32}
-              animated
               className="text-primary"
             />
             <h1 className="text-3xl font-medium tracking-tight sm:text-4xl">
@@ -266,7 +265,6 @@ export function ProjectOverview() {
               <MatrixGlyph
                 name="agent"
                 size={22}
-                animated
                 className="text-primary"
               />
               <div>

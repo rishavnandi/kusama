@@ -1,6 +1,6 @@
 "use client"
 
-import { FormEvent, useRef, useState } from "react"
+import { FormEvent, useEffect, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Upload } from "tus-js-client"
 import posthog from "posthog-js"
@@ -44,6 +44,11 @@ function uploadContentType(file: File) {
     : "application/vnd.apache.parquet"
 }
 
+function formatBytes(bytes: number) {
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / 1024 ** 3).toFixed(1)} GB`
+  return `${Math.round(bytes / (1024 * 1024))} MB`
+}
+
 function resumableUploadEndpoint() {
   const url = new URL(supabaseStorageUrl || supabaseUrl)
   if (
@@ -66,15 +71,31 @@ export function DatasetImport({
   const router = useRouter()
   const catalog = useProjectCatalog()
   const [file, setFile] = useState<File | null>(null)
+  const [sourceMode, setSourceMode] = useState<"file" | "url">("file")
+  const [sourceUrl, setSourceUrl] = useState("")
   const [name, setName] = useState(initialName)
   const [error, setError] = useState("")
   const [submitting, setSubmitting] = useState(false)
+  const [maxUploadBytes, setMaxUploadBytes] = useState(50_000_000)
   const [progress, setProgress] = useState(0)
   const uploadRef = useRef<Upload | null>(null)
   const rejectUploadRef = useRef<((reason?: unknown) => void) | null>(null)
   const versionRef = useRef<string | null>(null)
   const cancelledRef = useRef(false)
   const attemptRef = useRef(0)
+
+  useEffect(() => {
+    let cancelled = false
+    void authenticatedFetch(`${apiUrl}/datasets/upload-limits`)
+      .then((response) => (response.ok ? response.json() : null))
+      .then((body: { max_bytes?: number } | null) => {
+        if (!cancelled && body?.max_bytes) setMaxUploadBytes(body.max_bytes)
+      })
+      .catch(() => undefined)
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   async function cancelVersion(versionId: string) {
     const response = await authenticatedFetch(
@@ -86,15 +107,26 @@ export function DatasetImport({
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!file) return
+    if (!file && !sourceUrl.trim()) return
+    if (file && file.size > maxUploadBytes) {
+      setError(
+        `This file exceeds the ${formatBytes(maxUploadBytes)} upload limit.`
+      )
+      return
+    }
     const attempt = ++attemptRef.current
     setSubmitting(true)
     setError("")
     cancelledRef.current = false
 
     posthog.capture("dataset_import_started", {
-      file_type: file.name.toLowerCase().endsWith(".csv") ? "csv" : "parquet",
-      file_size_bytes: file.size,
+      source: file ? "file" : "url",
+      file_type: file
+        ? file.name.toLowerCase().endsWith(".csv")
+          ? "csv"
+          : "parquet"
+        : undefined,
+      file_size_bytes: file?.size,
       is_new_dataset: !datasetId,
     })
 
@@ -109,6 +141,27 @@ export function DatasetImport({
       }
       const projectId = catalog?.active.project_id
       if (!projectId) throw new Error("Select a project before importing data.")
+      if (!file) {
+        const response = await authenticatedFetch(
+          `${apiUrl}/datasets/remote-imports`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              url: sourceUrl.trim(),
+              name: name.trim() || null,
+              idempotency_key: crypto.randomUUID(),
+              dataset_id: datasetId,
+            }),
+          }
+        )
+        const body = await response.json().catch(() => null)
+        if (!response.ok)
+          throw new Error(body?.detail ?? "Remote dataset import failed")
+        router.push(`/datasets/${body.version_id}`)
+        router.refresh()
+        return
+      }
       const datasetName = name.trim() || file.name.replace(/\.[^.]+$/, "")
       const storageKey = uploadStorageKey(
         file,
@@ -291,30 +344,76 @@ export function DatasetImport({
             />
           </label>
 
-          <label className="grid min-h-48 cursor-pointer place-items-center border border-dashed p-8 text-center hover:border-primary/60 hover:bg-primary/3">
-            <input
-              type="file"
-              accept=".csv,.parquet,text/csv,application/vnd.apache.parquet"
-              className="sr-only"
+          <div className="grid grid-cols-2 border-b">
+            <button
+              type="button"
+              className={`border-b-2 p-3 text-left font-mono text-[10px] ${sourceMode === "file" ? "border-primary text-primary" : "border-transparent text-muted-foreground"}`}
+              onClick={() => {
+                setSourceMode("file")
+                setSourceUrl("")
+              }}
               disabled={submitting}
-              onChange={(event) => setFile(event.target.files?.[0] ?? null)}
-            />
-            <span>
-              <MatrixGlyph
-                name="upload"
-                size={28}
-                className="mx-auto text-primary"
+            >
+              UPLOAD FILE
+            </button>
+            <button
+              type="button"
+              className={`border-b-2 p-3 text-left font-mono text-[10px] ${sourceMode === "url" ? "border-primary text-primary" : "border-transparent text-muted-foreground"}`}
+              onClick={() => {
+                setSourceMode("url")
+                setFile(null)
+              }}
+              disabled={submitting}
+            >
+              IMPORT LINK
+            </button>
+          </div>
+
+          {sourceMode === "file" ? (
+            <label className="grid min-h-48 cursor-pointer place-items-center border border-dashed p-8 text-center hover:border-primary/60 hover:bg-primary/3">
+              <input
+                type="file"
+                accept=".csv,.parquet,text/csv,application/vnd.apache.parquet"
+                className="sr-only"
+                disabled={submitting}
+                onChange={(event) => {
+                  setSourceMode("file")
+                  setFile(event.target.files?.[0] ?? null)
+                }}
               />
-              <span className="mt-4 block text-sm font-medium">
-                {file ? file.name : "Choose a CSV or Parquet file"}
+              <span>
+                <MatrixGlyph
+                  name="upload"
+                  size={28}
+                  className="mx-auto text-primary"
+                />
+                <span className="mt-4 block text-sm font-medium">
+                  {file ? file.name : "Choose a CSV or Parquet file"}
+                </span>
+                <span className="mt-2 block font-mono text-[10px] text-muted-foreground">
+                  {file
+                    ? `${(file.size / 1024).toFixed(1)} KB · ${submitting ? `${progress}% UPLOADED` : "READY TO UPLOAD"}`
+                    : `MAXIMUM ${formatBytes(maxUploadBytes)} · ORIGINAL FILE REMAINS PRIVATE`}
+                </span>
               </span>
-              <span className="mt-2 block font-mono text-[10px] text-muted-foreground">
-                {file
-                  ? `${(file.size / 1024).toFixed(1)} KB · ${submitting ? `${progress}% UPLOADED` : "READY TO UPLOAD"}`
-                  : "MAXIMUM 50 MIB · ORIGINAL FILE REMAINS PRIVATE"}
+            </label>
+          ) : (
+            <label className="block">
+              <span className="mb-2 block font-mono text-[10px] text-muted-foreground">
+                PUBLIC OR SIGNED DATASET URL
               </span>
-            </span>
-          </label>
+              <Input
+                value={sourceUrl}
+                onValueChange={setSourceUrl}
+                placeholder="https://github.com/org/repo/blob/main/data.csv"
+                disabled={submitting}
+              />
+              <span className="mt-2 block text-xs leading-5 text-muted-foreground">
+                Supports GitHub CSV/Parquet links and public or pre-signed S3
+                URLs. Kusama streams the link server-side.
+              </span>
+            </label>
+          )}
 
           <div className="border-l border-primary pl-3 text-xs leading-5 text-muted-foreground">
             Kusama will infer the schema, normalize the file to Parquet, and
@@ -344,7 +443,7 @@ export function DatasetImport({
               Cancel upload
             </Button>
           ) : (
-            <Button type="submit" disabled={!file}>
+            <Button type="submit" disabled={!file && !sourceUrl.trim()}>
               <MatrixGlyph name="arrow" size={15} />
               Import dataset
             </Button>

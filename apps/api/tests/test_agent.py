@@ -34,6 +34,7 @@ def agent_thread_lease(monkeypatch):
 def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
     completed = []
     failed = []
+
     class Normalized:
         name = "/tmp/normalized.parquet"
 
@@ -69,7 +70,7 @@ def test_run_dataset_sql_returns_correction_guidance(monkeypatch):
     result = agent.run_dataset_sql(
         SimpleNamespace(
             deps=agent.DatasetAgentDeps(
-                    version_id="50000000-0000-0000-0000-000000000001",
+                version_id="50000000-0000-0000-0000-000000000001",
                 user_id="user-1",
                 project_id="30000000-0000-0000-0000-000000000001",
             )
@@ -125,6 +126,149 @@ def test_training_tool_creates_approval_request(monkeypatch):
         "approval_required": True,
     }
     assert captured[0][0].command.approved is False
+
+
+def test_list_selected_dataset_runs_reports_only_selected_dataset(monkeypatch):
+    monkeypatch.setattr(
+        agent,
+        "get_product_studio",
+        lambda _user_id, _project_id: {
+            "runs": [
+                {
+                    "id": "run-1",
+                    "command_type": "training.start",
+                    "status": "running",
+                    "command_payload": {
+                        "dataset_version_id": "version-1",
+                        "name": "Churn model",
+                        "config": {"target": "churned", "primary_metric": "f1"},
+                    },
+                    "created_at": "2026-07-31T00:00:00Z",
+                },
+                {
+                    "id": "run-2",
+                    "command_type": "training.start",
+                    "status": "succeeded",
+                    "command_payload": {"dataset_version_id": "other-version"},
+                },
+            ]
+        },
+    )
+
+    result = agent.list_selected_dataset_runs(
+        SimpleNamespace(
+            deps=agent.DatasetAgentDeps(
+                version_id="version-1",
+                user_id="user-1",
+                project_id="project-1",
+            )
+        )
+    )
+
+    assert result == [
+        {
+            "run_id": "run-1",
+            "command_type": "training.start",
+            "status": "running",
+            "name": "Churn model",
+            "target": "churned",
+            "primary_metric": "f1",
+            "created_at": "2026-07-31T00:00:00Z",
+            "started_at": None,
+            "completed_at": None,
+            "failure_category": None,
+            "error_message": None,
+        }
+    ]
+
+
+@pytest.mark.anyio
+async def test_approval_follow_up_approves_pending_training_in_dataset_chat(
+    monkeypatch,
+):
+    stored_messages = []
+    approvals = []
+    dispatches = []
+
+    monkeypatch.setattr(
+        agent,
+        "get_or_create_agent_thread",
+        lambda _version_id, _user_id: {"id": "thread-1", "model_messages": []},
+    )
+    monkeypatch.setattr(
+        agent,
+        "get_product_studio",
+        lambda _user_id, _project_id: {
+            "runs": [
+                {
+                    "id": "run-1",
+                    "status": "waiting_approval",
+                    "command_type": "training.start",
+                    "command_payload": {"dataset_version_id": "version-1"},
+                }
+            ]
+        },
+        raising=False,
+    )
+    monkeypatch.setattr(
+        agent,
+        "approve_run",
+        lambda user_id, run_id, reason: (
+            approvals.append((user_id, run_id, reason))
+            or {"id": run_id, "project_id": "project-1", "status": "queued"}
+        ),
+        raising=False,
+    )
+
+    async def enqueue(run_id, user_id, project_id):
+        dispatches.append((run_id, user_id, project_id))
+
+    monkeypatch.setattr(agent, "enqueue_run", enqueue, raising=False)
+    monkeypatch.setattr(
+        agent,
+        "mark_run_dispatched",
+        lambda run_id: dispatches.append(("marked", run_id)),
+        raising=False,
+    )
+
+    def append(_thread_id, role, content):
+        message = {"id": len(stored_messages) + 1, "role": role, "content": content}
+        stored_messages.append(message)
+        return message
+
+    monkeypatch.setattr(agent, "append_agent_message", append)
+    monkeypatch.setattr(agent, "update_agent_history", lambda *_args: None)
+
+    async def out_of_scope(_prompt, _token_budget, usage):
+        usage.update(input_tokens=3, output_tokens=1)
+        return False
+
+    monkeypatch.setattr(agent, "request_is_in_scope", out_of_scope)
+
+    with agent.dataset_agent.override(
+        model=TestModel(
+            call_tools=[],
+            custom_output_text="Training approval recorded.",
+        )
+    ):
+        events = [
+            event
+            async for event in agent.stream_dataset_chat(
+                "version-1", "user-1", "project-1", "approved"
+            )
+        ]
+
+    assert approvals == [("user-1", "run-1", "Approved in dataset chat")]
+    assert dispatches == [
+        ("run-1", "user-1", "project-1"),
+        ("marked", "run-1"),
+    ]
+    assert stored_messages[-1] == {
+        "id": 2,
+        "role": "assistant",
+        "content": "Training approval recorded.",
+    }
+    assert events[-1]["type"] == "done"
 
 
 @pytest.mark.anyio

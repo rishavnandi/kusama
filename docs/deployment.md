@@ -316,6 +316,10 @@ MODAL_TOKEN_ID=...
 MODAL_TOKEN_SECRET=...
 MODAL_ENVIRONMENT=main
 KUSAMA_INGESTION_BACKEND=modal
+# Free Supabase projects: 50000000. On Pro, match the Storage global file limit.
+KUSAMA_MAX_UPLOAD_BYTES=50000000
+KUSAMA_INFERENCE_BASE_URL=https://<your-modal-inference-host>
+KUSAMA_INFERENCE_ALLOWED_ORIGIN=https://app.kusama.autos
 ```
 
 Do not mix environments: `main` secrets are not visible to a `production`

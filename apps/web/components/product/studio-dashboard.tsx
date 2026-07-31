@@ -7,6 +7,7 @@ import posthog from "posthog-js"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
+import { PredictionConsole } from "@/components/product/prediction-console"
 import { apiUrl } from "@/lib/datasets"
 import type { ProjectCatalog } from "@/lib/project-context"
 import type { ExecutionPolicy, ProductStudio, StudioRun } from "@/lib/studio"
@@ -577,6 +578,12 @@ export function StudioDashboard({
           </div>
         </div>
       </section>
+
+      {studio.deployments[0] && (
+        <section className="border-b p-5 sm:p-8">
+          <PredictionConsole deploymentId={studio.deployments[0].id} />
+        </section>
+      )}
 
       <section id="connections" className="grid border-b lg:grid-cols-2">
         <div className="p-5 sm:p-8">

@@ -27,6 +27,7 @@ from kusama.datasets import (
 from kusama.email_verification import router as email_verification_router
 from kusama.operations import initialize_observability, router as operations_router
 from kusama.product_execution import cancel_remote_execution
+from kusama.remote_import import RemoteImportError, upload_remote_dataset
 from kusama.run_logs import read_run_logs
 from kusama.store import (
     DatasetNotFoundError,
@@ -73,7 +74,7 @@ from kusama.workflows import (
     inngest_client,
 )
 
-MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+MAX_UPLOAD_BYTES = int(os.environ.get("KUSAMA_MAX_UPLOAD_BYTES", "50000000"))
 DATASET_REQUEST_ERROR = "Dataset could not be created."
 DATASET_INGESTION_ERROR = "Dataset ingestion could not be queued."
 logger = logging.getLogger("uvicorn.error")
@@ -109,6 +110,13 @@ class DatasetUploadIntent(BaseModel):
     bucket: str
     upload_path: str
     status: str
+
+
+class RemoteDatasetImportRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=4000)
+    name: str | None = Field(default=None, max_length=100)
+    idempotency_key: str = Field(min_length=16, max_length=128)
+    dataset_id: UUID | None = None
 
 
 class DatasetQuery(BaseModel):
@@ -429,6 +437,11 @@ def create_dataset_upload_intent_route(
     )
 
 
+@app.get("/datasets/upload-limits")
+def dataset_upload_limits(user_id: str = Depends(authenticated_user_id)) -> dict:
+    return {"max_bytes": MAX_UPLOAD_BYTES}
+
+
 @app.post(
     "/datasets/{version_id}/complete",
     response_model=DatasetCreated,
@@ -465,6 +478,49 @@ async def complete_dataset_upload(
             )
             raise HTTPException(503, DATASET_INGESTION_ERROR) from error
     return DatasetCreated(version_id=version_id, status="processing")
+
+
+@app.post(
+    "/datasets/remote-imports",
+    response_model=DatasetCreated,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def import_remote_dataset_route(
+    request: RemoteDatasetImportRequest,
+    user_id: str = Depends(authenticated_user_id),
+) -> DatasetCreated:
+    try:
+        intent = await run_in_threadpool(
+            upload_remote_dataset,
+            request.url.strip(),
+            request.name,
+            user_id,
+            request.idempotency_key,
+            str(request.dataset_id) if request.dataset_id else None,
+            MAX_UPLOAD_BYTES,
+        )
+        dispatch_required = await run_in_threadpool(
+            finalize_dataset_upload, intent.version_id, user_id
+        )
+    except RemoteImportError as error:
+        raise HTTPException(400, str(error)) from error
+    except DatasetNotFoundError as error:
+        raise HTTPException(404, "Dataset version not found") from error
+    except WorkspacePermissionError as error:
+        raise HTTPException(403, "Workspace write access is required") from error
+    except ValueError as error:
+        raise HTTPException(400, DATASET_REQUEST_ERROR) from error
+    except Exception as error:
+        logger.error("Remote dataset import failed: %s", error, exc_info=True)
+        raise HTTPException(503, DATASET_INGESTION_ERROR) from error
+    if dispatch_required:
+        try:
+            await enqueue_dataset(intent.version_id, user_id)
+            await run_in_threadpool(mark_dataset_dispatched, intent.version_id)
+        except Exception as error:
+            logger.error("Remote dataset dispatch failed: %s", error, exc_info=True)
+            raise HTTPException(503, DATASET_INGESTION_ERROR) from error
+    return DatasetCreated(version_id=intent.version_id, status="processing")
 
 
 @app.delete("/datasets/{version_id}/upload", status_code=status.HTTP_204_NO_CONTENT)

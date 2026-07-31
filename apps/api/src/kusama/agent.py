@@ -40,20 +40,24 @@ from kusama.datasets import DatasetQueryError, query_dataset
 from kusama.resilience import with_transient_retries
 from kusama.store import (
     append_agent_message,
+    approve_run,
     claim_agent_thread,
     complete_analysis_run,
     create_analysis_plan,
     download_normalized,
     get_dataset,
+    get_product_studio,
     get_or_create_agent_thread,
     fail_run,
     list_dataset_versions,
+    mark_run_dispatched,
     release_agent_thread,
     reserve_agent_usage,
     settle_agent_usage,
     start_run,
     update_agent_history,
 )
+from kusama.workflows import enqueue_run
 
 
 @dataclass(frozen=True)
@@ -107,9 +111,73 @@ dataset_agent = Agent(
         "a multi-step analysis plan, use save_analysis_plan; saving a plan must "
         "never execute it. Training, registration, and deployment tools create "
         "reviewable approval requests; clearly tell the user that approval is "
-        "still required."
+        "still required. When asked about training or other runs, call "
+        "list_selected_dataset_runs instead of inferring status from chat history. "
+        "If the user confirms an approval, acknowledge the verified backend status "
+        "and never create a duplicate request."
     ),
 )
+
+
+APPROVAL_CONFIRMATIONS = frozenset(
+    {
+        "approve",
+        "approved",
+        "confirm",
+        "confirmed",
+        "go ahead",
+        "proceed",
+        "run it",
+        "start it",
+        "yes",
+        "yes, proceed",
+    }
+)
+
+
+def _is_approval_confirmation(prompt: str) -> bool:
+    return " ".join(prompt.casefold().split()) in APPROVAL_CONFIRMATIONS
+
+
+def _pending_training_run(studio: dict, version_id: str) -> dict | None:
+    candidates = []
+    for run in studio.get("runs", []):
+        payload = run.get("command_payload")
+        if (
+            run.get("status") == "waiting_approval"
+            and run.get("command_type") == "training.start"
+            and isinstance(payload, dict)
+            and payload.get("dataset_version_id") == version_id
+        ):
+            candidates.append(run)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+async def _approve_pending_training(
+    prompt: str, version_id: str, user_id: str, project_id: str
+) -> dict | None:
+    if not _is_approval_confirmation(prompt):
+        return None
+
+    studio = await asyncio.to_thread(get_product_studio, user_id, project_id)
+    pending = _pending_training_run(studio, version_id)
+    if pending is None:
+        return None
+
+    run_id = str(pending["id"])
+    run = await asyncio.to_thread(
+        approve_run,
+        user_id,
+        run_id,
+        "Approved in dataset chat",
+    )
+    await enqueue_run(run_id, user_id, project_id)
+    await asyncio.to_thread(mark_run_dispatched, run_id)
+    return {
+        "run_id": run_id,
+        "command_type": "training.start",
+        "status": run.get("status", "queued"),
+    }
 
 
 @with_transient_retries
@@ -150,6 +218,38 @@ def inspect_dataset(ctx: RunContext[DatasetAgentDeps]) -> dict:
 
 
 @dataset_agent.tool
+def list_selected_dataset_runs(ctx: RunContext[DatasetAgentDeps]) -> list[dict]:
+    """Return durable run status for work submitted from the selected dataset."""
+    studio = get_product_studio(ctx.deps.user_id, ctx.deps.project_id)
+    runs = []
+    for run in studio.get("runs", []):
+        payload = run.get("command_payload")
+        if not isinstance(payload, dict):
+            continue
+        if payload.get("dataset_version_id") != ctx.deps.version_id:
+            continue
+        config = payload.get("config")
+        runs.append(
+            {
+                "run_id": str(run["id"]),
+                "command_type": run.get("command_type"),
+                "status": run.get("status"),
+                "name": payload.get("name"),
+                "target": config.get("target") if isinstance(config, dict) else None,
+                "primary_metric": (
+                    config.get("primary_metric") if isinstance(config, dict) else None
+                ),
+                "created_at": run.get("created_at"),
+                "started_at": run.get("started_at"),
+                "completed_at": run.get("completed_at"),
+                "failure_category": run.get("failure_category"),
+                "error_message": run.get("error_message"),
+            }
+        )
+    return runs
+
+
+@dataset_agent.tool
 def run_dataset_sql(ctx: RunContext[DatasetAgentDeps], sql: str) -> dict:
     """Run read-only SQL against the selected dataset's ``dataset`` table."""
     run = submit_command(
@@ -166,9 +266,7 @@ def run_dataset_sql(ctx: RunContext[DatasetAgentDeps], sql: str) -> dict:
     )
     try:
         start_run(str(run["id"]))
-        with download_normalized(
-            ctx.deps.version_id, ctx.deps.user_id
-        ) as normalized:
+        with download_normalized(ctx.deps.version_id, ctx.deps.user_id) as normalized:
             result = query_dataset(Path(normalized.name), sql)
         complete_analysis_run(
             str(run["id"]), result.columns, result.rows, result.truncated
@@ -388,6 +486,7 @@ async def _stream_claimed_chat(
         user_id=user_id,
         project_id=project_id,
     )
+    approval = None
 
     yield {"type": "thread", "thread_id": thread_id}
     scope_call_id = "scope-check"
@@ -397,7 +496,30 @@ async def _stream_claimed_chat(
         "tool": "check_dataset_scope",
     }
     scope_budget = min(1_024, token_budget)
-    in_scope = await request_is_in_scope(prompt, scope_budget, usage_totals)
+    if _is_approval_confirmation(prompt):
+        approval_call_id = "approval-action"
+        yield {
+            "type": "tool-start",
+            "tool_call_id": approval_call_id,
+            "tool": "approve_pending_training",
+        }
+        approval = await _approve_pending_training(
+            prompt,
+            version_id,
+            user_id,
+            project_id,
+        )
+        yield {
+            "type": "tool-end",
+            "tool_call_id": approval_call_id,
+            "tool": "approve_pending_training",
+            "status": "success" if approval else "denied",
+        }
+    in_scope = approval is not None or await request_is_in_scope(
+        prompt,
+        scope_budget,
+        usage_totals,
+    )
     yield {
         "type": "tool-end",
         "tool_call_id": scope_call_id,
@@ -419,11 +541,20 @@ async def _stream_claimed_chat(
     remaining_tokens = token_budget - sum(usage_totals.values())
     if remaining_tokens <= 0:
         raise RuntimeError("The analysis reached your plan's token limit")
+    agent_prompt = prompt
+    if approval:
+        agent_prompt = (
+            f"{prompt}\n\n"
+            "Verified backend update: the user's approval was applied to training "
+            f"run {approval['run_id']}. Its current status is "
+            f"{approval['status']}. Do not create another training request; "
+            "acknowledge this status to the user."
+        )
     run_result = None
     tracked_usage = RunUsage()
     try:
         async with dataset_agent.run_stream_events(
-            prompt,
+            agent_prompt,
             deps=deps,
             message_history=history,
             usage_limits=UsageLimits(

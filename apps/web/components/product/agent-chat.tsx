@@ -2,6 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 import posthog from "posthog-js"
@@ -144,6 +145,7 @@ export function AgentChat({
   dataset: DatasetVersion
   initialPrompt?: string
 }) {
+  const router = useRouter()
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [input, setInput] = useState("")
   const [loading, setLoading] = useState(true)
@@ -213,6 +215,7 @@ export function AgentChat({
         throw new Error(body?.detail ?? "Could not start a new chat")
       }
       setMessages([])
+      router.refresh()
     } catch (reason) {
       setError(
         reason instanceof Error ? reason.message : "Could not start a new chat"

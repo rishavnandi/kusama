@@ -39,35 +39,23 @@ type NavItem = {
 
 const navigation: NavItem[] = [
   { label: "Home", href: "/overview", icon: "home" },
-  { label: "Data", href: "/overview#datasets", icon: "database" },
-  { label: "Analyses", href: "/overview#analyses", icon: "agent" },
+  { label: "Data", href: "/datasets", icon: "database" },
+  { label: "Analyses", href: "/analysis", icon: "agent" },
   { label: "Studio", href: "/studio", icon: "experiment" },
-  { label: "Connections", href: "/settings#connections", icon: "connections" },
   { label: "Settings", href: "/settings", icon: "settings" },
 ]
 
-function isActive(pathname: string, hash: string, item: NavItem) {
+function isActive(pathname: string, item: NavItem) {
   if (item.label === "Home") return pathname === "/overview"
   if (item.label === "Data") return pathname.startsWith("/datasets")
   if (item.label === "Analyses") return pathname.startsWith("/analysis")
   if (item.label === "Studio") return pathname.startsWith("/studio")
-  if (item.label === "Connections")
-    return pathname.startsWith("/settings") && hash === "#connections"
-  if (item.label === "Settings")
-    return pathname.startsWith("/settings") && hash !== "#connections"
+  if (item.label === "Settings") return pathname.startsWith("/settings")
   return false
 }
 
 function Navigation({ compact = false }: { compact?: boolean }) {
   const pathname = usePathname()
-  const [hash, setHash] = useState("")
-
-  useEffect(() => {
-    const updateHash = () => setHash(window.location.hash)
-    updateHash()
-    window.addEventListener("hashchange", updateHash)
-    return () => window.removeEventListener("hashchange", updateHash)
-  }, [])
 
   return (
     <nav
@@ -75,7 +63,7 @@ function Navigation({ compact = false }: { compact?: boolean }) {
       aria-label="Studio navigation"
     >
       {navigation.map((item) => {
-        const active = isActive(pathname, hash, item)
+        const active = isActive(pathname, item)
         const className = cn(
           "flex h-9 items-center gap-3 border-l border-transparent px-3 font-mono text-[11px] text-muted-foreground transition-colors",
           compact && "size-10 justify-center px-0",

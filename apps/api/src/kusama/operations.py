@@ -173,9 +173,7 @@ def deliver_pending_notifications(limit: int = 100) -> int:
                         f'<p><a href="{escape(studio_url, quote=True)}">Open Kusama Studio</a></p>'
                     ),
                 },
-                options={
-                    "idempotency_key": f"run-notification/{notification['id']}"
-                },
+                options={"idempotency_key": f"run-notification/{notification['id']}"},
             )
         except Exception:
             logger.exception(
@@ -570,6 +568,45 @@ def create_prediction_key(
         "id": response.data[0]["id"],
         "key": raw_key,
         "expires_at": response.data[0]["expires_at"],
+    }
+
+
+@router.get("/deployments/{deployment_id}/prediction-config")
+def prediction_config(
+    deployment_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> dict:
+    deployment = (
+        get_client()
+        .table("deployments")
+        .select("id,project_id,name,status,active_model_version_id")
+        .eq("id", deployment_id)
+        .single()
+        .execute()
+    )
+    if not deployment.data:
+        raise HTTPException(404, "Deployment not found")
+    _active_project(user_id, deployment.data["project_id"])
+    model = None
+    model_id = deployment.data.get("active_model_version_id")
+    if model_id:
+        model_response = (
+            get_client()
+            .table("model_versions")
+            .select("id,name,version,task,input_schema,output_schema")
+            .eq("id", model_id)
+            .maybe_single()
+            .execute()
+        )
+        model = model_response.data
+    base_url = os.environ.get("KUSAMA_INFERENCE_BASE_URL", "").rstrip("/")
+    return {
+        "deployment_id": deployment.data["id"],
+        "name": deployment.data["name"],
+        "status": deployment.data["status"],
+        "active_model_version_id": model_id,
+        "endpoint_url": f"{base_url}/predict/{deployment_id}" if base_url else None,
+        "model": model,
     }
 
 

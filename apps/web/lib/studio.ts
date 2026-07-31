@@ -58,6 +58,8 @@ export type StudioModel = {
   version: number
   task: string
   created_at: string
+  input_schema?: Record<string, unknown> | null
+  output_schema?: Record<string, unknown> | null
 }
 
 export type StudioCandidate = {
