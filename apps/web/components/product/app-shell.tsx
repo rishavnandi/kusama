@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type ReactNode } from "react"
 import Link from "next/link"
-import { usePathname } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import posthog from "posthog-js"
 
 import { logout } from "@/app/auth/actions"
@@ -29,6 +29,7 @@ import type { ProjectCatalog } from "@/lib/project-context"
 import type { ProductStudio } from "@/lib/studio"
 import { apiUrl } from "@/lib/datasets"
 import { createClient } from "@/lib/supabase/client"
+import { useProjectLifecycle } from "@/lib/use-project-lifecycle"
 import { cn } from "@/lib/utils"
 
 type NavItem = {
@@ -298,9 +299,21 @@ export function AppShell({
   userId: string
   catalog: ProjectCatalog | null
 }) {
+  const router = useRouter()
+
   useEffect(() => {
     posthog.identify(userId, { email })
   }, [userId, email])
+
+  const refreshProject = useCallback(() => {
+    router.refresh()
+  }, [router])
+
+  useProjectLifecycle(
+    catalog?.active.project_id ?? "",
+    refreshProject,
+    Boolean(catalog)
+  )
 
   const initials = email.slice(0, 2).toUpperCase()
 

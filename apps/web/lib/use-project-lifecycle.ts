@@ -12,19 +12,39 @@ export function useProjectLifecycle(
   useEffect(() => {
     if (!active) return
     const supabase = createClient()
-    const topic = `project:${projectId}:lifecycle`
-    let channel: ReturnType<typeof supabase.channel> | undefined
+    const subscriptions = [
+      {
+        topic: `project:${projectId}:lifecycle`,
+        event: "lifecycle_changed",
+      },
+      {
+        topic: `project:${projectId}:dataset-status`,
+        event: "dataset_status_changed",
+      },
+    ] as const
+    let channels: ReturnType<typeof supabase.channel>[] = []
     let cancelled = false
+    let subscribedCount = 0
+    let initialRefreshSent = false
 
     async function connect() {
       await supabase.realtime.setAuth()
       if (cancelled) return
-      channel = supabase
-        .channel(topic, { config: { private: true } })
-        .on("broadcast", { event: "lifecycle_changed" }, () => void refresh())
-        .subscribe((status) => {
-          if (status === "SUBSCRIBED") void refresh()
-        })
+      channels = subscriptions.map(({ topic, event }) =>
+        supabase
+          .channel(topic, { config: { private: true } })
+          .on("broadcast", { event }, () => void refresh())
+          .subscribe((status) => {
+            if (
+              status === "SUBSCRIBED" &&
+              ++subscribedCount === subscriptions.length &&
+              !initialRefreshSent
+            ) {
+              initialRefreshSent = true
+              void refresh()
+            }
+          })
+      )
     }
 
     const refreshWhenVisible = () => {
@@ -37,7 +57,7 @@ export function useProjectLifecycle(
       cancelled = true
       document.removeEventListener("visibilitychange", refreshWhenVisible)
       window.removeEventListener("online", refreshWhenVisible)
-      if (channel) void supabase.removeChannel(channel)
+      for (const channel of channels) void supabase.removeChannel(channel)
     }
   }, [active, projectId, refresh])
 }

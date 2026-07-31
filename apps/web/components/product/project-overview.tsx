@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { FormEvent, useEffect, useState } from "react"
+import { FormEvent, useState } from "react"
 import { useRouter } from "next/navigation"
 
 import { useProjectCatalog } from "@/components/product/project-catalog-context"
@@ -9,7 +9,6 @@ import { DriveImportPanel } from "@/components/product/drive-import-panel"
 import { Badge } from "@/components/ui/badge"
 import { buttonVariants } from "@/components/ui/button"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
-import { createClient } from "@/lib/supabase/client"
 
 function formatTimestamp(value: string) {
   return new Intl.DateTimeFormat(undefined, {
@@ -22,10 +21,6 @@ function formatTimestamp(value: string) {
 export function ProjectOverview() {
   const catalog = useProjectCatalog()
   const router = useRouter()
-  const hasProcessingDatasets =
-    catalog?.datasets.some((dataset) => dataset.status === "processing") ??
-    false
-  const projectId = catalog?.active.project_id
   const readyDatasets =
     catalog?.datasets.filter(
       (dataset) => dataset.status === "ready" && dataset.version_id
@@ -45,42 +40,6 @@ export function ProjectOverview() {
       `/analysis/${effectiveVersionId}?prompt=${encodeURIComponent(prompt.trim())}`
     )
   }
-
-  useEffect(() => {
-    if (!hasProcessingDatasets || !projectId) return
-
-    const supabase = createClient()
-    const topic = `project:${projectId}:dataset-status`
-    let channel: ReturnType<typeof supabase.channel> | undefined
-    let cancelled = false
-
-    const connect = async () => {
-      await supabase.realtime.setAuth()
-      if (cancelled) return
-
-      channel = supabase
-        .channel(topic, { config: { private: true } })
-        .on("broadcast", { event: "dataset_status_changed" }, () => {
-          router.refresh()
-        })
-        .subscribe((status) => {
-          if (status === "SUBSCRIBED") router.refresh()
-        })
-    }
-
-    const refreshWhenVisible = () => {
-      if (document.visibilityState === "visible") router.refresh()
-    }
-
-    void connect().catch(() => undefined)
-    document.addEventListener("visibilitychange", refreshWhenVisible)
-
-    return () => {
-      cancelled = true
-      document.removeEventListener("visibilitychange", refreshWhenVisible)
-      if (channel) void supabase.removeChannel(channel)
-    }
-  }, [hasProcessingDatasets, projectId, router])
 
   if (!catalog) {
     return (
