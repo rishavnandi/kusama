@@ -172,7 +172,7 @@ export function DriveImportPanel({ projectId }: { projectId: string }) {
               Loading Drive files…
             </p>
           ) : files.length ? (
-            <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
+            <div className="grid lg:grid-cols-[minmax(0,1fr)_auto]">
               <div className="h-full divide-y">
                 {files.map((file) => (
                   <button
