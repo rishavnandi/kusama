@@ -196,7 +196,9 @@ export function DriveImportPanel({ projectId }: { projectId: string }) {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center justify-center border-t p-3 lg:min-w-40 lg:border-t-0 lg:border-l">
+              <div
+                className={`flex items-center justify-center border-t p-3 lg:min-w-40 lg:border-t-0 lg:border-l ${selectedFileId ? "bg-primary/10" : ""}`}
+              >
                 <Button
                   className="w-full lg:max-w-40"
                   disabled={!selectedFileId || importing}
