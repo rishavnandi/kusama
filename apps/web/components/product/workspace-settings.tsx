@@ -200,15 +200,16 @@ export function WorkspaceSettings({
             Add an editor to this workspace. They will receive a secure sign-in
             link.
           </p>
-          <div className="mt-5 flex max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="mt-4 grid w-full gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
             <Input
-              className="h-9"
+              className="h-9 min-w-0"
               placeholder="teammate@example.com"
               value={email}
               onValueChange={setEmail}
             />
             <Button
               size="lg"
+              className="w-full sm:w-auto"
               disabled={!email.trim()}
               onClick={() =>
                 void request(
@@ -268,9 +269,9 @@ export function WorkspaceSettings({
           <p className="mt-2 text-sm text-muted-foreground">
             ${used.toFixed(2)} used this month
           </p>
-          <div className="mt-4 flex max-w-xl flex-col gap-2 sm:flex-row sm:items-center">
+          <div className="mt-4 grid w-full gap-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
             <Input
-              className="h-9"
+              className="h-9 min-w-0"
               type="number"
               min={0}
               value={limit}
@@ -278,6 +279,7 @@ export function WorkspaceSettings({
             />
             <Button
               size="lg"
+              className="w-full sm:w-auto"
               disabled={!limit || Number(limit) < 0}
               onClick={() =>
                 void request(

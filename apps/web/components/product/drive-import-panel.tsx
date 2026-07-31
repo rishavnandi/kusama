@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react"
 import Link from "next/link"
 
 import { Button } from "@/components/ui/button"
+import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { ProviderIcon } from "@/components/product/provider-icon"
 import { apiUrl } from "@/lib/datasets"
 import { createClient } from "@/lib/supabase/client"
@@ -135,11 +136,11 @@ export function DriveImportPanel({ projectId }: { projectId: string }) {
     <section className="border-b p-5 sm:p-8">
       <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
         <div>
-          <p className="flex items-center gap-2 font-mono text-[10px] text-primary">
-            <ProviderIcon provider="googledrive" size={15} />
-            CONNECTED DATA
-          </p>
-          <h2 className="mt-2 text-lg font-medium">Import from Google Drive</h2>
+          <p className="font-mono text-[10px] text-primary">CONNECTED DATA</p>
+          <h2 className="mt-2 flex items-center gap-2 text-lg font-medium">
+            <ProviderIcon provider="googledrive" size={16} />
+            Import from Google Drive
+          </h2>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-muted-foreground">
             Choose a CSV, Parquet, or Excel file from your connected Drive. No
             file IDs to copy and paste.
@@ -165,48 +166,61 @@ export function DriveImportPanel({ projectId }: { projectId: string }) {
           Connect Google Drive in Settings →
         </Link>
       ) : (
-        <div className="mt-4 grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
-          <div className="divide-y border">
-            {loading ? (
-              <p className="p-4 text-sm text-muted-foreground">
-                Loading Drive files…
-              </p>
-            ) : files.length ? (
-              files.map((file) => (
-                <button
-                  key={file.id}
-                  type="button"
-                  className={`flex w-full items-center justify-between gap-3 p-3 text-left text-sm transition-colors hover:bg-muted/40 ${selectedFileId === file.id ? "bg-primary/10 text-primary" : ""}`}
-                  onClick={() => setSelectedFileId(file.id)}
+        <div className="mt-5 border">
+          {loading ? (
+            <p className="p-4 text-sm text-muted-foreground">
+              Loading Drive files…
+            </p>
+          ) : files.length ? (
+            <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
+              <div className="divide-y">
+                {files.map((file) => (
+                  <button
+                    key={file.id}
+                    type="button"
+                    className={`flex w-full items-center justify-between gap-3 p-3 text-left text-sm transition-colors hover:bg-muted/40 ${selectedFileId === file.id ? "bg-primary/10 text-primary" : ""}`}
+                    onClick={() => setSelectedFileId(file.id)}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <ProviderIcon provider="googledrive" size={15} />
+                      <span className="truncate">{file.name}</span>
+                    </span>
+                    <span className="shrink-0 font-mono text-[9px] text-muted-foreground">
+                      {file.modified_time
+                        ? new Intl.DateTimeFormat(undefined, {
+                            dateStyle: "medium",
+                            timeZone: "UTC",
+                          }).format(new Date(file.modified_time))
+                        : "Drive file"}
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-end border-t p-3 lg:border-t-0 lg:border-l">
+                <Button
+                  className="w-full lg:w-auto"
+                  disabled={!selectedFileId || importing}
+                  onClick={() => void importSelectedFile()}
                 >
-                  <span className="flex min-w-0 items-center gap-2">
-                    <ProviderIcon provider="googledrive" size={15} />
-                    <span className="truncate">{file.name}</span>
-                  </span>
-                  <span className="shrink-0 font-mono text-[9px] text-muted-foreground">
-                    {file.modified_time
-                      ? new Intl.DateTimeFormat(undefined, {
-                          dateStyle: "medium",
-                          timeZone: "UTC",
-                        }).format(new Date(file.modified_time))
-                      : "Drive file"}
-                  </span>
-                </button>
-              ))
-            ) : (
-              <p className="p-4 text-sm text-muted-foreground">
-                No CSV, Parquet, or Excel files found in this Drive.
-              </p>
-            )}
-          </div>
-          <Button
-            className="self-start"
-            disabled={!selectedFileId || importing || loading}
-            onClick={() => void importSelectedFile()}
-          >
-            <ProviderIcon provider="googledrive" size={17} />
-            {importing ? "Queueing…" : "Import selected"}
-          </Button>
+                  <MatrixGlyph name="upload" size={15} />
+                  {importing ? "Queueing…" : "Import selected"}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center gap-3 border-dashed p-4 sm:p-5">
+              <span className="grid size-9 shrink-0 place-items-center border text-primary">
+                <MatrixGlyph name="upload" size={17} />
+              </span>
+              <div>
+                <p className="text-sm">No importable files found</p>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  CSV, Parquet, and Excel files in this Drive will appear here
+                  after you refresh.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
       {message && (

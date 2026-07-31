@@ -10,6 +10,10 @@ import posthog from "posthog-js"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import {
+  KusamaConfirmDialog,
+  type KusamaConfirmRequest,
+} from "@/components/ui/kusama-confirm-dialog"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { authenticatedFetch } from "@/lib/api-client"
 import { apiUrl, DatasetVersion } from "@/lib/datasets"
@@ -152,6 +156,8 @@ export function AgentChat({
   const [running, setRunning] = useState(false)
   const [error, setError] = useState("")
   const [deleting, setDeleting] = useState(false)
+  const [confirmRequest, setConfirmRequest] =
+    useState<KusamaConfirmRequest | null>(null)
   const streamController = useRef<AbortController | null>(null)
   const initialPromptSent = useRef(false)
 
@@ -192,17 +198,8 @@ export function AgentChat({
     }
   }, [dataset.id])
 
-  async function startNewChat() {
+  async function clearChat() {
     if (running || deleting) return
-    if (
-      messages.length > 0 &&
-      !window.confirm(
-        "Start a new chat? This will permanently remove the current chat history."
-      )
-    ) {
-      return
-    }
-
     setDeleting(true)
     setError("")
     try {
@@ -225,15 +222,24 @@ export function AgentChat({
     }
   }
 
-  async function deleteAnalysis() {
+  function startNewChat() {
     if (running || deleting) return
-    if (
-      !window.confirm(
-        "Delete this analysis? The chat and saved SQL analysis for this dataset will be permanently removed."
-      )
-    ) {
+    if (messages.length === 0) {
+      void clearChat()
       return
     }
+    setConfirmRequest({
+      title: "Start a new chat?",
+      description:
+        "This will permanently remove the current chat history from this analysis.",
+      confirmLabel: "Start new chat",
+      destructive: true,
+      onConfirm: clearChat,
+    })
+  }
+
+  async function deleteAnalysis() {
+    if (running || deleting) return
     setDeleting(true)
     setError("")
     try {
@@ -257,6 +263,18 @@ export function AgentChat({
       )
       setDeleting(false)
     }
+  }
+
+  function requestDeleteAnalysis() {
+    if (running || deleting) return
+    setConfirmRequest({
+      title: "Delete this analysis?",
+      description:
+        "The chat and saved SQL analysis for this dataset will be permanently removed.",
+      confirmLabel: "Delete analysis",
+      destructive: true,
+      onConfirm: deleteAnalysis,
+    })
   }
 
   const applyStreamEvent = useCallback(
@@ -457,7 +475,7 @@ export function AgentChat({
             size="sm"
             variant="ghost"
             className="text-destructive hover:text-destructive"
-            onClick={() => void deleteAnalysis()}
+            onClick={requestDeleteAnalysis}
             disabled={running || loading || deleting}
           >
             <MatrixGlyph name="delete" size={15} />
@@ -631,6 +649,23 @@ export function AgentChat({
           </Button>
         </form>
       </section>
+      <KusamaConfirmDialog
+        open={Boolean(confirmRequest)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmRequest(null)
+        }}
+        title={confirmRequest?.title ?? "Confirm action"}
+        description={confirmRequest?.description ?? ""}
+        confirmLabel={confirmRequest?.confirmLabel}
+        destructive={confirmRequest?.destructive}
+        pending={deleting}
+        onConfirm={async () => {
+          const request = confirmRequest
+          if (!request) return
+          await request.onConfirm()
+          setConfirmRequest(null)
+        }}
+      />
     </div>
   )
 }

@@ -7,6 +7,10 @@ import { useEffect, useRef, useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import { DatasetPreviewTable } from "@/components/product/dataset-preview-table"
+import {
+  KusamaConfirmDialog,
+  type KusamaConfirmRequest,
+} from "@/components/ui/kusama-confirm-dialog"
 import { Progress } from "@/components/ui/progress"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -304,6 +308,8 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
   const [runName, setRunName] = useState("Saved SQL analysis")
   const [submitting, setSubmitting] = useState(false)
   const [deleting, setDeleting] = useState(false)
+  const [confirmRequest, setConfirmRequest] =
+    useState<KusamaConfirmRequest | null>(null)
   const submissionKey = useRef<string | null>(null)
   const submissionKind = useRef<string | null>(null)
   const columns = dataset.dataset_columns
@@ -376,13 +382,18 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
     }
   }
 
-  async function submitSqlRun(kind: "analysis.sql" | "dataset.transform") {
-    if (
-      kind === "dataset.transform" &&
-      !window.confirm(
-        "Create a new immutable dataset version from this SQL result?"
-      )
-    ) {
+  async function submitSqlRun(
+    kind: "analysis.sql" | "dataset.transform",
+    confirmed = false
+  ) {
+    if (kind === "dataset.transform" && !confirmed) {
+      setConfirmRequest({
+        title: "Create a new dataset version?",
+        description:
+          "This will create a new immutable dataset version from the current SQL result.",
+        confirmLabel: "Create version",
+        onConfirm: () => submitSqlRun(kind, true),
+      })
       return
     }
     setSubmitting(true)
@@ -449,13 +460,6 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
 
   async function deleteDataset() {
     if (submitting || deleting) return
-    if (
-      !window.confirm(
-        `Delete the ${dataset.datasets.name} dataset and all of its versions? This cannot be undone.`
-      )
-    ) {
-      return
-    }
     setDeleting(true)
     setMetadataError("")
     try {
@@ -479,6 +483,18 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
       )
       setDeleting(false)
     }
+  }
+
+  function requestDeleteDataset() {
+    if (submitting || deleting) return
+    setConfirmRequest({
+      title: `Delete ${dataset.datasets.name}?`,
+      description:
+        "The dataset and all of its versions will be permanently removed. This cannot be undone.",
+      confirmLabel: "Delete dataset",
+      destructive: true,
+      onConfirm: deleteDataset,
+    })
   }
 
   return (
@@ -519,7 +535,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
             size="sm"
             variant="ghost"
             className="text-destructive hover:text-destructive"
-            onClick={() => void deleteDataset()}
+            onClick={requestDeleteDataset}
             disabled={submitting || deleting}
           >
             <MatrixGlyph name="delete" size={15} />
@@ -835,6 +851,23 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
           </p>
         )}
       </section>
+      <KusamaConfirmDialog
+        open={Boolean(confirmRequest)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmRequest(null)
+        }}
+        title={confirmRequest?.title ?? "Confirm action"}
+        description={confirmRequest?.description ?? ""}
+        confirmLabel={confirmRequest?.confirmLabel}
+        destructive={confirmRequest?.destructive}
+        pending={submitting || deleting}
+        onConfirm={async () => {
+          const request = confirmRequest
+          if (!request) return
+          await request.onConfirm()
+          setConfirmRequest(null)
+        }}
+      />
     </div>
   )
 }

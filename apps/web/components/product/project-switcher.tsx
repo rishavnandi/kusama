@@ -5,6 +5,10 @@ import { useRouter } from "next/navigation"
 
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import {
+  KusamaConfirmDialog,
+  type KusamaConfirmRequest,
+} from "@/components/ui/kusama-confirm-dialog"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import {
   Sheet,
@@ -44,6 +48,8 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
   )
   const [workspaceName, setWorkspaceName] = useState("")
   const [workspaceProjectName, setWorkspaceProjectName] = useState("")
+  const [confirmRequest, setConfirmRequest] =
+    useState<KusamaConfirmRequest | null>(null)
   const [renamedProject, setRenamedProject] = useState(
     catalog.active.project_name
   )
@@ -111,6 +117,24 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
       setWorkspaceName("")
       setWorkspaceProjectName("")
     }
+  }
+
+  function requestArchiveProject() {
+    if (pending) return
+    setConfirmRequest({
+      title: `Archive ${catalog.active.project_name}?`,
+      description:
+        "Its resources will leave the active catalog. You can restore the project later from project management.",
+      confirmLabel: "Archive project",
+      destructive: true,
+      onConfirm: async () => {
+        await run(() =>
+          projectMutation(`/projects/${catalog.active.project_id}/archive`, {
+            method: "POST",
+          })
+        )
+      },
+    })
   }
 
   return (
@@ -319,20 +343,7 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
                 <Button
                   variant="outline"
                   disabled={pending}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        `Archive ${catalog.active.project_name}? Its resources will leave the active catalog.`
-                      )
-                    ) {
-                      void run(() =>
-                        projectMutation(
-                          `/projects/${catalog.active.project_id}/archive`,
-                          { method: "POST" }
-                        )
-                      )
-                    }
-                  }}
+                  onClick={requestArchiveProject}
                 >
                   Archive active project
                 </Button>
@@ -347,6 +358,23 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
           </div>
         </SheetContent>
       </Sheet>
+      <KusamaConfirmDialog
+        open={Boolean(confirmRequest)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmRequest(null)
+        }}
+        title={confirmRequest?.title ?? "Confirm action"}
+        description={confirmRequest?.description ?? ""}
+        confirmLabel={confirmRequest?.confirmLabel}
+        destructive={confirmRequest?.destructive}
+        pending={pending}
+        onConfirm={async () => {
+          const request = confirmRequest
+          if (!request) return
+          await request.onConfirm()
+          setConfirmRequest(null)
+        }}
+      />
     </div>
   )
 }

@@ -7,6 +7,10 @@ import posthog from "posthog-js"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
+import {
+  KusamaConfirmDialog,
+  type KusamaConfirmRequest,
+} from "@/components/ui/kusama-confirm-dialog"
 import { MatrixGlyph } from "@/components/ui/matrix-glyph"
 import { PredictionConsole } from "@/components/product/prediction-console"
 import { ProviderIcon } from "@/components/product/provider-icon"
@@ -48,6 +52,8 @@ export function StudioDashboard({
   const [gpuCount, setGpuCount] = useState(1)
   const [timeoutSeconds, setTimeoutSeconds] = useState(120)
   const [recipientEmail, setRecipientEmail] = useState("")
+  const [confirmRequest, setConfirmRequest] =
+    useState<KusamaConfirmRequest | null>(null)
   const gmailConnection = studio.connections.find(
     (connection) =>
       connection.toolkit === "gmail" && connection.status === "active"
@@ -277,16 +283,8 @@ export function StudioDashboard({
 
   async function deleteResource(
     resourceType: "experiments" | "models" | "deployments",
-    resourceId: string,
-    label: string
+    resourceId: string
   ) {
-    if (
-      !window.confirm(
-        `Delete ${label}? This cannot be undone and may require dependent resources to be deleted first.`
-      )
-    ) {
-      return
-    }
     setSubmitting(true)
     setError(null)
     try {
@@ -331,6 +329,21 @@ export function StudioDashboard({
     } finally {
       setSubmitting(false)
     }
+  }
+
+  function requestDeleteResource(
+    resourceType: "experiments" | "models" | "deployments",
+    resourceId: string,
+    label: string
+  ) {
+    setConfirmRequest({
+      title: `Delete ${label}?`,
+      description:
+        "This cannot be undone and may require dependent resources to be deleted first.",
+      confirmLabel: "Delete resource",
+      destructive: true,
+      onConfirm: () => deleteResource(resourceType, resourceId),
+    })
   }
 
   const visibleRuns = studio.runs.slice(0, 25)
@@ -519,12 +532,11 @@ export function StudioDashboard({
         </div>
         <div className="border-t p-5 sm:p-8 lg:border-t-0 lg:border-l">
           <p className="font-mono text-[10px] text-muted-foreground">
-            DURABLE RUNS
+            RUN ACTIVITY
           </p>
-          <p className="mt-3 text-3xl font-medium">{visibleRuns.length}</p>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Queued, approval-gated, running, completed, failed, and cancelled
-            attempts.
+          <p className="mt-3 text-sm leading-6 text-muted-foreground">
+            Approval-gated training, inference, and deployment activity is
+            tracked in the run history below.
           </p>
         </div>
       </section>
@@ -613,7 +625,7 @@ export function StudioDashboard({
                     disabled={submitting}
                     aria-label={`Delete ${experiment.name}`}
                     onClick={() =>
-                      void deleteResource(
+                      requestDeleteResource(
                         "experiments",
                         experiment.id,
                         `experiment ${experiment.name}`
@@ -679,7 +691,7 @@ export function StudioDashboard({
                       disabled={submitting}
                       aria-label={`Delete ${model.name}`}
                       onClick={() =>
-                        void deleteResource(
+                        requestDeleteResource(
                           "models",
                           model.id,
                           `model ${model.name}`
@@ -725,7 +737,7 @@ export function StudioDashboard({
                       disabled={submitting}
                       aria-label={`Delete ${deployment.name}`}
                       onClick={() =>
-                        void deleteResource(
+                        requestDeleteResource(
                           "deployments",
                           deployment.id,
                           `deployment ${deployment.name}`
@@ -802,8 +814,8 @@ export function StudioDashboard({
           <div>
             <h2 className="text-lg font-medium">Run history</h2>
             <p className="mt-1 text-sm text-muted-foreground">
-              Showing the latest {visibleRuns.length} attempts. Older runs stay
-              out of the working surface so this page remains usable.
+              Recent attempts are shown here. Older runs stay out of the working
+              surface so this page remains usable.
             </p>
           </div>
           <Link href="/overview" className="text-xs text-primary">
@@ -858,6 +870,23 @@ export function StudioDashboard({
           ))}
         </div>
       </section>
+      <KusamaConfirmDialog
+        open={Boolean(confirmRequest)}
+        onOpenChange={(open) => {
+          if (!open) setConfirmRequest(null)
+        }}
+        title={confirmRequest?.title ?? "Confirm action"}
+        description={confirmRequest?.description ?? ""}
+        confirmLabel={confirmRequest?.confirmLabel}
+        destructive={confirmRequest?.destructive}
+        pending={submitting}
+        onConfirm={async () => {
+          const request = confirmRequest
+          if (!request) return
+          await request.onConfirm()
+          setConfirmRequest(null)
+        }}
+      />
     </div>
   )
 }
