@@ -35,6 +35,17 @@ type PredictionConfig = {
     } | null
     output_schema: Record<string, unknown> | null
   } | null
+  api_keys: PredictionKey[]
+}
+
+type PredictionKey = {
+  id: string
+  name: string
+  key_prefix: string
+  rate_limit_per_minute: number
+  expires_at: string | null
+  revoked_at: string | null
+  created_at: string
 }
 
 type PredictionResponse = {
@@ -76,7 +87,9 @@ function predictionKeyStorageKey(deploymentId: string) {
 function readStoredPredictionKey(deploymentId: string) {
   if (typeof window === "undefined") return ""
   try {
-    return window.sessionStorage.getItem(predictionKeyStorageKey(deploymentId)) ?? ""
+    return (
+      window.sessionStorage.getItem(predictionKeyStorageKey(deploymentId)) ?? ""
+    )
   } catch {
     return ""
   }
@@ -98,6 +111,13 @@ function clearStoredPredictionKey(deploymentId: string) {
   }
 }
 
+function keyDate(value: string) {
+  return new Intl.DateTimeFormat(undefined, {
+    dateStyle: "medium",
+    timeZone: "UTC",
+  }).format(new Date(value))
+}
+
 export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
   const [config, setConfig] = useState<PredictionConfig | null>(null)
   const [values, setValues] = useState<Record<string, string>>({})
@@ -108,6 +128,9 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
   const [result, setResult] = useState<PredictionResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
+  const [creatingKey, setCreatingKey] = useState(false)
+  const [revokingKeyId, setRevokingKeyId] = useState("")
+  const [keyName, setKeyName] = useState("Studio prediction console")
   const [error, setError] = useState("")
   const [copied, setCopied] = useState("")
 
@@ -164,6 +187,7 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
   const required = config?.model?.input_schema?.required ?? []
 
   async function createKey() {
+    setCreatingKey(true)
     setError("")
     try {
       const response = await authenticatedFetch(
@@ -171,24 +195,84 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ name: "Studio prediction console" }),
+          body: JSON.stringify({
+            name: keyName.trim() || "Studio prediction console",
+          }),
         }
       )
-      const body = (await response.json().catch(() => null)) as {
-        key?: string
-        detail?: string
-      } | null
-      if (!response.ok || !body?.key)
-        throw new Error(body?.detail ?? "Prediction key could not be created")
+      const body = (await response.json().catch(() => null)) as
+        (PredictionKey & { key: string }) | { detail?: string } | null
+      if (!response.ok || !body || !("key" in body) || !body.key)
+        throw new Error(
+          body && "detail" in body
+            ? (body.detail ?? "Prediction key could not be created")
+            : "Prediction key could not be created"
+        )
       setApiKey(body.key)
       setShowApiKey(true)
       storePredictionKey(deploymentId, body.key)
+      setConfig((current) =>
+        current
+          ? {
+              ...current,
+              api_keys: [
+                body,
+                ...current.api_keys.filter((key) => key.id !== body.id),
+              ],
+            }
+          : current
+      )
     } catch (reason) {
       setError(
         reason instanceof Error
           ? reason.message
           : "Prediction key could not be created"
       )
+    } finally {
+      setCreatingKey(false)
+    }
+  }
+
+  async function revokeKey(keyId: string) {
+    setRevokingKeyId(keyId)
+    setError("")
+    try {
+      const response = await authenticatedFetch(
+        `${apiUrl}/deployments/${deploymentId}/keys/${keyId}`,
+        { method: "DELETE" }
+      )
+      const body = (await response.json().catch(() => null)) as {
+        detail?: string
+      } | null
+      if (!response.ok) {
+        throw new Error(body?.detail ?? "Prediction key could not be revoked")
+      }
+      setConfig((current) =>
+        current
+          ? {
+              ...current,
+              api_keys: current.api_keys.map((key) =>
+                key.id === keyId
+                  ? { ...key, revoked_at: new Date().toISOString() }
+                  : key
+              ),
+            }
+          : current
+      )
+      const currentKey = config?.api_keys.find((key) => key.id === keyId)
+      if (currentKey?.key_prefix === apiKey.slice(0, 16)) {
+        setApiKey("")
+        setShowApiKey(false)
+        clearStoredPredictionKey(deploymentId)
+      }
+    } catch (reason) {
+      setError(
+        reason instanceof Error
+          ? reason.message
+          : "Prediction key could not be revoked"
+      )
+    } finally {
+      setRevokingKeyId("")
     }
   }
 
@@ -288,15 +372,72 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
                   Keep it private; it is shown only once.
                 </p>
               </div>
-              {!apiKey && (
+            </div>
+            <div className="border p-3">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-end">
+                <label className="min-w-0 flex-1 text-[10px]">
+                  <span className="mb-1 block font-mono text-muted-foreground">
+                    NEW KEY NAME
+                  </span>
+                  <Input
+                    aria-label="New API key name"
+                    value={keyName}
+                    onValueChange={setKeyName}
+                    className="h-8 text-xs"
+                  />
+                </label>
                 <Button
                   size="sm"
                   variant="outline"
+                  disabled={creatingKey}
                   onClick={() => void createKey()}
                 >
-                  Create API key
+                  {creatingKey ? "Creating…" : "Create new API key"}
                 </Button>
-              )}
+              </div>
+              <div className="mt-3 space-y-2 border-t pt-3">
+                <p className="font-mono text-[9px] text-muted-foreground">
+                  API KEYS
+                </p>
+                {config?.api_keys?.length ? (
+                  config.api_keys.map((key) => (
+                    <div
+                      key={key.id}
+                      className="flex flex-col gap-2 border p-2 text-[10px] sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate font-medium">{key.name}</p>
+                        <p className="font-mono text-muted-foreground">
+                          {key.key_prefix} · CREATED {keyDate(key.created_at)}
+                          {key.expires_at
+                            ? ` · EXPIRES ${keyDate(key.expires_at)}`
+                            : " · NO EXPIRY"}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline">
+                          {key.revoked_at ? "REVOKED" : "ACTIVE"}
+                        </Badge>
+                        {!key.revoked_at && (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            className="text-destructive hover:text-destructive"
+                            disabled={revokingKeyId === key.id}
+                            onClick={() => void revokeKey(key.id)}
+                          >
+                            {revokingKeyId === key.id ? "Revoking…" : "Revoke"}
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-xs text-muted-foreground">
+                    No API keys created for this deployment.
+                  </p>
+                )}
+              </div>
             </div>
             <div className="border p-3 text-[10px]">
               <p className="font-mono text-muted-foreground">INFERENCE URL</p>
@@ -345,12 +486,10 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
                 {config?.endpoint_url && (
                   <pre className="mt-3 overflow-x-auto border-t border-primary/20 pt-3 font-mono text-[9px] leading-4 text-muted-foreground">
                     {[
-                      "curl -X POST '" +
-                        config.endpoint_url +
-                        "' \\",
+                      "curl -X POST '" + config.endpoint_url + "' \\",
                       "  -H 'Authorization: Bearer <API_KEY>' \\",
                       "  -H 'Content-Type: application/json' \\",
-                      "  -d '[{\"feature\":\"value\"}]'",
+                      '  -d \'[{"feature":"value"}]\'',
                     ].join("\n")}
                   </pre>
                 )}

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import logging
 from functools import lru_cache
@@ -617,6 +618,26 @@ RESOURCE_TABLES = {
     "deployments": "deployments",
 }
 
+DEPENDENCY_LABELS = {
+    "batch_predictions": "batch predictions",
+    "deployment_history": "deployment history",
+    "deployments": "deployments",
+    "model_versions": "model versions",
+    "prediction_events": "prediction events",
+}
+
+
+def _delete_dependency_message(error: APIError) -> str:
+    for text in (error.message, error.details):
+        if not text:
+            continue
+        tables = re.findall(r'on table "([^"]+)"', text)
+        for table in reversed(tables):
+            label = DEPENDENCY_LABELS.get(table)
+            if label:
+                return f"Delete dependent resources first: {label}."
+    return "Delete dependent resources first before deleting this resource."
+
 
 @router.delete(
     "/projects/{project_id}/resources/{resource_type}/{resource_id}",
@@ -649,10 +670,7 @@ def delete_project_resource(
         ).execute()
     except APIError as error:
         if error.code == "23503":
-            raise HTTPException(
-                409,
-                "Delete dependent resources first before deleting this resource.",
-            ) from error
+            raise HTTPException(409, _delete_dependency_message(error)) from error
         raise
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
@@ -702,7 +720,12 @@ def create_prediction_key(
     return {
         "id": response.data[0]["id"],
         "key": raw_key,
+        "key_prefix": response.data[0]["key_prefix"],
+        "name": response.data[0]["name"],
+        "rate_limit_per_minute": response.data[0]["rate_limit_per_minute"],
         "expires_at": response.data[0]["expires_at"],
+        "revoked_at": response.data[0]["revoked_at"],
+        "created_at": response.data[0]["created_at"],
     }
 
 
@@ -722,8 +745,8 @@ def prediction_config(
     if not deployment.data:
         raise HTTPException(404, "Deployment not found")
     _active_project(user_id, deployment.data["project_id"])
-    model = None
     model_id = deployment.data.get("active_model_version_id")
+    model = None
     if model_id:
         model_response = (
             get_client()
@@ -733,7 +756,17 @@ def prediction_config(
             .maybe_single()
             .execute()
         )
-    model = model_response.data
+        model = model_response.data
+    keys = (
+        get_client()
+        .table("prediction_api_keys")
+        .select(
+            "id,name,key_prefix,rate_limit_per_minute,expires_at,revoked_at,created_at"
+        )
+        .eq("deployment_id", deployment_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
     endpoint_path = f"/predict/{deployment_id}"
     base_url = _inference_base_url()
     return {
@@ -744,6 +777,7 @@ def prediction_config(
         "endpoint_path": endpoint_path,
         "endpoint_url": f"{base_url}{endpoint_path}" if base_url else None,
         "model": model,
+        "api_keys": keys.data or [],
     }
 
 

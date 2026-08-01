@@ -490,7 +490,7 @@ function ReadyDatasetVersionExplorer({ dataset }: { dataset: DatasetVersion }) {
     setConfirmRequest({
       title: `Delete ${dataset.datasets.name}?`,
       description:
-        "The dataset and all of its versions will be permanently removed. This cannot be undone.",
+        "The dataset, all versions, analyses, experiments, models, deployments, prediction history, and lineage will be permanently removed. This cannot be undone.",
       confirmLabel: "Delete dataset",
       destructive: true,
       onConfirm: deleteDataset,
