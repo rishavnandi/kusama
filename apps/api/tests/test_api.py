@@ -1,6 +1,9 @@
+import asyncio
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import pytest
+import modal
 from fastapi.testclient import TestClient
 from postgrest.exceptions import APIError
 
@@ -8,6 +11,7 @@ from kusama import api, email_verification, operations
 from kusama.auth import authenticated_google_user, authenticated_user_id
 from kusama.store import (
     DatasetNotFoundError,
+    ExecutionLimitError,
     WorkspaceDeletionError,
     WorkspaceNotFoundError,
     WorkspacePermissionError,
@@ -15,11 +19,27 @@ from kusama.store import (
 
 USER_ID = "10000000-0000-0000-0000-000000000001"
 PROJECT_ID = "30000000-0000-0000-0000-000000000001"
+WORKSPACE_ID = "20000000-0000-0000-0000-000000000001"
 VERSION_ID = "50000000-0000-0000-0000-000000000001"
 
 
 @pytest.fixture
-def client():
+def client(monkeypatch):
+    monkeypatch.setattr(
+        api,
+        "reserve_expensive_api_operation",
+        lambda *_args: nullcontext(),
+    )
+    monkeypatch.setattr(
+        api,
+        "get_dataset_workspace_id",
+        lambda *_args: WORKSPACE_ID,
+    )
+    monkeypatch.setattr(
+        api,
+        "get_remote_import_workspace_id",
+        lambda *_args: WORKSPACE_ID,
+    )
     api.app.dependency_overrides[authenticated_user_id] = lambda: USER_ID
     api.app.dependency_overrides[authenticated_google_user] = lambda: SimpleNamespace(
         id=USER_ID,
@@ -48,17 +68,11 @@ def test_observability_configures_posthog_for_serverless(monkeypatch):
     assert operations.posthog.sync_mode is True
 
 
-def test_inference_base_url_prefers_explicit_configuration(monkeypatch):
-    monkeypatch.setenv(
-        "KUSAMA_INFERENCE_BASE_URL",
-        "https://inference.example.com/",
-    )
+def test_inference_base_url_uses_public_api_configuration(monkeypatch):
+    monkeypatch.setenv("KUSAMA_PUBLIC_API_URL", "https://api.example.com/")
     operations._inference_base_url.cache_clear()
 
-    assert (
-        operations._inference_base_url()
-        == "https://inference.example.com"
-    )
+    assert operations._inference_base_url() == "https://api.example.com"
 
     operations._inference_base_url.cache_clear()
 
@@ -1374,6 +1388,122 @@ def test_run_query_only_maps_missing_versions_to_not_found(monkeypatch, client):
     )
 
     assert response.status_code == 404
+
+
+def test_run_query_maps_database_quota_to_too_many_requests(monkeypatch, client):
+    def limited(*_args):
+        raise ExecutionLimitError("Dataset query quota exceeded")
+
+    monkeypatch.setattr(api, "reserve_expensive_api_operation", limited)
+
+    response = client.post(
+        "/datasets/00000000-0000-0000-0000-000000000000/query",
+        json={"sql": "SELECT 1"},
+    )
+
+    assert response.status_code == 429
+    assert response.json() == {"detail": "Dataset query quota exceeded"}
+
+
+def test_remote_import_reserves_quota_before_network_access(monkeypatch, client):
+    def limited(*_args):
+        raise ExecutionLimitError("Remote import quota exceeded")
+
+    monkeypatch.setattr(api, "reserve_expensive_api_operation", limited)
+    monkeypatch.setattr(
+        api,
+        "upload_remote_dataset",
+        lambda *_args: pytest.fail("network access started before quota reservation"),
+    )
+
+    response = client.post(
+        "/datasets/remote-imports",
+        json={
+            "url": "https://example.com/dataset.csv",
+            "idempotency_key": "remote-import-test-key",
+        },
+    )
+
+    assert response.status_code == 429
+    assert response.json() == {"detail": "Remote import quota exceeded"}
+
+
+def test_prediction_rejects_unauthenticated_body_before_parsing(client):
+    response = client.post(
+        "/inference/predict/00000000-0000-0000-0000-000000000000",
+        content=b"{" + b"x" * (api.MAX_API_BODY_BYTES + 1),
+        headers={"content-type": "application/json"},
+    )
+
+    assert response.status_code == 401
+
+
+def test_prediction_body_stream_has_an_absolute_deadline(monkeypatch):
+    class SlowRequest:
+        headers = {}
+
+        async def stream(self):
+            await asyncio.sleep(0.02)
+            yield b"{}"
+
+    monkeypatch.setattr(api, "MAX_API_BODY_TIMEOUT_SECONDS", 0.001)
+
+    with pytest.raises(api.HTTPException) as captured:
+        asyncio.run(api._read_limited_json(SlowRequest()))
+
+    assert captured.value.status_code == 408
+
+
+def test_prediction_rows_reject_non_finite_numbers():
+    with pytest.raises(api.HTTPException, match="Nested or oversized"):
+        api._prediction_rows([{"value": float("nan")}])
+
+
+def test_prediction_schema_failure_is_metered_and_returns_422(monkeypatch, client):
+    class Get:
+        async def aio(self, **_kwargs):
+            return {
+                "invalid_input": True,
+                "latency_ms": 12,
+                "aggregate": {"row_count": 1, "error": "invalid_input"},
+            }
+
+    class Cancel:
+        async def aio(self, **_kwargs):
+            return None
+
+    class Spawn:
+        async def aio(self, _request):
+            return SimpleNamespace(get=Get(), cancel=Cancel())
+
+    recorded = []
+    monkeypatch.setattr(
+        api,
+        "_reserve_prediction_request",
+        lambda *_args: (42, {"model_version_id": "model-1"}),
+    )
+    monkeypatch.setattr(
+        modal.Function,
+        "from_name",
+        lambda *_args, **_kwargs: SimpleNamespace(spawn=Spawn()),
+    )
+    monkeypatch.setattr(api, "_claim_prediction_request", lambda *_args: None)
+    monkeypatch.setattr(
+        api,
+        "_record_prediction_usage",
+        lambda *args: recorded.append(args),
+    )
+
+    response = client.post(
+        "/inference/predict/deployment-1",
+        json=[{"feature": "wrong type"}],
+        headers={"authorization": "Bearer ksm_live_test"},
+    )
+
+    assert response.status_code == 422
+    assert recorded == [
+        (42, "failed", 12, False, {"row_count": 1, "error": "invalid_input"})
+    ]
 
 
 def test_browse_dataset_forwards_bounded_server_side_controls(monkeypatch, client):

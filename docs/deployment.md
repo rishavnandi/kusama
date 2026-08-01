@@ -235,6 +235,9 @@ Authorized redirect URI: https://PROJECT_REF.supabase.co/auth/v1/callback
 
 Publish its External audience, then enable Google in Supabase
 **Authentication -> Providers**. Disable Email, SMS, and anonymous signup.
+The production workflow re-enforces those three disabled providers on every
+deploy, preventing dashboard drift. Password checks are unnecessary while
+password authentication is disabled and are not available on every plan.
 
 In Supabase **Authentication -> Hooks**, enable the **Custom Access Token**
 Postgres hook `public.email_otp_access_token_hook`. Do this before inviting
@@ -318,9 +321,15 @@ MODAL_ENVIRONMENT=main
 KUSAMA_INGESTION_BACKEND=modal
 # Free Supabase projects: 50000000. On Pro, match the Storage global file limit.
 KUSAMA_MAX_UPLOAD_BYTES=50000000
-KUSAMA_INFERENCE_BASE_URL=https://<your-modal-inference-host>
-KUSAMA_INFERENCE_ALLOWED_ORIGIN=https://app.kusama.autos
+KUSAMA_MAX_API_BODY_BYTES=1048576
+KUSAMA_API_BODY_TIMEOUT_SECONDS=30
+KUSAMA_INFERENCE_WAIT_SECONDS=360
+KUSAMA_PUBLIC_API_URL=https://api.kusama.autos
 ```
+
+Online inference is exposed only through the Kusama API. The Modal prediction
+function is not a public web endpoint, so never publish a Modal function URL to
+customers.
 
 Do not mix environments: `main` secrets are not visible to a `production`
 deployment. If you created `production`, change the value above and replace
@@ -446,6 +455,10 @@ Confirm **Kusama deployment check** appears in PostHog Activity.
 
 Create these ignored files using values already collected:
 
+```bash
+install -m 700 -d .secrets
+```
+
 ```text
 .secrets/modal-supabase.env
   SUPABASE_URL=https://PROJECT_REF.supabase.co
@@ -459,6 +472,12 @@ Create these ignored files using values already collected:
 .secrets/modal-inngest.env
   INNGEST_EVENT_KEY=...
   INNGEST_EVENT_API_BASE=https://inn.gs
+```
+
+Restrict every secret file before publishing it:
+
+```bash
+chmod 600 .secrets/*.env
 ```
 
 Publish the secrets and applications:
@@ -638,8 +657,9 @@ local Dev Server.
 ### 8. Configure GitHub deployment automation
 
 Vercel deploys both projects through Git integration. The
-`deploy-production` workflow applies Supabase migrations, deploys Modal, waits
-for the matching API commit, and syncs Inngest.
+`deploy-production` workflow applies Supabase migrations, enforces the hosted
+authentication policy, deploys Modal, waits for the matching API commit, and
+syncs Inngest.
 
 In GitHub open **Settings -> Secrets and variables -> Actions -> Secrets**:
 
@@ -663,8 +683,8 @@ API_DEPLOYMENT_TARGET=vercel
 
 Sign in with the Google email placed in `KUSAMA_ADMIN_EMAILS` and complete its
 Resend OTP. On the first authenticated API request, Kusama grants the reversible
-admin override and unlimited product quotas. Settings should show
-**Unlimited admin account**.
+admin override. Cost-bearing operations remain subject to the workspace budget
+and high emergency safety caps. Settings should show **Unlimited admin account**.
 
 ### 10. Smoke test
 

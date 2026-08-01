@@ -1,13 +1,10 @@
 from __future__ import annotations
 
 import os
-from functools import lru_cache
 from uuid import uuid4
 
+import httpx
 from mcp.server.fastmcp import FastMCP
-
-from kusama.commands import RunSubmission, submit_command
-from kusama.store import get_dataset, get_product_studio, get_project_catalog, get_run
 
 mcp = FastMCP(
     "Kusama",
@@ -18,41 +15,48 @@ mcp = FastMCP(
 )
 
 
-@lru_cache(maxsize=1)
-def _user_id() -> str:
+def _api_request(method: str, path: str, json: dict | None = None):
     token = os.environ.get("KUSAMA_MCP_ACCESS_TOKEN")
     if not token:
         raise RuntimeError("KUSAMA_MCP_ACCESS_TOKEN is required")
-    from kusama.store import get_client
-
-    response = get_client().auth.get_user(token)
-    if not response or not response.user:
-        raise RuntimeError("Kusama MCP authentication failed")
-    return str(response.user.id)
+    base_url = os.environ.get("KUSAMA_API_BASE_URL", "http://127.0.0.1:8000")
+    try:
+        response = httpx.request(
+            method,
+            f"{base_url.rstrip('/')}{path}",
+            headers={"Authorization": f"Bearer {token}"},
+            json=json,
+            timeout=30,
+        )
+        response.raise_for_status()
+        return response.json()
+    except (httpx.HTTPError, ValueError) as error:
+        raise RuntimeError("Kusama API request failed") from error
 
 
 def _submit(project_id: str, command: dict, idempotency_key: str | None) -> dict:
-    submission = RunSubmission.model_validate(
+    return _api_request(
+        "POST",
+        "/runs",
         {
             "project_id": project_id,
             "idempotency_key": idempotency_key or str(uuid4()),
             "command": command,
-        }
+        },
     )
-    return submit_command(submission, _user_id())
 
 
 @mcp.tool()
 def list_datasets() -> list[dict]:
     """List datasets in the authenticated user's active project."""
-    catalog = get_project_catalog(_user_id())
+    catalog = _api_request("GET", "/project-context")
     return catalog["datasets"]
 
 
 @mcp.tool()
 def inspect_dataset(dataset_version_id: str) -> dict:
     """Inspect one authorized immutable dataset version and its profile."""
-    dataset = get_dataset(dataset_version_id, _user_id())
+    dataset = _api_request("GET", f"/datasets/{dataset_version_id}")
     return {
         key: dataset[key]
         for key in (
@@ -166,7 +170,7 @@ def promote_model(
 @mcp.tool()
 def get_run_status(run_id: str) -> dict:
     """Read durable status, runtime, costs, and sanitized failure details."""
-    run = get_run(run_id, _user_id())
+    run = _api_request("GET", f"/runs/{run_id}")
     return {
         key: run.get(key)
         for key in (
@@ -189,7 +193,7 @@ def compare_experiments(project_id: str, experiment_ids: list[str]) -> dict:
     """Compare immutable experiment configurations and candidate metrics."""
     if not 2 <= len(experiment_ids) <= 10:
         raise ValueError("Compare between 2 and 10 experiments")
-    studio = get_product_studio(_user_id(), project_id)
+    studio = _api_request("GET", f"/projects/{project_id}/studio")
     selected = set(experiment_ids)
     return {
         "experiments": [

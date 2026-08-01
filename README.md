@@ -35,8 +35,12 @@ raw database, or storage tools. Give it a short-lived user access token:
 
 ```bash
 KUSAMA_MCP_ACCESS_TOKEN="user-access-token" \
+KUSAMA_API_BASE_URL="http://127.0.0.1:8000" \
 uv run --package kusama-api python -m kusama.mcp_server
 ```
+
+The local MCP process receives only the user's bearer token. It calls the
+Kusama API and must never receive `SUPABASE_SERVICE_ROLE_KEY`.
 
 ## Checks
 

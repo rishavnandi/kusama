@@ -48,23 +48,8 @@ def initialize_observability() -> None:
 
 @lru_cache(maxsize=1)
 def _inference_base_url() -> str | None:
-    configured = os.environ.get("KUSAMA_INFERENCE_BASE_URL", "").strip()
-    if configured:
-        return configured.rstrip("/")
-
-    try:
-        import modal
-
-        function = modal.Function.from_name(
-            os.environ.get("KUSAMA_PRODUCT_MODAL_APP_NAME", "kusama-product"),
-            "inference_app",
-            environment_name=os.environ.get("MODAL_ENVIRONMENT") or None,
-        )
-        url = function.get_web_url()
-        return url.rstrip("/") if url else None
-    except Exception:
-        logger.debug("Inference web URL could not be resolved from Modal", exc_info=True)
-        return None
+    public_api = os.environ.get("KUSAMA_PUBLIC_API_URL", "").strip()
+    return public_api.rstrip("/") if public_api else None
 
 
 def _account_entitlement(user_id: str) -> dict:
@@ -304,7 +289,7 @@ class ComposioConnectionRequest(BaseModel):
 
 class ApiKeyRequest(BaseModel):
     name: str = Field(min_length=1, max_length=100)
-    rate_limit_per_minute: int = Field(default=60, ge=1, le=10_000)
+    rate_limit_per_minute: int = Field(default=60, ge=1, le=2_000)
     expires_in_days: int | None = Field(default=None, ge=1, le=365)
 
 
@@ -698,23 +683,28 @@ def create_prediction_key(
         if request.expires_in_days
         else None
     )
-    response = (
-        get_client()
-        .table("prediction_api_keys")
-        .insert(
-            {
-                "project_id": deployment.data["project_id"],
-                "deployment_id": deployment_id,
-                "name": request.name,
-                "key_prefix": raw_key[:16],
-                "key_hash": sha256(raw_key.encode()).hexdigest(),
-                "rate_limit_per_minute": request.rate_limit_per_minute,
-                "expires_at": expires_at.isoformat() if expires_at else None,
-                "created_by": user_id,
-            }
+    try:
+        response = (
+            get_client()
+            .table("prediction_api_keys")
+            .insert(
+                {
+                    "project_id": deployment.data["project_id"],
+                    "deployment_id": deployment_id,
+                    "name": request.name,
+                    "key_prefix": raw_key[:16],
+                    "key_hash": sha256(raw_key.encode()).hexdigest(),
+                    "rate_limit_per_minute": request.rate_limit_per_minute,
+                    "expires_at": expires_at.isoformat() if expires_at else None,
+                    "created_by": user_id,
+                }
+            )
+            .execute()
         )
-        .execute()
-    )
+    except APIError as error:
+        if error.code == "P0001":
+            raise HTTPException(429, str(error)) from error
+        raise
     if not response.data:
         raise HTTPException(503, "Prediction key could not be created")
     return {
@@ -767,7 +757,7 @@ def prediction_config(
         .order("created_at", desc=True)
         .execute()
     )
-    endpoint_path = f"/predict/{deployment_id}"
+    endpoint_path = f"/inference/predict/{deployment_id}"
     base_url = _inference_base_url()
     return {
         "deployment_id": deployment.data["id"],

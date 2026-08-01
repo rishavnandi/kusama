@@ -1,7 +1,7 @@
 begin;
 
 create extension if not exists pgtap with schema extensions;
-select plan(6);
+select plan(8);
 
 insert into auth.users (id, email) values
   ('1c000000-0000-0000-0000-000000000001', 'audit-owner@kusama.test');
@@ -122,9 +122,9 @@ insert into public.prediction_api_keys (
 );
 
 create temporary table prediction_reservation as
-select public.reserve_prediction_request(
+select (public.reserve_prediction_request(
   'cc000000-0000-0000-0000-000000000001'
-) as id;
+) ->> 'event_id')::bigint as id;
 
 select ok((select id > 0 from prediction_reservation),
   'a valid credential atomically reserves prediction capacity');
@@ -139,6 +139,16 @@ select is(
    where id = (select id from prediction_reservation)),
   'failed',
   'reservations fail closed until inference records success'
+);
+select ok(public.claim_prediction_request(
+  (select id from prediction_reservation)
+), 'the gateway atomically claims a live reservation before compute');
+select ok(
+  (select (aggregate ->> 'reserved_until')::timestamptz
+      > now() + interval '14 minutes'
+   from public.prediction_events
+   where id = (select id from prediction_reservation)),
+  'claimed prediction reservations outlive the maximum gateway wait'
 );
 select throws_ok(
   $$select public.reserve_prediction_request(

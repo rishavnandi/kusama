@@ -28,6 +28,9 @@ from kusama.store import (
     consume_remote_execution,
     cancel_persisted_remote_execution,
     claim_remote_dispatch,
+    claim_expired_upload_intents,
+    cleanup_failed_run_output,
+    cleanup_expired_upload,
     download_normalized,
     fail_run,
     finalize_dataset_ingestion,
@@ -39,6 +42,8 @@ from kusama.store import (
     list_pending_dataset_dispatches,
     list_pending_remote_cancellations,
     list_remote_completion_outbox,
+    list_run_output_cleanup_outbox,
+    list_upload_cleanup_outbox,
     list_pending_run_dispatches,
     mark_dataset_dispatched,
     mark_run_dispatched,
@@ -118,7 +123,9 @@ async def _dispatch_dataset_ingestion(version_id: str, inngest_run_id: str) -> s
     return token
 
 
-async def _dispatch_transform(prepared: dict, run_id: str, timeout: int) -> str:
+async def _dispatch_transform(
+    prepared: dict, run_id: str, compute: dict, timeout: int
+) -> str:
     token = _remote_token("dataset.transform", run_id)
     await asyncio.to_thread(
         prepare_remote_execution,
@@ -133,10 +140,16 @@ async def _dispatch_transform(prepared: dict, run_id: str, timeout: int) -> str:
         MODAL_APP_NAME,
         "run_dataset_transform",
         environment_name=MODAL_ENVIRONMENT,
-    ).with_options(timeout=timeout)
-    call = await function.spawn.aio(
-        {**prepared, "_remote_completion_token": token}
     )
+    gpu = compute.get("gpu", "none")
+    gpu_count = int(compute.get("gpu_count", 1))
+    function = function.with_options(
+        cpu=float(compute.get("cpu", 2)),
+        memory=int(compute.get("memory_mb", 2048)),
+        gpu=None if gpu == "none" else gpu if gpu_count == 1 else f"{gpu}:{gpu_count}",
+        timeout=timeout,
+    )
+    call = await function.spawn.aio({**prepared, "_remote_completion_token": token})
     try:
         await asyncio.to_thread(register_remote_execution, token, call.object_id)
     except BaseException:
@@ -449,12 +462,11 @@ async def process_run(ctx: inngest.Context) -> dict[str, str]:
             lambda: asyncio.to_thread(prepare_transform_run, run_id),
         )
         if INGESTION_BACKEND == "modal":
-            timeout = int(
-                (run.get("compute_profile") or {}).get("timeout_seconds", 600)
-            )
+            compute = run.get("compute_profile") or {}
+            timeout = int(compute.get("timeout_seconds", 600))
             await ctx.step.run(
                 "dispatch-transform",
-                lambda: _dispatch_transform(prepared, run_id, timeout),
+                lambda: _dispatch_transform(prepared, run_id, compute, timeout),
             )
             result_status = "running"
         else:
@@ -718,6 +730,54 @@ async def report_compute_usage(ctx: inngest.Context) -> dict[str, int]:
     return {"delivered": delivered}
 
 
+@inngest_client.create_function(
+    fn_id="cleanup-expired-upload-intents",
+    name="Delete abandoned dataset uploads",
+    trigger=inngest.TriggerCron(cron="*/5 * * * *"),
+    retries=PROCESS_RETRIES,
+)
+async def cleanup_expired_upload_intents(ctx: inngest.Context) -> dict[str, int]:
+    await ctx.step.run(
+        "claim-expired-upload-intents",
+        lambda: asyncio.to_thread(claim_expired_upload_intents),
+    )
+    pending = await ctx.step.run(
+        "load-upload-cleanup-outbox",
+        lambda: asyncio.to_thread(list_upload_cleanup_outbox),
+    )
+    derived = await ctx.step.run(
+        "load-derived-cleanup-outbox",
+        lambda: asyncio.to_thread(list_run_output_cleanup_outbox),
+    )
+    deleted = 0
+    failed = 0
+    for item in pending:
+        version_id = str(item["dataset_version_id"])
+        try:
+            await ctx.step.run(
+                f"delete-expired-upload-{version_id}",
+                lambda item=item: asyncio.to_thread(cleanup_expired_upload, item),
+            )
+            deleted += 1
+        except Exception:
+            failed += 1
+            logger.exception("Unable to clean dataset upload %s", version_id)
+    for item in derived:
+        run_id = str(item["run_id"])
+        try:
+            await ctx.step.run(
+                f"delete-derived-output-{run_id}",
+                lambda item=item: asyncio.to_thread(
+                    cleanup_failed_run_output, item
+                ),
+            )
+            deleted += 1
+        except Exception:
+            failed += 1
+            logger.exception("Unable to clean run output %s", run_id)
+    return {"deleted": deleted, "failed": failed}
+
+
 async def run_remote_ingestion_stage(stage: str, version_id: str) -> dict:
     if INGESTION_BACKEND != "local":
         raise ValueError("Synchronous ingestion stages require the local backend")
@@ -740,4 +800,5 @@ functions = [
     reconcile_remote_executions,
     deliver_run_notifications,
     report_compute_usage,
+    cleanup_expired_upload_intents,
 ]

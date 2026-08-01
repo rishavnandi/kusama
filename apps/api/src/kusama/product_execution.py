@@ -95,7 +95,13 @@ async def dispatch_remote_product(run: dict) -> str:
         function_name,
         environment_name=MODAL_ENVIRONMENT,
     )
-    if run["command_type"] != "analysis.python":
+    if run["command_type"] in {
+        "analysis.python",
+        "training.start",
+        "prediction.batch",
+    }:
+        function = function.with_options(timeout=timeout)
+    else:
         gpu = compute.get("gpu", "none")
         gpu_count = int(compute.get("gpu_count", 1))
         function = function.with_options(

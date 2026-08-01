@@ -1,5 +1,22 @@
 import { expect, test } from "@playwright/test"
 
+test("responses include browser security policy headers", async ({ page }) => {
+  const response = await page.goto("/")
+
+  expect(response).not.toBeNull()
+  const headers = response!.headers()
+  expect(headers["content-security-policy"]).toContain("object-src 'none'")
+  expect(headers["content-security-policy"]).toContain("frame-ancestors 'none'")
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  if (supabaseUrl?.includes(".supabase.co")) {
+    expect(headers["content-security-policy"]).toContain(
+      new URL(supabaseUrl).origin.replace(".supabase.co", ".storage.supabase.co")
+    )
+  }
+  expect(headers["x-content-type-options"]).toBe("nosniff")
+  expect(headers["x-frame-options"]).toBe("DENY")
+})
+
 test("landing routes unauthenticated users to sign in", async ({ page }) => {
   const consoleErrors: string[] = []
   page.on("console", (message) => {

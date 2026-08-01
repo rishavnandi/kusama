@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from contextlib import contextmanager
 from hashlib import sha256
 import shutil
 from dataclasses import dataclass
@@ -76,6 +77,55 @@ class DatasetUploadIntent:
     upload_path: str
     source_format: str
     status: str
+
+
+@contextmanager
+def reserve_expensive_api_operation(
+    user_id: str,
+    workspace_id: str,
+    operation: str,
+):
+    """Reserve a database-backed slot and always settle it."""
+    try:
+        response = (
+            get_client()
+            .rpc(
+                "reserve_api_operation",
+                {
+                    "p_user_id": user_id,
+                    "p_workspace_id": workspace_id,
+                    "p_operation": operation,
+                },
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "P0001":
+            message = (
+                "Remote dataset import quota exceeded"
+                if operation == "dataset.remote_import"
+                else "Dataset query quota exceeded"
+            )
+            raise ExecutionLimitError(message) from error
+        raise
+    reservation_id = response.data if response else None
+    if not reservation_id:
+        raise RuntimeError("Dataset query quota could not be reserved")
+    status = "failed"
+    try:
+        yield str(reservation_id)
+        status = "succeeded"
+    finally:
+        try:
+            get_client().rpc(
+                "settle_api_operation",
+                {
+                    "p_reservation_id": str(reservation_id),
+                    "p_status": status,
+                },
+            ).execute()
+        except Exception:
+            logger.exception("Unable to settle API operation %s", reservation_id)
 
 
 @lru_cache(maxsize=1)
@@ -470,6 +520,113 @@ def list_pending_dataset_dispatches(limit: int = 100) -> list[dict]:
 
 
 @with_transient_retries
+def claim_expired_upload_intents(limit: int = 100) -> list[dict]:
+    response = (
+        get_client().rpc("claim_expired_upload_intents", {"p_limit": limit}).execute()
+    )
+    if not response or not isinstance(response.data, list):
+        raise RuntimeError("Expired upload intents returned an invalid response")
+    return response.data
+
+
+@with_transient_retries
+def list_upload_cleanup_outbox(limit: int = 100) -> list[dict]:
+    response = (
+        get_client().rpc("list_upload_cleanup_outbox", {"p_limit": limit}).execute()
+    )
+    if not response or not isinstance(response.data, list):
+        raise RuntimeError("Upload cleanup outbox returned an invalid response")
+    return response.data
+
+
+@with_transient_retries
+def list_run_output_cleanup_outbox(limit: int = 100) -> list[dict]:
+    response = (
+        get_client()
+        .rpc("list_run_output_cleanup_outbox", {"p_limit": limit})
+        .execute()
+    )
+    if not response or not isinstance(response.data, list):
+        raise RuntimeError("Derived cleanup outbox returned an invalid response")
+    return response.data
+
+
+def _validated_cleanup_paths(
+    value: object, *, allow_empty: bool = False
+) -> list[str]:
+    if (
+        not isinstance(value, list)
+        or (not value and not allow_empty)
+        or any(not isinstance(path, str) or not path for path in value)
+    ):
+        raise RuntimeError("Cleanup paths are invalid")
+    return list(dict.fromkeys(value))
+
+
+@with_transient_retries
+def cleanup_expired_upload(item: dict) -> None:
+    version_id = str(item["dataset_version_id"])
+    paths = _validated_cleanup_paths(item.get("object_paths"))
+    try:
+        get_client().storage.from_(BUCKET).remove(paths)
+    except Exception as error:
+        get_client().rpc(
+            "complete_upload_cleanup",
+            {
+                "p_dataset_version_id": version_id,
+                "p_error": "Storage object deletion failed.",
+            },
+        ).execute()
+        raise RuntimeError("Expired upload object could not be deleted") from error
+    response = (
+        get_client()
+        .rpc(
+            "complete_upload_cleanup",
+            {"p_dataset_version_id": version_id, "p_error": None},
+        )
+        .execute()
+    )
+    if not response or response.data is not True:
+        raise RuntimeError("Expired upload cleanup could not be completed")
+
+
+@with_transient_retries
+def cleanup_failed_run_output(item: dict) -> None:
+    run_id = str(item["run_id"])
+    dataset_paths = _validated_cleanup_paths(
+        item.get("dataset_paths"), allow_empty=True
+    )
+    artifact_paths = _validated_cleanup_paths(item.get("artifact_paths"))
+    errors = []
+    for bucket, paths in (
+        (BUCKET, dataset_paths),
+        (ARTIFACT_BUCKET, artifact_paths),
+    ):
+        if not paths:
+            continue
+        try:
+            get_client().storage.from_(bucket).remove(paths)
+        except Exception as error:
+            errors.append(error)
+    if errors:
+        get_client().rpc(
+            "complete_run_output_cleanup",
+            {"p_run_id": run_id, "p_error": "Storage object deletion failed."},
+        ).execute()
+        raise RuntimeError("Derived output objects could not be deleted") from errors[0]
+    response = (
+        get_client()
+        .rpc(
+            "complete_run_output_cleanup",
+            {"p_run_id": run_id, "p_error": None},
+        )
+        .execute()
+    )
+    if not response or response.data is not True:
+        raise RuntimeError("Run output cleanup could not be completed")
+
+
+@with_transient_retries
 def cancel_dataset_upload(version_id: str, user_id: str) -> bool:
     dataset = get_dataset(version_id, user_id, write=True)
     upload_status = dataset.get("upload_status")
@@ -627,7 +784,12 @@ def mark_dataset_ingestion_cancelled(version_id: str, user_id: str) -> None:
         raise ValueError("Dataset ingestion has already completed")
 
 
-def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
+def _get_dataset_with_workspace(
+    version_id: str,
+    user_id: str,
+    *,
+    write: bool = False,
+) -> tuple[dict, str]:
     UUID(version_id)
     response = retry_transient(
         lambda: (
@@ -667,7 +829,58 @@ def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
     if write and role not in {"owner", "editor"}:
         raise WorkspacePermissionError("Workspace write access is required")
     dataset["datasets"].pop("projects")
-    return dataset
+    return dataset, str(workspace_id)
+
+
+def get_dataset(version_id: str, user_id: str, *, write: bool = False) -> dict:
+    return _get_dataset_with_workspace(version_id, user_id, write=write)[0]
+
+
+def get_dataset_workspace_id(version_id: str, user_id: str) -> str:
+    return _get_dataset_with_workspace(version_id, user_id)[1]
+
+
+def get_remote_import_workspace_id(user_id: str, dataset_id: str | None) -> str:
+    if dataset_id is None:
+        project = get_active_project(user_id)
+        if project.role not in {"owner", "editor"}:
+            raise WorkspacePermissionError("Workspace write access is required")
+        return project.workspace_id
+
+    UUID(dataset_id)
+    response = retry_transient(
+        lambda: (
+            get_client()
+            .table("datasets")
+            .select("id,projects!inner(workspace_id,archived_at)")
+            .eq("id", dataset_id)
+            .maybe_single()
+            .execute()
+        )
+    )
+    if response is None or response.data is None:
+        raise DatasetNotFoundError("Dataset not found")
+    project = response.data["projects"]
+    if project["archived_at"] is not None:
+        raise DatasetNotFoundError("Dataset not found")
+    workspace_id = str(project["workspace_id"])
+    membership = retry_transient(
+        lambda: (
+            get_client()
+            .table("workspace_members")
+            .select("role")
+            .eq("workspace_id", workspace_id)
+            .eq("user_id", user_id)
+            .maybe_single()
+            .execute()
+        )
+    )
+    role = membership.data.get("role") if membership and membership.data else None
+    if role is None:
+        raise DatasetNotFoundError("Dataset not found")
+    if role not in {"owner", "editor"}:
+        raise WorkspacePermissionError("Workspace write access is required")
+    return workspace_id
 
 
 @with_transient_retries

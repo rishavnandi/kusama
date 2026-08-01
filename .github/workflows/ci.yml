@@ -26,6 +26,8 @@ jobs:
         working-directory: apps/api
       - run: uv run ruff check src tests
         working-directory: apps/api
+      - run: uvx pip-audit --requirement requirements.txt --no-deps --disable-pip
+        working-directory: apps/api
 
   web:
     runs-on: ubuntu-latest
@@ -36,10 +38,28 @@ jobs:
           bun-version: latest
       - run: bun install --frozen-lockfile
         working-directory: apps/web
+      - run: bun audit
+        working-directory: apps/web
       - run: bun run typecheck
         working-directory: apps/web
       - run: bun run lint
         working-directory: apps/web
+      - run: bun run build
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://ci-project.supabase.co
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-publishable-key
+          NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
+      - run: bunx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: bun run test:e2e
+        working-directory: apps/web
+        env:
+          NEXT_PUBLIC_SUPABASE_URL: https://ci-project.supabase.co
+          NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: ci-publishable-key
+          NEXT_PUBLIC_APP_URL: http://127.0.0.1:3000
+          NEXT_PUBLIC_API_URL: http://127.0.0.1:8000
 
   database:
     runs-on: ubuntu-latest

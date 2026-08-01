@@ -1,16 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import math
 import os
+from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
+from time import perf_counter
 from uuid import UUID
 
 import inngest.fast_api
-from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
+from postgrest.exceptions import APIError
 from starlette.concurrency import run_in_threadpool
 
 from kusama.agent import stream_dataset_chat
@@ -53,13 +59,16 @@ from kusama.store import (
     download_normalized,
     get_agent_chat,
     get_dataset,
+    get_dataset_workspace_id,
     get_dataset_distributions,
     get_dataset_lineage,
     get_execution_policy,
     get_normalized_signed_url,
     get_project_catalog,
     get_product_studio,
+    get_remote_import_workspace_id,
     get_run,
+    get_client,
     list_dataset_versions,
     finalize_dataset_upload,
     mark_dataset_dispatched,
@@ -67,6 +76,7 @@ from kusama.store import (
     mark_dataset_ingestion_cancelled,
     mark_run_dispatched,
     rename_project,
+    reserve_expensive_api_operation,
     control_run,
 )
 from kusama.workflows import (
@@ -79,6 +89,13 @@ from kusama.workflows import (
 )
 
 MAX_UPLOAD_BYTES = int(os.environ.get("KUSAMA_MAX_UPLOAD_BYTES", "50000000"))
+MAX_API_BODY_BYTES = int(os.environ.get("KUSAMA_MAX_API_BODY_BYTES", "1048576"))
+MAX_API_BODY_TIMEOUT_SECONDS = min(
+    60, max(1, int(os.environ.get("KUSAMA_API_BODY_TIMEOUT_SECONDS", "30")))
+)
+MAX_INFERENCE_WAIT_SECONDS = min(
+    450, max(30, int(os.environ.get("KUSAMA_INFERENCE_WAIT_SECONDS", "360")))
+)
 DATASET_REQUEST_ERROR = "Dataset could not be created."
 DATASET_INGESTION_ERROR = "Dataset ingestion could not be queued."
 logger = logging.getLogger("uvicorn.error")
@@ -124,7 +141,7 @@ class RemoteDatasetImportRequest(BaseModel):
 
 
 class DatasetQuery(BaseModel):
-    sql: str
+    sql: str = Field(min_length=1, max_length=20_000)
 
 
 class AgentPrompt(BaseModel):
@@ -159,6 +176,176 @@ class ProjectCreated(BaseModel):
 
 class RunControlRequest(BaseModel):
     reason: str = Field(min_length=3, max_length=500)
+
+
+def _upload_remote_with_reservation(
+    user_id: str,
+    request: RemoteDatasetImportRequest,
+):
+    dataset_id = str(request.dataset_id) if request.dataset_id else None
+    workspace_id = get_remote_import_workspace_id(user_id, dataset_id)
+    with reserve_expensive_api_operation(
+        user_id, workspace_id, "dataset.remote_import"
+    ):
+        return upload_remote_dataset(
+            request.url.strip(),
+            request.name,
+            user_id,
+            request.idempotency_key,
+            dataset_id,
+            MAX_UPLOAD_BYTES,
+        )
+
+
+async def _read_limited_json(request: Request) -> object:
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_API_BODY_BYTES:
+                raise HTTPException(413, "Request body is too large")
+        except ValueError as error:
+            raise HTTPException(400, "Invalid Content-Length header") from error
+    body = bytearray()
+    try:
+        async with asyncio.timeout(MAX_API_BODY_TIMEOUT_SECONDS):
+            async for chunk in request.stream():
+                body.extend(chunk)
+                if len(body) > MAX_API_BODY_BYTES:
+                    raise HTTPException(413, "Request body is too large")
+    except TimeoutError as error:
+        raise HTTPException(408, "Request body took too long to upload") from error
+    try:
+        return json.loads(body)
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise HTTPException(400, "Request body must be valid JSON") from error
+
+
+def _prediction_rows(value: object) -> list[dict]:
+    if not isinstance(value, list) or not 1 <= len(value) <= 1000:
+        raise HTTPException(400, "Prediction payload must contain 1 to 1000 rows")
+    for row in value:
+        if not isinstance(row, dict) or len(row) > 100:
+            raise HTTPException(400, "Every prediction row must be a bounded object")
+        for key, item in row.items():
+            if not isinstance(key, str) or len(key) > 255:
+                raise HTTPException(400, "Prediction field names are invalid")
+            if (
+                isinstance(item, (dict, list))
+                or (isinstance(item, str) and len(item) > 4000)
+                or (isinstance(item, float) and not math.isfinite(item))
+            ):
+                raise HTTPException(
+                    400, "Nested or oversized prediction values are not supported"
+                )
+    return value
+
+
+def _record_prediction_usage(
+    event_id: int,
+    status_value: str,
+    latency_ms: int,
+    schema_valid: bool,
+    aggregate: dict,
+) -> None:
+    response = (
+        get_client()
+        .rpc(
+            "record_prediction_event_usage",
+            {
+                "p_event_id": event_id,
+                "p_status": status_value,
+                "p_latency_ms": max(0, latency_ms),
+                "p_schema_valid": schema_valid,
+                "p_aggregate": aggregate,
+            },
+        )
+        .execute()
+    )
+    if not response or response.data is not True:
+        raise RuntimeError("Prediction usage could not be recorded")
+
+
+def _reserve_prediction_request(raw_key: str, deployment_id: str) -> tuple[int, dict]:
+    key_response = (
+        get_client()
+        .table("prediction_api_keys")
+        .select("id,expires_at")
+        .eq("key_hash", sha256(raw_key.encode()).hexdigest())
+        .eq("deployment_id", deployment_id)
+        .is_("revoked_at", "null")
+        .maybe_single()
+        .execute()
+    )
+    if not key_response or not key_response.data:
+        raise HTTPException(401, "Invalid prediction credential")
+    expires_at = key_response.data.get("expires_at")
+    if expires_at and datetime.fromisoformat(
+        expires_at.replace("Z", "+00:00")
+    ) <= datetime.now(timezone.utc):
+        raise HTTPException(401, "Prediction credential expired")
+
+    try:
+        reservation = (
+            get_client()
+            .rpc(
+                "reserve_prediction_request",
+                {"p_key_id": key_response.data["id"]},
+            )
+            .execute()
+        )
+    except APIError as error:
+        if error.code == "P0001":
+            raise HTTPException(429, "Prediction quota exceeded") from error
+        if error.code == "22023":
+            raise HTTPException(409, str(error)) from error
+        if error.code == "42501":
+            raise HTTPException(401, "Prediction credential is unavailable") from error
+        raise
+    reserved = reservation.data if reservation else None
+    event_id = reserved.get("event_id") if isinstance(reserved, dict) else None
+    if not isinstance(event_id, int):
+        raise HTTPException(503, "Prediction capacity could not be reserved")
+    storage_path = reserved.get("storage_path")
+    input_schema = reserved.get("input_schema")
+    model_version_id = reserved.get("model_version_id")
+    try:
+        if (
+            not isinstance(storage_path, str)
+            or not isinstance(input_schema, dict)
+            or not isinstance(model_version_id, str)
+        ):
+            raise RuntimeError("Prediction deployment context is incomplete")
+        signed = get_client().storage.from_("artifacts").create_signed_url(
+            storage_path, 900
+        )
+        model_url = signed.get("signedURL") if isinstance(signed, dict) else None
+        if not isinstance(model_url, str):
+            raise RuntimeError("Prediction model URL is unavailable")
+    except Exception as error:
+        _record_prediction_usage(
+            event_id,
+            "failed",
+            0,
+            False,
+            {"row_count": 0, "error": "model_prepare_failed"},
+        )
+        raise HTTPException(503, "Prediction model could not be prepared") from error
+    return event_id, {
+        "model_version_id": model_version_id,
+        "model_url": model_url,
+        "input_schema": input_schema,
+        "model_name": reserved.get("model_name"),
+    }
+
+
+def _claim_prediction_request(event_id: int) -> None:
+    response = (
+        get_client()
+        .rpc("claim_prediction_request", {"p_event_id": event_id})
+        .execute()
+    )
+    if not response or response.data is not True:
+        raise HTTPException(409, "Prediction reservation expired")
 
 
 @app.post("/runs", status_code=status.HTTP_202_ACCEPTED)
@@ -317,6 +504,132 @@ def health() -> dict[str, str]:
             "KUSAMA_GIT_SHA", os.environ.get("VERCEL_GIT_COMMIT_SHA", "unknown")
         ),
     }
+
+
+@app.post("/inference/predict/{deployment_id}")
+async def predict_online(
+    deployment_id: str,
+    request: Request,
+    authorization: str | None = Header(default=None),
+) -> dict:
+    """Authenticate and bound public prediction requests before starting Modal."""
+    started = perf_counter()
+    scheme, _, raw_key = (authorization or "").partition(" ")
+    if scheme.lower() != "bearer" or not raw_key:
+        raise HTTPException(401, "A valid prediction credential is required")
+    event_id, inference_context = await run_in_threadpool(
+        _reserve_prediction_request, raw_key, deployment_id
+    )
+
+    rows: list[dict] | None = None
+    call = None
+    usage_recorded = False
+    try:
+        rows = _prediction_rows(await _read_limited_json(request))
+        import modal
+
+        function = modal.Function.from_name(
+            os.environ.get("KUSAMA_PRODUCT_MODAL_APP_NAME", "kusama-product"),
+            "run_online_inference",
+            environment_name=os.environ.get("MODAL_ENVIRONMENT") or None,
+        )
+        await run_in_threadpool(_claim_prediction_request, event_id)
+        try:
+            async with asyncio.timeout(MAX_INFERENCE_WAIT_SECONDS):
+                call = await function.spawn.aio(
+                    {
+                        "deployment_id": deployment_id,
+                        "rows": rows,
+                        **inference_context,
+                    }
+                )
+                result = await call.get.aio(timeout=MAX_INFERENCE_WAIT_SECONDS)
+        except TimeoutError as error:
+            if call is not None:
+                try:
+                    await asyncio.wait_for(
+                        call.cancel.aio(terminate_containers=True), timeout=10
+                    )
+                except Exception:
+                    logger.exception("Unable to cancel timed-out prediction %s", event_id)
+            raise RuntimeError("Prediction worker timed out") from error
+        if not isinstance(result, dict):
+            raise RuntimeError("Prediction worker returned an invalid response")
+        aggregate = result.pop("aggregate", {"row_count": len(rows)})
+        invalid_input = result.pop("invalid_input", False)
+        if invalid_input is not False:
+            await run_in_threadpool(
+                _record_prediction_usage,
+                event_id,
+                "failed",
+                int(result.get("latency_ms", 0)),
+                False,
+                aggregate,
+            )
+            usage_recorded = True
+            raise HTTPException(422, "Prediction input is incompatible with the model")
+        await run_in_threadpool(
+            _record_prediction_usage,
+            event_id,
+            "succeeded",
+            int(result.get("latency_ms", 0)),
+            True,
+            aggregate,
+        )
+        usage_recorded = True
+        return result
+    except asyncio.CancelledError:
+        if call is not None:
+            try:
+                await asyncio.shield(
+                    asyncio.wait_for(
+                        call.cancel.aio(terminate_containers=True), timeout=10
+                    )
+                )
+            except Exception:
+                logger.exception("Unable to cancel prediction call %s", event_id)
+        try:
+            await asyncio.shield(
+                run_in_threadpool(
+                    _record_prediction_usage,
+                    event_id,
+                    "failed",
+                    int((perf_counter() - started) * 1000),
+                    False,
+                    {"row_count": len(rows or []), "error": "request_cancelled"},
+                )
+            )
+        except Exception:
+            logger.exception("Unable to record cancelled prediction event %s", event_id)
+        raise
+    except HTTPException:
+        try:
+            if not usage_recorded:
+                await run_in_threadpool(
+                    _record_prediction_usage,
+                    event_id,
+                    "failed",
+                    int((perf_counter() - started) * 1000),
+                    False,
+                    {"row_count": len(rows or []), "error": "invalid_input"},
+                )
+        except Exception:
+            logger.exception("Unable to record invalid prediction event %s", event_id)
+        raise
+    except Exception as error:
+        try:
+            await run_in_threadpool(
+                _record_prediction_usage,
+                event_id,
+                "failed",
+                int((perf_counter() - started) * 1000),
+                False,
+                {"row_count": len(rows or []), "error": "inference_failed"},
+            )
+        except Exception:
+            logger.exception("Unable to record failed prediction event %s", event_id)
+        logger.error("Online prediction failed: %s", error, exc_info=True)
+        raise HTTPException(503, "Prediction could not be completed") from error
 
 
 @app.get("/execution-policy")
@@ -509,13 +822,7 @@ async def import_remote_dataset_route(
 ) -> DatasetCreated:
     try:
         intent = await run_in_threadpool(
-            upload_remote_dataset,
-            request.url.strip(),
-            request.name,
-            user_id,
-            request.idempotency_key,
-            str(request.dataset_id) if request.dataset_id else None,
-            MAX_UPLOAD_BYTES,
+            _upload_remote_with_reservation, user_id, request
         )
         dispatch_required = await run_in_threadpool(
             finalize_dataset_upload, intent.version_id, user_id
@@ -526,6 +833,8 @@ async def import_remote_dataset_route(
         raise HTTPException(404, "Dataset version not found") from error
     except WorkspacePermissionError as error:
         raise HTTPException(403, "Workspace write access is required") from error
+    except ExecutionLimitError as error:
+        raise HTTPException(429, str(error)) from error
     except ValueError as error:
         raise HTTPException(400, DATASET_REQUEST_ERROR) from error
     except Exception as error:
@@ -655,8 +964,12 @@ def run_query(
     user_id: str = Depends(authenticated_user_id),
 ) -> QueryResult:
     try:
-        with download_normalized(version_id, user_id) as normalized:
-            return query_dataset(Path(normalized.name), request.sql)
+        workspace_id = get_dataset_workspace_id(version_id, user_id)
+        with reserve_expensive_api_operation(user_id, workspace_id, "dataset.query"):
+            with download_normalized(version_id, user_id) as normalized:
+                return query_dataset(Path(normalized.name), request.sql)
+    except ExecutionLimitError as error:
+        raise HTTPException(429, str(error)) from error
     except DatasetQueryError as error:
         raise HTTPException(400, str(error)) from error
     except DatasetNotFoundError as error:
@@ -677,25 +990,29 @@ def read_dataset_rows(
     user_id: str = Depends(authenticated_user_id),
 ) -> DatasetRows:
     try:
-        dataset = get_dataset(version_id, user_id)
-        if dataset["status"] != "ready":
-            raise HTTPException(409, "Dataset ingestion is not complete")
-        columns = [column["name"] for column in dataset["dataset_columns"]]
-        controls = {
-            "offset": offset,
-            "limit": limit,
-            "sort_by": sort_by,
-            "sort_order": sort_order,
-            "filter_column": filter_column,
-            "filter_value": filter_value,
-        }
-        try:
-            return browse_dataset(
-                get_normalized_signed_url(version_id, user_id), columns, **controls
-            )
-        except DatasetRemoteAccessError:
-            with download_normalized(version_id, user_id) as normalized:
-                return browse_dataset(Path(normalized.name), columns, **controls)
+        workspace_id = get_dataset_workspace_id(version_id, user_id)
+        with reserve_expensive_api_operation(user_id, workspace_id, "dataset.rows"):
+            dataset = get_dataset(version_id, user_id)
+            if dataset["status"] != "ready":
+                raise HTTPException(409, "Dataset ingestion is not complete")
+            columns = [column["name"] for column in dataset["dataset_columns"]]
+            controls = {
+                "offset": offset,
+                "limit": limit,
+                "sort_by": sort_by,
+                "sort_order": sort_order,
+                "filter_column": filter_column,
+                "filter_value": filter_value,
+            }
+            try:
+                return browse_dataset(
+                    get_normalized_signed_url(version_id, user_id), columns, **controls
+                )
+            except DatasetRemoteAccessError:
+                with download_normalized(version_id, user_id) as normalized:
+                    return browse_dataset(Path(normalized.name), columns, **controls)
+    except ExecutionLimitError as error:
+        raise HTTPException(429, str(error)) from error
     except DatasetQueryError as error:
         raise HTTPException(400, str(error)) from error
     except DatasetNotFoundError as error:

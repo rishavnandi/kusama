@@ -285,7 +285,7 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
   async function runPrediction() {
     if (!config?.endpoint_url) {
       setError(
-        "Inference endpoint is not configured. Set KUSAMA_INFERENCE_BASE_URL on the API."
+        "Inference endpoint is not configured. Set KUSAMA_PUBLIC_API_URL on the API."
       )
       return
     }

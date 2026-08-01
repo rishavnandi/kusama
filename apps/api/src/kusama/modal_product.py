@@ -5,12 +5,12 @@ import logging
 import os
 import re
 import tarfile
-from datetime import datetime, timezone
-from hashlib import file_digest, sha256
+from hashlib import file_digest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
 from urllib.parse import urlparse
+from urllib.request import urlretrieve
 
 import modal
 
@@ -21,6 +21,9 @@ APP_NAME = "kusama-product"
 ARTIFACT_BUCKET = "artifacts"
 MAX_BATCH_ROWS = 1_000_000
 MAX_CONNECTOR_SOURCE_BYTES = 50 * 1024 * 1024
+MAX_DATASET_OUTPUT_BYTES = 50 * 1024 * 1024
+MAX_REMOTE_METADATA_BYTES = 512 * 1024
+MAX_INFERENCE_RESPONSE_BYTES = 1024 * 1024
 _MODEL_CACHE: dict[str, object] = {}
 logger = logging.getLogger(__name__)
 
@@ -64,6 +67,21 @@ def _upload_to(bucket: str, path: str, source: Path, content_type: str) -> None:
     )
 
 
+def _remove_uploaded(bucket: str, paths: list[str]) -> None:
+    try:
+        _client().storage.from_(bucket).remove(sorted(set(paths)))
+    except Exception:
+        logger.exception("Unable to remove failed %s upload bundle", bucket)
+
+
+def _bounded_dataset_metadata(profile: dict, preview: list[dict]) -> dict:
+    result = {"profile": profile, "preview": preview}
+    encoded = json.dumps(result, default=str, separators=(",", ":")).encode()
+    if len(encoded) > MAX_REMOTE_METADATA_BYTES:
+        raise ValueError("Dataset metadata exceeds the remote result limit")
+    return result
+
+
 def _upload(path: str, source: Path, content_type: str) -> dict:
     _upload_to(ARTIFACT_BUCKET, path, source, content_type)
     with source.open("rb") as stream:
@@ -94,26 +112,124 @@ def _artifact(path: str, source: Path, kind: str, media_type: str) -> dict:
     return {**_upload(path, source, media_type), "kind": kind, "metadata": {}}
 
 
-def _dataset_metadata(source: Path, dataset_path: str) -> dict:
+def _bounded_dataset_payload(frame, output: Path, started: float) -> dict:
     from kusama.datasets import (
         build_dataset_distributions,
         profile_normalized_dataset,
         sample_dataset,
     )
 
-    profile = profile_normalized_dataset(source).model_dump(mode="json")
-    distributions = build_dataset_distributions(source)
+    if len(frame) > MAX_BATCH_ROWS:
+        raise ValueError("Dataset output row limit exceeded")
+    frame.to_parquet(output, index=False)
+    if output.stat().st_size > MAX_DATASET_OUTPUT_BYTES:
+        raise ValueError("Normalized dataset output exceeds the storage limit")
+    return {
+        "normalized_bytes": output.read_bytes(),
+        "row_count": len(frame),
+        "column_count": len(frame.columns),
+        "profile": profile_normalized_dataset(output).model_dump(mode="json"),
+        "distributions": build_dataset_distributions(output),
+        "preview": sample_dataset(output),
+        "child_runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+    }
+
+
+def _store_connector_metadata(
+    payload: dict, dataset_path: str, directory: Path
+) -> dict:
+    distributions = payload.pop("distributions")
     distribution_path = dataset_path.rsplit("/", 1)[0] + "/distributions.json"
-    distribution_file = source.with_name("distributions.json")
-    distribution_file.write_text(
-        json.dumps(distributions, separators=(",", ":")), encoding="utf-8"
-    )
-    _upload_to("datasets", distribution_path, distribution_file, "application/json")
+    profile = payload.pop("profile")
     profile.update(
         distribution_path=distribution_path,
         distribution_status=distributions["status"],
     )
-    return {"profile": profile, "preview": sample_dataset(source)}
+    metadata = _bounded_dataset_metadata(profile, payload.pop("preview"))
+    distribution_file = directory / "distributions.json"
+    distribution_file.write_text(
+        json.dumps(distributions, separators=(",", ":")), encoding="utf-8"
+    )
+    _upload_to("datasets", distribution_path, distribution_file, "application/json")
+    return metadata
+
+
+@app.function(
+    image=image,
+    cpu=2,
+    memory=4096,
+    timeout=600,
+    block_network=True,
+    restrict_modal_access=True,
+    single_use_containers=True,
+    _experimental_restrict_output=True,
+)
+def normalize_connector_source(request: dict) -> dict:
+    """Normalize an untrusted connector file without platform credentials."""
+    started = perf_counter()
+    source_bytes = request.get("source_bytes")
+    suffix = request.get("suffix")
+    if not isinstance(source_bytes, bytes) or not source_bytes:
+        raise ValueError("Connector source is unavailable")
+    if len(source_bytes) > MAX_CONNECTOR_SOURCE_BYTES or suffix not in {
+        ".csv",
+        ".parquet",
+        ".pq",
+        ".xlsx",
+    }:
+        raise ValueError("Connector source is not supported")
+    import pandas as pd
+
+    with TemporaryDirectory() as directory:
+        source = Path(directory) / f"source{suffix}"
+        output = Path(directory) / "connector.parquet"
+        source.write_bytes(source_bytes)
+        _validate_connector_source(source)
+        if suffix == ".csv":
+            frame = pd.read_csv(source)
+        elif suffix in {".parquet", ".pq"}:
+            frame = pd.read_parquet(source)
+        else:
+            frame = pd.read_excel(source)
+        return _bounded_dataset_payload(frame, output, started)
+
+
+@app.function(
+    image=image,
+    cpu=2,
+    memory=4096,
+    timeout=600,
+    restrict_modal_access=True,
+    single_use_containers=True,
+    _experimental_restrict_output=True,
+)
+def extract_postgres_resource(request: dict) -> dict:
+    """Talk to an untrusted database without any Kusama platform secrets."""
+    started = perf_counter()
+    import pandas as pd
+    import psycopg
+
+    dsn = request.get("dsn")
+    resource = request.get("resource")
+    if (
+        not isinstance(dsn, str)
+        or not isinstance(resource, str)
+        or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*", resource)
+    ):
+        raise ValueError("Connector request is invalid")
+    schema, table = resource.split(".")
+    with (
+        TemporaryDirectory() as directory,
+        psycopg.connect(dsn, connect_timeout=10) as connection,
+    ):
+        output = Path(directory) / "connector.parquet"
+        with connection.cursor() as cursor:
+            cursor.execute("SET statement_timeout = '10min'")
+        frame = pd.read_sql_query(
+            f'SELECT * FROM "{schema}"."{table}" LIMIT {MAX_BATCH_ROWS + 1}',
+            connection,
+        )
+        return _bounded_dataset_payload(frame, output, started)
 
 
 def _emit_log(run_id: str, message: str) -> None:
@@ -168,39 +284,51 @@ def _split_training_frame(frame, target: str, task: str, config: dict):
         ) from error
 
 
+def _with_requested_compute(function, compute: dict, timeout_margin: int = 0):
+    gpu = compute.get("gpu", "none")
+    gpu_count = int(compute.get("gpu_count", 1))
+    timeout = max(
+        30,
+        int(compute.get("timeout_seconds", 600)) - timeout_margin,
+    )
+    return function.with_options(
+        cpu=float(compute.get("cpu", 2)),
+        memory=int(compute.get("memory_mb", 2048)),
+        gpu=None if gpu == "none" else gpu if gpu_count == 1 else f"{gpu}:{gpu_count}",
+        timeout=timeout,
+    )
+
+
 @app.function(
     image=image,
-    secrets=[
-        modal.Secret.from_name("kusama-supabase"),
-        modal.Secret.from_name("kusama-redis"),
-        modal.Secret.from_name("kusama-inngest"),
-    ],
     cpu=4,
     memory=16384,
     timeout=3600,
     max_containers=2,
+    block_network=True,
+    restrict_modal_access=True,
+    single_use_containers=True,
+    _experimental_restrict_output=True,
 )
-@reports_remote_completion
-def train_model(run: dict) -> dict:
+def train_model_source(request: dict) -> dict:
+    """Train on canonical data without platform credentials or provider tokens."""
     import pandas as pd
     from autogluon.tabular import TabularPredictor
 
     started = perf_counter()
-    payload = run["command_payload"]
-    config = payload["config"]
+    config = request.get("config")
+    dataset_bytes = request.get("dataset_bytes")
+    if not isinstance(config, dict) or not isinstance(dataset_bytes, bytes):
+        raise ValueError("Training input is unavailable")
     target = config["target"]
     logs = ["Training worker started"]
-    _emit_log(run["id"], logs[-1])
     with TemporaryDirectory() as directory:
         root = Path(directory)
         dataset_file = root / "dataset.parquet"
         model_dir = root / "model"
-        _download(
-            "datasets", _dataset_path(payload["dataset_version_id"]), dataset_file
-        )
+        dataset_file.write_bytes(dataset_bytes)
         frame = pd.read_parquet(dataset_file)
         logs.append(f"Loaded {len(frame)} rows")
-        _emit_log(run["id"], logs[-1])
         if target not in frame.columns:
             raise ValueError("Training target is not present in the dataset")
         features = config.get("feature_columns") or [
@@ -227,13 +355,10 @@ def train_model(run: dict) -> dict:
         )
         fit_runtime_ms = int((perf_counter() - started) * 1000)
         logs.append(f"Training completed in {fit_runtime_ms}ms")
-        _emit_log(run["id"], logs[-1])
         leaderboard = predictor.leaderboard(validation_frame, silent=True)
         archive = root / "model.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:
             bundle.add(model_dir, arcname="model")
-        artifact_path = f"{run['project_id']}/{run['id']}/model.tar.gz"
-        model_artifact = _artifact(artifact_path, archive, "model", "application/gzip")
         metrics_file = root / "metrics.json"
         metrics = {
             "leaderboard": leaderboard.head(100).to_dict(orient="records"),
@@ -245,24 +370,12 @@ def train_model(run: dict) -> dict:
             },
         }
         metrics_file.write_text(json.dumps(metrics, default=str), encoding="utf-8")
-        metrics_artifact = _artifact(
-            f"{run['project_id']}/{run['id']}/metrics.json",
-            metrics_file,
-            "metrics",
-            "application/json",
-        )
         logs_file = root / "training.jsonl"
         logs_file.write_text(
             "".join(
                 json.dumps({"level": "info", "message": line}) + "\n" for line in logs
             ),
             encoding="utf-8",
-        )
-        logs_artifact = _artifact(
-            f"{run['project_id']}/{run['id']}/training.jsonl",
-            logs_file,
-            "logs",
-            "application/x-ndjson",
         )
         candidates = []
         for rank, row in enumerate(metrics["leaderboard"], start=1):
@@ -275,21 +388,100 @@ def train_model(run: dict) -> dict:
                         "primary_score": score,
                         "predictor_model": str(row.get("model", f"candidate-{rank}")),
                     },
-                    "artifact_storage_path": artifact_path,
                     "runtime_ms": int(row.get("fit_time", 0) * 1000),
                 }
             )
         return {
-            "artifacts": [model_artifact, metrics_artifact, logs_artifact],
+            "model_bytes": archive.read_bytes(),
+            "metrics_bytes": metrics_file.read_bytes(),
+            "logs_bytes": logs_file.read_bytes(),
             "candidates": candidates,
-            "cost_usd": 0,
-            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+            "child_runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
 
 
-def _load_deployment(deployment_id: str, project_id: str, root: Path):
-    from autogluon.tabular import TabularPredictor
+@app.function(
+    image=image,
+    secrets=[
+        modal.Secret.from_name("kusama-supabase"),
+        modal.Secret.from_name("kusama-redis"),
+        modal.Secret.from_name("kusama-inngest"),
+    ],
+    cpu=1,
+    memory=1024,
+    timeout=3600,
+    max_containers=2,
+)
+@reports_remote_completion
+def train_model(run: dict) -> dict:
+    """Move trusted bytes and artifacts; all model parsing runs without secrets."""
+    started = perf_counter()
+    payload = run["command_payload"]
+    _emit_log(run["id"], "Training worker started")
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        dataset_file = root / "dataset.parquet"
+        _download(
+            "datasets", _dataset_path(payload["dataset_version_id"]), dataset_file
+        )
+        child = _with_requested_compute(
+            train_model_source,
+            run.get("compute_profile") or {},
+            timeout_margin=60,
+        )
+        result = child.remote(
+            {"dataset_bytes": dataset_file.read_bytes(), "config": payload["config"]}
+        )
+        child_runtime_ms = result.pop("child_runtime_ms")
+        archive = root / "model.tar.gz"
+        metrics_file = root / "metrics.json"
+        logs_file = root / "training.jsonl"
+        for key, destination in (
+            ("model_bytes", archive),
+            ("metrics_bytes", metrics_file),
+            ("logs_bytes", logs_file),
+        ):
+            value = result.pop(key)
+            if not isinstance(value, bytes):
+                raise ValueError("Training worker returned an invalid artifact")
+            destination.write_bytes(value)
 
+        base_path = f"{run['project_id']}/{run['id']}"
+        artifact_path = f"{base_path}/model.tar.gz"
+        expected_paths = [
+            artifact_path,
+            f"{base_path}/metrics.json",
+            f"{base_path}/training.jsonl",
+        ]
+        try:
+            artifacts = [
+                _artifact(artifact_path, archive, "model", "application/gzip"),
+                _artifact(
+                    expected_paths[1], metrics_file, "metrics", "application/json"
+                ),
+                _artifact(
+                    expected_paths[2],
+                    logs_file,
+                    "logs",
+                    "application/x-ndjson",
+                ),
+            ]
+            for candidate in result["candidates"]:
+                candidate["artifact_storage_path"] = artifact_path
+            _emit_log(run["id"], "Training worker completed")
+            return {
+                "artifacts": artifacts,
+                "candidates": result["candidates"],
+                "cost_usd": 0,
+                "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+                "child_runtime_ms": child_runtime_ms,
+            }
+        except BaseException:
+            _remove_uploaded(ARTIFACT_BUCKET, expected_paths)
+            raise
+
+
+def _deployment_context(deployment_id: str, project_id: str) -> tuple[dict, str, str | None]:
     response = (
         _client()
         .table("deployments")
@@ -307,51 +499,83 @@ def _load_deployment(deployment_id: str, project_id: str, root: Path):
     if not response.data:
         raise ValueError("Deployment is not active")
     model = response.data["model_versions"]
-    archive = root / "model.tar.gz"
-    _download(ARTIFACT_BUCKET, model["artifacts"]["storage_path"], archive)
-    with tarfile.open(archive, "r:gz") as bundle:
-        bundle.extractall(root, filter="data")
     model_name = model["experiment_candidates"]["metrics"].get("predictor_model")
-    return response.data, TabularPredictor.load(str(root / "model")), model_name
+    return response.data, model["artifacts"]["storage_path"], model_name
 
 
-def _load_cached_deployment(deployment_id: str):
+def _load_cached_deployment(request: dict):
     from autogluon.tabular import TabularPredictor
 
-    response = (
-        _client()
-        .table("deployments")
-        .select(
-            "id,project_id,active_model_version_id,"
-            "model_versions(input_schema,model_artifact_id,"
-            "experiment_candidates(metrics),artifacts(storage_path))"
-        )
-        .eq("id", deployment_id)
-        .eq("status", "active")
-        .single()
-        .execute()
-    )
-    if not response.data or not response.data["active_model_version_id"]:
-        raise ValueError("Deployment is not active")
-    version_id = response.data["active_model_version_id"]
+    version_id = request.get("model_version_id")
+    model_url = request.get("model_url")
+    input_schema = request.get("input_schema")
+    if (
+        not isinstance(version_id, str)
+        or not isinstance(model_url, str)
+        or not isinstance(input_schema, dict)
+    ):
+        raise ValueError("Prediction model context is invalid")
     if version_id not in _MODEL_CACHE:
         root = Path("/tmp/kusama-model-cache") / version_id
         root.mkdir(parents=True, exist_ok=True)
         model_dir = root / "model"
         if not model_dir.exists():
             archive = root / "model.tar.gz"
-            _download(
-                ARTIFACT_BUCKET,
-                response.data["model_versions"]["artifacts"]["storage_path"],
-                archive,
-            )
+            urlretrieve(model_url, archive)
             with tarfile.open(archive, "r:gz") as bundle:
                 bundle.extractall(root, filter="data")
         _MODEL_CACHE.clear()
         _MODEL_CACHE[version_id] = TabularPredictor.load(str(model_dir))
-    model = response.data["model_versions"]
-    model_name = model["experiment_candidates"]["metrics"].get("predictor_model")
-    return response.data, _MODEL_CACHE[version_id], model_name
+    return input_schema, _MODEL_CACHE[version_id], request.get("model_name")
+
+
+@app.function(
+    image=image,
+    cpu=2,
+    memory=8192,
+    timeout=1740,
+    block_network=True,
+    restrict_modal_access=True,
+    single_use_containers=True,
+    _experimental_restrict_output=True,
+)
+def batch_prediction_source(request: dict) -> dict:
+    """Load model/data and predict without any Kusama platform credentials."""
+    import pandas as pd
+    from autogluon.tabular import TabularPredictor
+
+    started = perf_counter()
+    model_bytes = request.get("model_bytes")
+    dataset_bytes = request.get("dataset_bytes")
+    if not isinstance(model_bytes, bytes) or not isinstance(dataset_bytes, bytes):
+        raise ValueError("Batch prediction input is unavailable")
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        archive = root / "model.tar.gz"
+        source = root / "input.parquet"
+        output = root / "predictions.parquet"
+        archive.write_bytes(model_bytes)
+        source.write_bytes(dataset_bytes)
+        with tarfile.open(archive, "r:gz") as bundle:
+            bundle.extractall(root, filter="data")
+        predictor = TabularPredictor.load(str(root / "model"))
+        frame = pd.read_parquet(source)
+        if len(frame) > MAX_BATCH_ROWS:
+            raise ValueError("Batch prediction row limit exceeded")
+        result = frame.copy()
+        result["prediction"] = predictor.predict(
+            frame, model=request.get("model_name")
+        )
+        try:
+            probabilities = predictor.predict_proba(
+                frame, model=request.get("model_name")
+            )
+            for column in probabilities.columns:
+                result[f"probability_{column}"] = probabilities[column]
+        except AssertionError:
+            pass
+        payload = _bounded_dataset_payload(result, output, started)
+        return payload
 
 
 @app.function(
@@ -360,56 +584,66 @@ def _load_cached_deployment(deployment_id: str):
         modal.Secret.from_name("kusama-supabase"),
         modal.Secret.from_name("kusama-inngest"),
     ],
-    cpu=2,
-    memory=8192,
+    cpu=1,
+    memory=1024,
     timeout=1800,
     max_containers=4,
 )
 @reports_remote_completion
 def run_batch_prediction(run: dict) -> dict:
-    import pandas as pd
-
     started = perf_counter()
     payload = run["command_payload"]
     with TemporaryDirectory() as directory:
         root = Path(directory)
-        deployment, predictor, model_name = _load_deployment(
-            payload["deployment_id"], run["project_id"], root
+        deployment, model_path, model_name = _deployment_context(
+            payload["deployment_id"], run["project_id"]
         )
+        archive = root / "model.tar.gz"
         source = root / "input.parquet"
         output = root / "predictions.parquet"
+        _download(ARTIFACT_BUCKET, model_path, archive)
         _download("datasets", _dataset_path(payload["dataset_version_id"]), source)
-        frame = pd.read_parquet(source)
-        if len(frame) > MAX_BATCH_ROWS:
-            raise ValueError("Batch prediction row limit exceeded")
-        predictions = predictor.predict(frame, model=model_name)
-        result = frame.copy()
-        result["prediction"] = predictions
-        try:
-            probabilities = predictor.predict_proba(frame, model=model_name)
-            for column in probabilities.columns:
-                result[f"probability_{column}"] = probabilities[column]
-        except AssertionError:
-            pass
-        result.to_parquet(output, index=False)
-        path = f"{run['project_id']}/{run['id']}/predictions.parquet"
-        artifact = _artifact(
-            path, output, "prediction_output", "application/vnd.apache.parquet"
+        child = _with_requested_compute(
+            batch_prediction_source,
+            run.get("compute_profile") or {},
+            timeout_margin=60,
         )
+        result = child.remote(
+            {
+                "model_bytes": archive.read_bytes(),
+                "dataset_bytes": source.read_bytes(),
+                "model_name": model_name,
+            }
+        )
+        output.write_bytes(result.pop("normalized_bytes"))
+        path = f"{run['project_id']}/{run['id']}/predictions.parquet"
         dataset_path = f"{run['project_id']}/batch/{run['id']}/normalized.parquet"
-        _upload_to("datasets", dataset_path, output, "application/vnd.apache.parquet")
-        return {
-            "artifacts": [artifact],
-            "artifact_storage_path": path,
-            "deployment_id": deployment["id"],
-            "row_count": len(result),
-            "column_count": len(result.columns),
-            "size_bytes": output.stat().st_size,
-            "dataset_storage_path": dataset_path,
-            **_dataset_metadata(output, dataset_path),
-            "cost_usd": 0,
-            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
-        }
+        distribution_path = dataset_path.rsplit("/", 1)[0] + "/distributions.json"
+        try:
+            metadata = _store_connector_metadata(result, dataset_path, root)
+            artifact = _artifact(
+                path, output, "prediction_output", "application/vnd.apache.parquet"
+            )
+            _upload_to(
+                "datasets", dataset_path, output, "application/vnd.apache.parquet"
+            )
+            return {
+                "artifacts": [artifact],
+                "artifact_storage_path": path,
+                "deployment_id": deployment["id"],
+                "row_count": result["row_count"],
+                "column_count": result["column_count"],
+                "size_bytes": output.stat().st_size,
+                "dataset_storage_path": dataset_path,
+                **metadata,
+                "child_runtime_ms": result["child_runtime_ms"],
+                "cost_usd": 0,
+                "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+            }
+        except BaseException:
+            _remove_uploaded("datasets", [dataset_path, distribution_path])
+            _remove_uploaded(ARTIFACT_BUCKET, [path])
+            raise
 
 
 @app.function(
@@ -426,8 +660,6 @@ def run_batch_prediction(run: dict) -> dict:
 )
 @reports_remote_completion
 def import_postgres_resource(run: dict) -> dict:
-    import pandas as pd
-    import psycopg
     from cryptography.fernet import Fernet
 
     started = perf_counter()
@@ -452,33 +684,38 @@ def import_postgres_resource(run: dict) -> dict:
         .decrypt(response.data["encrypted_credentials"].encode())
         .decode()
     )
-    with TemporaryDirectory() as directory, psycopg.connect(dsn) as connection:
+    with TemporaryDirectory() as directory:
         output = Path(directory) / "connector.parquet"
-        frame = pd.read_sql_query(
-            f'SELECT * FROM "{resource.split(".")[0]}"."{resource.split(".")[1]}" '
-            f"LIMIT {MAX_BATCH_ROWS + 1}",
-            connection,
-        )
-        if len(frame) > MAX_BATCH_ROWS:
-            raise ValueError("Connector import row limit exceeded")
-        frame.to_parquet(output, index=False)
+        extracted = extract_postgres_resource.remote({"dsn": dsn, "resource": resource})
+        output.write_bytes(extracted.pop("normalized_bytes"))
         path = f"{run['project_id']}/{run['id']}/connector.parquet"
         dataset_path = f"{run['project_id']}/connector/{run['id']}/normalized.parquet"
-        _upload_to("datasets", dataset_path, output, "application/vnd.apache.parquet")
-        return {
-            "artifacts": [
-                _artifact(
-                    path, output, "analysis_result", "application/vnd.apache.parquet"
-                )
-            ],
-            "row_count": len(frame),
-            "column_count": len(frame.columns),
-            "size_bytes": output.stat().st_size,
-            "dataset_storage_path": dataset_path,
-            **_dataset_metadata(output, dataset_path),
-            "cost_usd": 0,
-            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
-        }
+        distribution_path = dataset_path.rsplit("/", 1)[0] + "/distributions.json"
+        try:
+            metadata = _store_connector_metadata(
+                extracted, dataset_path, Path(directory)
+            )
+            _upload_to(
+                "datasets", dataset_path, output, "application/vnd.apache.parquet"
+            )
+            artifact = _artifact(
+                path, output, "analysis_result", "application/vnd.apache.parquet"
+            )
+            return {
+                "artifacts": [artifact],
+                "row_count": extracted["row_count"],
+                "column_count": extracted["column_count"],
+                "size_bytes": output.stat().st_size,
+                "dataset_storage_path": dataset_path,
+                **metadata,
+                "child_runtime_ms": extracted["child_runtime_ms"],
+                "cost_usd": 0,
+                "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+            }
+        except BaseException:
+            _remove_uploaded("datasets", [dataset_path, distribution_path])
+            _remove_uploaded(ARTIFACT_BUCKET, [path])
+            raise
 
 
 def _find_downloaded_path(value: object, directory: Path) -> Path | None:
@@ -554,7 +791,6 @@ def _validate_connector_source(source: Path) -> None:
 @reports_remote_completion
 def run_composio_command(run: dict) -> dict:
     os.environ.setdefault("COMPOSIO_CACHE_DIR", "/tmp/kusama-composio-cache")
-    import pandas as pd
     from composio import Composio
     from kusama.connectors import toolkit_version
 
@@ -580,57 +816,6 @@ def run_composio_command(run: dict) -> dict:
             dangerously_allow_auto_upload_download_files=True,
             file_download_dir=directory,
         )
-        if run["command_type"] == "connector.action":
-            from kusama.connector_execution import _best_model_email
-
-            if payload.get("action") not in {"email_analysis", "email_model_metrics"}:
-                raise ValueError("Unsupported connector action")
-            subject = payload.get("subject")
-            body = payload.get("body")
-            output_message = "Analysis email sent."
-            if payload.get("action") == "email_model_metrics":
-                studio = (
-                    _client()
-                    .rpc(
-                        "get_product_studio",
-                        {
-                            "p_user_id": run["actor_id"],
-                            "p_project_id": run["project_id"],
-                        },
-                    )
-                    .execute()
-                    .data
-                )
-                body, output_message = _best_model_email(studio or {})
-                subject = "Kusama best model metrics"
-            if not subject or not body:
-                raise ValueError("Email content is unavailable")
-            result = composio.tools.execute(
-                "GMAIL_SEND_EMAIL",
-                version=toolkit_version("gmail"),
-                user_id=run["actor_id"],
-                connected_account_id=account_id,
-                arguments={
-                    "recipient_email": payload["recipient_email"],
-                    "subject": subject,
-                    "body": body,
-                    "is_html": False,
-                },
-            )
-            if not result.get("successful"):
-                raise RuntimeError("Email delivery failed")
-            return {
-                "artifacts": [],
-                "outputs": [
-                    {
-                        "position": 0,
-                        "output_type": "markdown",
-                        "payload": {"content": output_message},
-                    }
-                ],
-                "cost_usd": 0,
-            }
-
         result = composio.tools.execute(
             "GOOGLEDRIVE_DOWNLOAD_FILE",
             version=toolkit_version("googledrive"),
@@ -643,40 +828,45 @@ def run_composio_command(run: dict) -> dict:
         source = _find_downloaded_path(result.get("data"), Path(directory))
         if source is None:
             raise RuntimeError("Google Drive did not return a downloaded file")
-        _validate_connector_source(source)
         suffix = source.suffix.lower()
-        if suffix == ".csv":
-            frame = pd.read_csv(source)
-        elif suffix in {".parquet", ".pq"}:
-            frame = pd.read_parquet(source)
-        elif suffix == ".xlsx":
-            frame = pd.read_excel(source)
-        else:
-            raise ValueError("Drive import supports CSV, Parquet, and Excel files")
-        if len(frame) > MAX_BATCH_ROWS:
-            raise ValueError("Connector import row limit exceeded")
+        if source.stat().st_size > MAX_CONNECTOR_SOURCE_BYTES:
+            raise ValueError("Connector source exceeds the 50 MB import limit")
+        normalized = normalize_connector_source.remote(
+            {"source_bytes": source.read_bytes(), "suffix": suffix}
+        )
         output = Path(directory) / "connector.parquet"
-        frame.to_parquet(output, index=False)
+        output.write_bytes(normalized.pop("normalized_bytes"))
         artifact_path = f"{run['project_id']}/{run['id']}/connector.parquet"
         dataset_path = f"{run['project_id']}/connector/{run['id']}/normalized.parquet"
-        _upload_to("datasets", dataset_path, output, "application/vnd.apache.parquet")
-        return {
-            "artifacts": [
-                _artifact(
-                    artifact_path,
-                    output,
-                    "analysis_result",
-                    "application/vnd.apache.parquet",
-                )
-            ],
-            "row_count": len(frame),
-            "column_count": len(frame.columns),
-            "size_bytes": output.stat().st_size,
-            "dataset_storage_path": dataset_path,
-            **_dataset_metadata(output, dataset_path),
-            "cost_usd": 0,
-            "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
-        }
+        distribution_path = dataset_path.rsplit("/", 1)[0] + "/distributions.json"
+        try:
+            metadata = _store_connector_metadata(
+                normalized, dataset_path, Path(directory)
+            )
+            _upload_to(
+                "datasets", dataset_path, output, "application/vnd.apache.parquet"
+            )
+            artifact = _artifact(
+                artifact_path,
+                output,
+                "analysis_result",
+                "application/vnd.apache.parquet",
+            )
+            return {
+                "artifacts": [artifact],
+                "row_count": normalized["row_count"],
+                "column_count": normalized["column_count"],
+                "size_bytes": output.stat().st_size,
+                "dataset_storage_path": dataset_path,
+                **metadata,
+                "child_runtime_ms": normalized["child_runtime_ms"],
+                "cost_usd": 0,
+                "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+            }
+        except BaseException:
+            _remove_uploaded("datasets", [dataset_path, distribution_path])
+            _remove_uploaded(ARTIFACT_BUCKET, [artifact_path])
+            raise
 
 
 @app.function(
@@ -696,8 +886,11 @@ def run_python_analysis(run: dict) -> dict:
     payload = run["command_payload"]
     compute = run.get("compute_profile") or {}
     timeout = int(compute.get("timeout_seconds", 120))
+    child_timeout = max(30, timeout - 60)
     path = _dataset_path(payload["dataset_version_id"])
-    signed = _client().storage.from_("datasets").create_signed_url(path, timeout + 300)
+    signed = _client().storage.from_("datasets").create_signed_url(
+        path, child_timeout + 300
+    )
     dataset_url = signed.get("signedURL") if signed else None
     if not dataset_url:
         raise ValueError("Dataset URL is unavailable")
@@ -721,6 +914,7 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
 """
     gpu = compute.get("gpu", "none")
     gpu_count = int(compute.get("gpu_count", 1))
+    child_started = perf_counter()
     sandbox = modal.Sandbox.create(
         "python",
         "-c",
@@ -731,7 +925,7 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
             "KUSAMA_DATASET_URL": dataset_url,
             "KUSAMA_ANALYSIS_CODE": payload["code"],
         },
-        timeout=timeout,
+        timeout=child_timeout,
         cpu=float(compute.get("cpu", 1)),
         memory=int(compute.get("memory_mb", 2048)),
         gpu=None if gpu == "none" else gpu if gpu_count == 1 else f"{gpu}:{gpu_count}",
@@ -766,168 +960,70 @@ exec(compile(os.environ["KUSAMA_ANALYSIS_CODE"], "<kusama-analysis>", "exec"), {
             }
         ],
         "runtime_ms": max(0, int((perf_counter() - started) * 1000)),
+        "child_runtime_ms": max(0, int((perf_counter() - child_started) * 1000)),
     }
 
 
 @app.function(
     image=image,
-    secrets=[modal.Secret.from_name("kusama-supabase")],
     cpu=2,
     memory=4096,
     timeout=300,
     max_containers=10,
+    restrict_modal_access=True,
+    _experimental_restrict_output=True,
 )
 @modal.concurrent(max_inputs=20)
-@modal.asgi_app()
-def inference_app():
+def run_online_inference(request: dict) -> dict:
     import pandas as pd
-    from fastapi import FastAPI, Header, HTTPException
-    from fastapi.middleware.cors import CORSMiddleware
     from jsonschema import Draft202012Validator
-    from postgrest.exceptions import APIError
 
-    api = FastAPI(title="Kusama inference")
-    allowed_origin = os.environ.get("KUSAMA_INFERENCE_ALLOWED_ORIGIN", "*")
-    api.add_middleware(
-        CORSMiddleware,
-        allow_origins=[allowed_origin],
-        allow_credentials=False,
-        allow_methods=["POST", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type"],
-    )
+    started = perf_counter()
+    rows = request.get("rows")
+    if not isinstance(rows, list) or not rows or len(rows) > 1000:
+        raise ValueError("Prediction payload must contain 1 to 1000 rows")
+    if any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Every prediction row must be an object")
 
-    @api.post("/predict/{deployment_id}")
-    def predict(deployment_id: str, rows: list[dict], authorization: str = Header()):
-        started = perf_counter()
-        event_id = None
-        schema_valid = False
-        key = authorization.removeprefix("Bearer ").strip()
-        key_hash = sha256(key.encode()).hexdigest()
-        key_response = (
-            _client()
-            .table("prediction_api_keys")
-            .select("id,deployment_id,revoked_at,expires_at,rate_limit_per_minute")
-            .eq("key_hash", key_hash)
-            .eq("deployment_id", deployment_id)
-            .is_("revoked_at", "null")
-            .maybe_single()
-            .execute()
+    input_schema, predictor, model_name = _load_cached_deployment(request)
+    validator = Draft202012Validator(input_schema)
+    if next((error for row in rows for error in validator.iter_errors(row)), None):
+        return {
+            "invalid_input": True,
+            "latency_ms": max(0, int((perf_counter() - started) * 1000)),
+            "aggregate": {"row_count": len(rows), "error": "invalid_input"},
+        }
+
+    frame = pd.DataFrame(rows)
+    predictions = predictor.predict(frame, model=model_name).tolist()
+    probabilities = None
+    try:
+        probabilities = predictor.predict_proba(frame, model=model_name).to_dict(
+            orient="records"
         )
-        if not key_response.data:
-            raise HTTPException(401, "Invalid prediction credential")
-        expires_at = key_response.data.get("expires_at")
-        if expires_at and datetime.fromisoformat(
-            expires_at.replace("Z", "+00:00")
-        ) <= datetime.now(timezone.utc):
-            raise HTTPException(401, "Prediction credential expired")
-        if not rows or len(rows) > 1000:
-            raise HTTPException(400, "Prediction payload must contain 1 to 1000 rows")
-        try:
-            try:
-                reservation = (
-                    _client()
-                    .rpc(
-                        "reserve_prediction_request",
-                        {"p_key_id": key_response.data["id"]},
-                    )
-                    .execute()
-                )
-                event_id = reservation.data
-            except APIError as error:
-                if error.code == "P0001":
-                    raise HTTPException(
-                        429, "Prediction rate limit exceeded"
-                    ) from error
-                if error.code == "22023":
-                    raise HTTPException(409, "Deployment is not active") from error
-                if error.code == "42501":
-                    raise HTTPException(
-                        401, "Prediction credential is unavailable"
-                    ) from error
-                raise
-
-            deployment, predictor, model_name = _load_cached_deployment(deployment_id)
-            input_schema = deployment["model_versions"]["input_schema"]
-            validator = Draft202012Validator(input_schema)
-            validation_error = next(
-                (error for row in rows for error in validator.iter_errors(row)),
-                None,
-            )
-            if validation_error is not None:
-                raise HTTPException(
-                    422, "Prediction input is incompatible with the deployed model"
-                )
-            schema_valid = True
-            frame = pd.DataFrame(rows)
-            predictions = predictor.predict(frame, model=model_name).tolist()
-            probabilities = None
-            try:
-                probabilities = predictor.predict_proba(
-                    frame, model=model_name
-                ).to_dict(orient="records")
-            except AssertionError:
-                pass
-            latency_ms = int((perf_counter() - started) * 1000)
-            _client().table("prediction_events").update(
-                {
-                    "status": "succeeded",
-                    "latency_ms": latency_ms,
-                    "schema_valid": True,
-                    "aggregate": {
-                        "row_count": len(rows),
-                        "prediction_distribution": {
-                            str(label): int(count)
-                            for label, count in pd.Series(predictions)
-                            .value_counts()
-                            .head(20)
-                            .items()
-                        },
-                    },
-                }
-            ).eq("id", event_id).execute()
-            return {
-                "predictions": predictions,
-                "probabilities": probabilities,
-                "model_version_id": deployment["active_model_version_id"],
-                "latency_ms": latency_ms,
-            }
-        except HTTPException as error:
-            if event_id is not None:
-                try:
-                    _client().table("prediction_events").update(
-                        {
-                            "latency_ms": int((perf_counter() - started) * 1000),
-                            "schema_valid": schema_valid,
-                            "aggregate": {
-                                "row_count": len(rows),
-                                "error": "invalid_input"
-                                if error.status_code == 422
-                                else "request_failed",
-                            },
-                        }
-                    ).eq("id", event_id).execute()
-                except Exception:
-                    logger.exception(
-                        "Unable to record failed prediction event %s", event_id
-                    )
-            raise
-        except Exception:
-            if event_id is not None:
-                try:
-                    _client().table("prediction_events").update(
-                        {
-                            "latency_ms": int((perf_counter() - started) * 1000),
-                            "schema_valid": schema_valid,
-                            "aggregate": {
-                                "row_count": len(rows),
-                                "error": "internal_error",
-                            },
-                        }
-                    ).eq("id", event_id).execute()
-                except Exception:
-                    logger.exception(
-                        "Unable to record failed prediction event %s", event_id
-                    )
-            raise
-
-    return api
+    except AssertionError:
+        pass
+    latency_ms = max(0, int((perf_counter() - started) * 1000))
+    response = {
+        "predictions": predictions,
+        "probabilities": probabilities,
+        "model_version_id": request["model_version_id"],
+        "latency_ms": latency_ms,
+        "aggregate": {
+            "row_count": len(rows),
+            "prediction_distribution": {
+                str(label): int(count)
+                for label, count in pd.Series(predictions)
+                .value_counts()
+                .head(20)
+                .items()
+            },
+        },
+    }
+    encoded = json.dumps(response, default=str, separators=(",", ":")).encode()
+    if len(encoded) > MAX_INFERENCE_RESPONSE_BYTES:
+        response["probabilities"] = None
+        encoded = json.dumps(response, default=str, separators=(",", ":")).encode()
+    if len(encoded) > MAX_INFERENCE_RESPONSE_BYTES:
+        raise ValueError("Prediction response exceeds the gateway response limit")
+    return response

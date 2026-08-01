@@ -171,6 +171,13 @@ select is(
   'completed analyses record dataset lineage'
 );
 
+-- The launch policy intentionally shares one free-account ingestion slot
+-- across uploads and derived outputs. Close the earlier upload fixture before
+-- exercising a transformation.
+update public.dataset_versions
+set status = 'failed', upload_status = 'cancelled'
+where id = (select version_id from version_intent);
+
 select throws_ok(
   $$select public.submit_run(
     '16000000-0000-0000-0000-000000000001',
