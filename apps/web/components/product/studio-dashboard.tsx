@@ -353,10 +353,10 @@ export function StudioDashboard({
   ) {
     const description =
       resourceType === "models"
-        ? "Delete its deployment first. Prediction history may also reference this model."
+        ? "Deleting this model also removes its deployment and prediction history."
         : resourceType === "deployments"
           ? "Deleting this deployment also removes its prediction events and batch prediction results."
-          : "Registered models must be deleted before this experiment."
+          : "Deleting this experiment also removes its registered models, deployments, and prediction history."
     setConfirmRequest({
       title: `Delete ${label}?`,
       description: `This cannot be undone. ${description}`,
