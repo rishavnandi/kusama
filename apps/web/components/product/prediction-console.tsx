@@ -104,6 +104,7 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
   const [apiKey, setApiKey] = useState(() =>
     readStoredPredictionKey(deploymentId)
   )
+  const [showApiKey, setShowApiKey] = useState(false)
   const [result, setResult] = useState<PredictionResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [running, setRunning] = useState(false)
@@ -180,6 +181,7 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
       if (!response.ok || !body?.key)
         throw new Error(body?.detail ?? "Prediction key could not be created")
       setApiKey(body.key)
+      setShowApiKey(true)
       storePredictionKey(deploymentId, body.key)
     } catch (reason) {
       setError(
@@ -235,6 +237,7 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
       if (!response.ok) {
         if (response.status === 401) {
           setApiKey("")
+          setShowApiKey(false)
           clearStoredPredictionKey(deploymentId)
         }
         throw new Error(
@@ -322,17 +325,23 @@ export function PredictionConsole({ deploymentId }: { deploymentId: string }) {
             </div>
             {apiKey && (
               <div className="border border-primary/40 bg-primary/[0.04] p-3 text-[10px]">
-                <p className="font-mono text-primary">KEY SHOWN ONCE</p>
-                <div className="mt-2 flex items-center gap-2">
-                  <code className="min-w-0 flex-1 truncate">{apiKey}</code>
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    onClick={() => void copy("key", apiKey)}
-                  >
-                    {copied === "key" ? "Copied" : "Copy"}
-                  </Button>
-                </div>
+                <p className="font-mono text-primary">
+                  {showApiKey
+                    ? "KEY SHOWN ONCE"
+                    : "KEY HIDDEN · READY FOR THIS SESSION"}
+                </p>
+                {showApiKey && (
+                  <div className="mt-2 flex items-center gap-2">
+                    <code className="min-w-0 flex-1 truncate">{apiKey}</code>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => void copy("key", apiKey)}
+                    >
+                      {copied === "key" ? "Copied" : "Copy"}
+                    </Button>
+                  </div>
+                )}
                 {config?.endpoint_url && (
                   <pre className="mt-3 overflow-x-auto border-t border-primary/20 pt-3 font-mono text-[9px] leading-4 text-muted-foreground">
                     {[
