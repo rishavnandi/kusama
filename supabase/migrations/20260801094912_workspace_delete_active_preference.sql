@@ -19,6 +19,7 @@ begin
   perform pg_catalog.pg_advisory_xact_lock(
     pg_catalog.hashtextextended(p_workspace_id::text, 0)
   );
+  perform pg_catalog.set_config('private.workspace_deletion', 'on', true);
 
   if not exists (
     select 1
@@ -223,3 +224,41 @@ revoke all on function public.delete_workspace(uuid, uuid)
   from public, anon, authenticated;
 grant execute on function public.delete_workspace(uuid, uuid)
   to service_role;
+
+-- The owner-preservation trigger protects ordinary membership edits. A full
+-- workspace teardown is the intentional exception, since the parent row and
+-- all of its members are being removed atomically.
+create or replace function private.preserve_workspace_owner()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  if pg_catalog.current_setting('private.workspace_deletion', true) = 'on' then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+
+  if old.role <> 'owner'
+    or (tg_op = 'UPDATE' and new.role = 'owner') then
+    return case when tg_op = 'DELETE' then old else new end;
+  end if;
+
+  perform pg_catalog.pg_advisory_xact_lock(
+    pg_catalog.hashtextextended(old.workspace_id::text, 1)
+  );
+
+  if not exists (
+    select 1
+    from public.workspace_members
+    where workspace_members.workspace_id = old.workspace_id
+      and workspace_members.user_id <> old.user_id
+      and workspace_members.role = 'owner'
+  ) then
+    raise exception 'A workspace must retain at least one owner'
+      using errcode = '23514';
+  end if;
+
+  return case when tg_op = 'DELETE' then old else new end;
+end;
+$$;
