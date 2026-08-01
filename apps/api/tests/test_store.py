@@ -322,6 +322,65 @@ def test_project_mutations_call_scoped_database_functions(monkeypatch):
     ]
 
 
+def test_delete_workspace_removes_storage_before_database_rows(monkeypatch):
+    calls = []
+    deleted_run_ids = []
+
+    class Rpc:
+        def __init__(self, data):
+            self.data = data
+
+        def execute(self):
+            return SimpleNamespace(data=self.data)
+
+    class StorageBucket:
+        def __init__(self, bucket):
+            self.bucket = bucket
+
+        def remove(self, paths):
+            calls.append(("remove", self.bucket, paths))
+            return paths
+
+    class Storage:
+        def from_(self, bucket):
+            return StorageBucket(bucket)
+
+    class Client:
+        storage = Storage()
+
+        def rpc(self, name, values):
+            calls.append((name, values))
+            if name == "list_workspace_run_ids":
+                return Rpc([{"run_id": "run-1"}, {"run_id": "run-2"}])
+            if name == "list_workspace_storage_objects":
+                return Rpc(
+                    [
+                        {"bucket_id": "artifacts", "object_path": "p/run/model"},
+                        {"bucket_id": "datasets", "object_path": "w/d/v/source"},
+                    ]
+                )
+            return Rpc({"workspace_id": values["p_workspace_id"]})
+
+    monkeypatch.setattr(store, "get_client", Client)
+    monkeypatch.setattr(store, "delete_run_logs", deleted_run_ids.extend)
+
+    result = store.delete_workspace(
+        "30000000-0000-0000-0000-000000000001", "user-id"
+    )
+
+    assert result["workspace_id"] == "30000000-0000-0000-0000-000000000001"
+    assert deleted_run_ids == ["run-1", "run-2"]
+    assert [call[0] for call in calls] == [
+        "list_workspace_run_ids",
+        "list_workspace_storage_objects",
+        "remove",
+        "remove",
+        "delete_workspace",
+    ]
+    assert calls[2][1:] == ("datasets", ["w/d/v/source"])
+    assert calls[3][1:] == ("artifacts", ["p/run/model"])
+
+
 def test_submit_run_maps_workspace_budget_limit(monkeypatch):
     class Rpc:
         def execute(self):

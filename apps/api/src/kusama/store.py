@@ -18,6 +18,7 @@ from supabase import Client, create_client
 from tenacity import retry, retry_if_exception_type, stop_after_delay, wait_fixed
 
 from kusama.resilience import retry_transient, with_transient_retries
+from kusama.run_logs import delete_run_logs
 
 BUCKET = "datasets"
 ARTIFACT_BUCKET = "artifacts"
@@ -38,6 +39,10 @@ class ProjectNotFoundError(Exception):
 
 
 class WorkspaceNotFoundError(Exception):
+    pass
+
+
+class WorkspaceDeletionError(Exception):
     pass
 
 
@@ -228,6 +233,85 @@ def archive_project(user_id: str, project_id: str) -> None:
         "archive_project",
         {"p_user_id": user_id, "p_project_id": project_id},
     )
+
+
+@with_transient_retries
+def delete_workspace(workspace_id: str, user_id: str) -> dict:
+    """Delete a workspace and its Supabase Storage objects."""
+    try:
+        UUID(workspace_id)
+    except ValueError as error:
+        raise ValueError("Invalid workspace request") from error
+
+    values = {"p_workspace_id": workspace_id, "p_user_id": user_id}
+    try:
+        run_ids_response = get_client().rpc(
+            "list_workspace_run_ids", values
+        ).execute()
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError(
+                "Workspace owner access is required"
+            ) from error
+        if error.code == "P0002":
+            raise WorkspaceNotFoundError("Workspace not found") from error
+        raise
+    run_ids = [
+        str(item.get("run_id"))
+        for item in (run_ids_response.data or [])
+        if item.get("run_id")
+    ]
+    try:
+        delete_run_logs(run_ids)
+    except RuntimeError as error:
+        raise WorkspaceDeletionError(str(error)) from error
+
+    try:
+        paths_response = get_client().rpc(
+            "list_workspace_storage_objects", values
+        ).execute()
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError(
+                "Workspace owner access is required"
+            ) from error
+        if error.code == "P0002":
+            raise WorkspaceNotFoundError("Workspace not found") from error
+        raise
+    paths_by_bucket: dict[str, set[str]] = {BUCKET: set(), ARTIFACT_BUCKET: set()}
+    for item in paths_response.data or []:
+        bucket = item.get("bucket_id")
+        path = item.get("object_path")
+        if bucket in paths_by_bucket and path:
+            paths_by_bucket[bucket].add(path)
+
+    for bucket, paths in paths_by_bucket.items():
+        sorted_paths = sorted(paths)
+        for offset in range(0, len(sorted_paths), 1000):
+            try:
+                get_client().storage.from_(bucket).remove(
+                    sorted_paths[offset : offset + 1000]
+                )
+            except Exception as error:
+                raise WorkspaceDeletionError(
+                    "Workspace files could not be deleted"
+                ) from error
+
+    try:
+        response = get_client().rpc("delete_workspace", values).execute()
+    except APIError as error:
+        if error.code == "42501":
+            raise WorkspacePermissionError(
+                "Workspace owner access is required"
+            ) from error
+        if error.code == "P0002":
+            raise WorkspaceNotFoundError("Workspace not found") from error
+        if error.code in {"22023", "22P02"}:
+            raise ValueError("Invalid workspace request") from error
+        raise
+    if response is None or not response.data:
+        raise WorkspaceDeletionError("Workspace could not be deleted")
+    return response.data
 
 
 @with_transient_retries

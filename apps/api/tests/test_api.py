@@ -7,6 +7,7 @@ from kusama import api, email_verification, operations
 from kusama.auth import authenticated_google_user, authenticated_user_id
 from kusama.store import (
     DatasetNotFoundError,
+    WorkspaceDeletionError,
     WorkspaceNotFoundError,
     WorkspacePermissionError,
 )
@@ -532,6 +533,35 @@ def test_create_project_preserves_workspace_not_found_message(monkeypatch, clien
 
     assert response.status_code == 404
     assert response.json() == {"detail": "Workspace not found"}
+
+
+def test_delete_workspace_requires_owner_and_returns_no_content(monkeypatch, client):
+    calls = []
+    monkeypatch.setattr(
+        api,
+        "delete_workspace",
+        lambda workspace_id, user_id: calls.append((workspace_id, user_id)),
+    )
+
+    response = client.delete("/workspaces/workspace-1")
+
+    assert response.status_code == 204
+    assert calls == [("workspace-1", USER_ID)]
+
+
+def test_delete_workspace_reports_storage_cleanup_failure(monkeypatch, client):
+    monkeypatch.setattr(
+        api,
+        "delete_workspace",
+        lambda *_args: (_ for _ in ()).throw(
+            WorkspaceDeletionError("Workspace files could not be deleted")
+        ),
+    )
+
+    response = client.delete("/workspaces/workspace-1")
+
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Workspace files could not be deleted"}
 
 
 def test_create_project_returns_conflict_when_plan_limit_is_reached(

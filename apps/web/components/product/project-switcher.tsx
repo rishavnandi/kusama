@@ -119,18 +119,18 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
     }
   }
 
-  function requestArchiveProject() {
+  function requestDeleteWorkspace() {
     if (pending) return
     setConfirmRequest({
-      title: `Archive ${catalog.active.project_name}?`,
+      title: `Delete ${catalog.active.workspace_name}?`,
       description:
-        "Its resources will leave the active catalog. You can restore the project later from project management.",
-      confirmLabel: "Archive project",
+        "This permanently deletes the workspace, all projects, datasets, analyses, experiments, deployments, connections, runs, artifacts, and stored files. This cannot be undone.",
+      confirmLabel: "Delete workspace",
       destructive: true,
       onConfirm: async () => {
         await run(() =>
-          projectMutation(`/projects/${catalog.active.project_id}/archive`, {
-            method: "POST",
+          projectMutation(`/workspaces/${catalog.active.workspace_id}`, {
+            method: "DELETE",
           })
         )
       },
@@ -337,15 +337,19 @@ export function ProjectSwitcher({ catalog }: { catalog: ProjectCatalog }) {
               </form>
             </section>
 
-            {canEdit && (
+            {catalog.active.role === "owner" && (
               <section className="flex flex-col gap-3 border-t pt-5">
-                <h3 className="text-sm font-medium">Archive project</h3>
+                <h3 className="text-sm font-medium">Delete workspace</h3>
+                <p className="text-xs text-muted-foreground">
+                  Permanently remove the active workspace and everything it
+                  contains.
+                </p>
                 <Button
                   variant="outline"
                   disabled={pending}
-                  onClick={requestArchiveProject}
+                  onClick={requestDeleteWorkspace}
                 >
-                  Archive active project
+                  Delete workspace
                 </Button>
               </section>
             )}

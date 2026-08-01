@@ -55,3 +55,15 @@ def read_run_logs(run_id: str, after: str = "-", limit: int = 200) -> list[dict]
         }
         for entry_id, fields in entries
     ]
+
+
+def delete_run_logs(run_ids: list[str]) -> None:
+    client = _redis()
+    if not client or not run_ids:
+        return
+    try:
+        keys = [f"kusama:run:{run_id}:logs" for run_id in run_ids]
+        for offset in range(0, len(keys), 1000):
+            client.delete(*keys[offset : offset + 1000])
+    except RedisError as error:
+        raise RuntimeError("Workspace live logs could not be deleted") from error

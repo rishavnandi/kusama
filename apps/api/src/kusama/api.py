@@ -36,6 +36,7 @@ from kusama.store import (
     ProjectNotFoundError,
     WorkspacePermissionError,
     WorkspaceNotFoundError,
+    WorkspaceDeletionError,
     activate_project,
     approve_run,
     archive_project,
@@ -45,6 +46,7 @@ from kusama.store import (
     cancel_dataset_upload,
     compare_dataset_versions,
     create_dataset_upload_intent,
+    delete_workspace,
     delete_analysis_workspace,
     delete_agent_thread,
     delete_dataset,
@@ -366,6 +368,20 @@ def create_user_project(
     ) as error:
         raise _project_http_error(error) from error
     return ProjectCreated(project_id=project_id)
+
+
+@app.delete("/workspaces/{workspace_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user_workspace(
+    workspace_id: str,
+    user_id: str = Depends(authenticated_user_id),
+) -> Response:
+    try:
+        delete_workspace(workspace_id, user_id)
+    except (WorkspaceNotFoundError, WorkspacePermissionError, ValueError) as error:
+        raise _project_http_error(error) from error
+    except WorkspaceDeletionError as error:
+        raise HTTPException(503, str(error)) from error
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @app.post("/projects/{project_id}/activate", status_code=status.HTTP_204_NO_CONTENT)
