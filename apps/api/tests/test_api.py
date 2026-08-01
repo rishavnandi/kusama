@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from postgrest.exceptions import APIError
 
 from kusama import api, email_verification, operations
 from kusama.auth import authenticated_google_user, authenticated_user_id
@@ -87,6 +88,140 @@ def test_product_studio_uses_authorized_project_contract(monkeypatch, client):
         "project_id": PROJECT_ID,
         "runs": [],
     }
+
+
+def test_delete_deployment_reports_the_blocking_dependency(monkeypatch, client):
+    class Query:
+        def __init__(self, data=None, *, deleting=False):
+            self.data = data
+            self.deleting = deleting
+
+        def select(self, *_args):
+            return self
+
+        def eq(self, *_args):
+            return self
+
+        def maybe_single(self):
+            return self
+
+        def delete(self):
+            self.deleting = True
+            return self
+
+        def execute(self):
+            if self.deleting:
+                raise APIError(
+                    {
+                        "code": "23503",
+                        "message": (
+                            'update or delete on table "deployments" violates '
+                            'foreign key constraint '
+                            '"prediction_events_deployment_id_fkey" on table '
+                            '"prediction_events"'
+                        ),
+                    }
+                )
+            return SimpleNamespace(
+                data={"id": "deployment-1", "project_id": PROJECT_ID}
+            )
+
+    class Client:
+        def table(self, _name):
+            return Query()
+
+    monkeypatch.setattr(
+        operations,
+        "get_active_project",
+        lambda _user_id: SimpleNamespace(project_id=PROJECT_ID, role="owner"),
+    )
+    monkeypatch.setattr(operations, "get_client", Client)
+
+    response = client.delete(
+        f"/projects/{PROJECT_ID}/resources/deployments/deployment-1"
+    )
+
+    assert response.status_code == 409
+    assert response.json() == {
+        "detail": "Delete dependent resources first: prediction events."
+    }
+
+
+def test_prediction_config_exposes_key_metadata_without_secrets(monkeypatch):
+    deployment = {
+        "id": "deployment-1",
+        "project_id": PROJECT_ID,
+        "name": "production",
+        "status": "active",
+        "active_model_version_id": "model-1",
+    }
+    model = {
+        "id": "model-1",
+        "name": "model",
+        "version": 1,
+        "task": "binary_classification",
+        "input_schema": {"properties": {}},
+        "output_schema": {},
+    }
+    keys = [
+        {
+            "id": "key-1",
+            "name": "production client",
+            "key_prefix": "ksm_live_abc",
+            "rate_limit_per_minute": 60,
+            "expires_at": None,
+            "revoked_at": None,
+            "created_at": "2026-08-01T00:00:00+00:00",
+        }
+    ]
+
+    class Query:
+        def __init__(self, table):
+            self.table_name = table
+
+        def select(self, *_args):
+            return self
+
+        def eq(self, *_args):
+            return self
+
+        def single(self):
+            return self
+
+        def maybe_single(self):
+            return self
+
+        def order(self, *_args, **_kwargs):
+            return self
+
+        def execute(self):
+            data = {
+                "deployments": deployment,
+                "model_versions": model,
+                "prediction_api_keys": keys,
+            }[self.table_name]
+            return SimpleNamespace(data=data)
+
+    class Client:
+        def table(self, table):
+            return Query(table)
+
+    monkeypatch.setattr(
+        operations,
+        "get_active_project",
+        lambda _user_id: SimpleNamespace(project_id=PROJECT_ID, role="owner"),
+    )
+    monkeypatch.setattr(operations, "get_client", Client)
+    monkeypatch.setattr(
+        operations,
+        "_inference_base_url",
+        lambda: "https://inference.example.com",
+    )
+
+    result = operations.prediction_config("deployment-1", USER_ID)
+
+    assert result["api_keys"] == keys
+    assert "key_hash" not in result["api_keys"][0]
 
 
 def test_run_cancel_updates_ledger_and_propagates_event(monkeypatch, client):
