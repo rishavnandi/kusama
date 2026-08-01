@@ -5,6 +5,10 @@ import pytest
 from kusama import modal_ingestion
 
 
+def test_modal_image_includes_store_runtime_dependencies():
+    assert "redis==8.0.1" in modal_ingestion.MODAL_RUNTIME_PACKAGES
+
+
 def test_validation_stage_records_source_checksum(monkeypatch):
     payload = b"id,name\n1,Ada\n"
     monkeypatch.setattr(

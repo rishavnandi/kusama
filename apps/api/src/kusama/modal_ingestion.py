@@ -28,14 +28,16 @@ from kusama.store import (
 APP_NAME = "kusama-ingestion"
 MAX_SOURCE_BYTES = 50 * 1024 * 1024
 MAX_STAGE_RESULT_BYTES = 1024 * 1024
+MODAL_RUNTIME_PACKAGES = (
+    "duckdb==1.5.4",
+    "redis==8.0.1",
+    "supabase==2.31.0",
+    "tenacity==9.1.4",
+)
 
 image = (
     modal.Image.debian_slim(python_version="3.14")
-    .uv_pip_install(
-        "duckdb==1.5.4",
-        "supabase==2.31.0",
-        "tenacity==9.1.4",
-    )
+    .uv_pip_install(*MODAL_RUNTIME_PACKAGES)
     .add_local_python_source("kusama")
 )
 app = modal.App(APP_NAME)
