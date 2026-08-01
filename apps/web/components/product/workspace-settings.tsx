@@ -211,7 +211,7 @@ export function WorkspaceSettings({
             />
             <Button
               size="lg"
-              className="w-full sm:w-auto"
+              className="w-full sm:w-32"
               disabled={!email.trim()}
               onClick={() =>
                 void request(
@@ -283,7 +283,7 @@ export function WorkspaceSettings({
             />
             <Button
               size="lg"
-              className="w-full sm:w-auto"
+              className="w-full sm:w-32"
               disabled={!limit || Number(limit) < 0}
               onClick={() =>
                 void request(
