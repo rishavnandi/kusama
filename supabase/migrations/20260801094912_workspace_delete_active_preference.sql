@@ -195,13 +195,16 @@ begin
   where workspace_id = p_workspace_id;
   delete from public.workspace_budgets
   where workspace_id = p_workspace_id;
-  delete from public.audit_events
-  where workspace_id = p_workspace_id;
 
   delete from public.projects
   where id in (select id from _workspace_projects);
 
   delete from public.workspace_members
+  where workspace_id = p_workspace_id;
+
+  -- Project and membership audit triggers emit delete events during teardown;
+  -- remove those final rows before deleting the workspace they reference.
+  delete from public.audit_events
   where workspace_id = p_workspace_id;
 
   delete from public.workspaces
