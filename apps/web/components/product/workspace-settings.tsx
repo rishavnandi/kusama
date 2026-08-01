@@ -191,7 +191,7 @@ export function WorkspaceSettings({
         </p>
       )}
       <div className="grid lg:grid-cols-2">
-        <section className="border-b p-5 sm:p-8 lg:border-r">
+        <section className="min-h-80 border-b p-5 sm:p-8 lg:border-r">
           <div className="flex items-center gap-3">
             <MatrixGlyph name="connections" className="text-primary" />
             <h2 className="text-lg font-medium">Invite a member</h2>
@@ -249,7 +249,7 @@ export function WorkspaceSettings({
             </div>
           )}
         </section>
-        <section className="border-b p-5 sm:p-8">
+        <section className="min-h-80 border-b p-5 sm:p-8">
           <div className="flex items-center gap-3">
             <MatrixGlyph name="sparkle" className="text-primary" />
             <h2 className="text-lg font-medium">Usage and billing</h2>
