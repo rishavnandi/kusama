@@ -18,6 +18,9 @@ from kusama.store import (
 
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
 PRODUCT_APP_NAME = os.environ.get("KUSAMA_PRODUCT_MODAL_APP_NAME", "kusama-product")
+MAX_REQUESTED_TIMEOUT_SECONDS = 3600
+ISOLATED_CHILD_COMMANDS = frozenset({"training.start", "prediction.batch"})
+ISOLATED_PARENT_TIMEOUT_OVERHEAD_SECONDS = 120
 
 
 def _json_schema_type(data_type: str) -> str:
@@ -74,12 +77,28 @@ def _remote_function_name(run: dict) -> str | None:
     return function_name
 
 
+def _modal_timeout_budget(run: dict) -> int:
+    requested_timeout = min(
+        MAX_REQUESTED_TIMEOUT_SECONDS,
+        int(
+            (run.get("compute_profile") or {}).get("timeout_seconds", 120)
+        ),
+    )
+    if run["command_type"] not in ISOLATED_CHILD_COMMANDS:
+        return requested_timeout
+    return requested_timeout + ISOLATED_PARENT_TIMEOUT_OVERHEAD_SECONDS
+
+
+def _modal_run_payload(run: dict, completion_token: str) -> dict:
+    return {**run, "_remote_completion_token": completion_token}
+
+
 async def dispatch_remote_product(run: dict) -> str:
     function_name = await asyncio.to_thread(_remote_function_name, run)
     if not function_name:
         raise ValueError("Command does not require remote compute")
     compute = run.get("compute_profile") or {}
-    timeout = int(compute.get("timeout_seconds", 120))
+    timeout = _modal_timeout_budget(run)
     completion_token = _completion_token(run["command_type"], run["id"])
     await asyncio.to_thread(
         prepare_remote_execution,
@@ -115,7 +134,7 @@ async def dispatch_remote_product(run: dict) -> str:
             timeout=timeout,
         )
     call = await function.spawn.aio(
-        {**run, "_remote_completion_token": completion_token}
+        _modal_run_payload(run, completion_token)
     )
     try:
         await asyncio.to_thread(
