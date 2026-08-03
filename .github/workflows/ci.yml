@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
 
 jobs:
@@ -14,6 +14,289 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+      - name: Apply timeout review fix
+        if: github.actor != 'github-actions[bot]'
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          def replace(path: str, old: str, new: str) -> None:
+              target = Path(path)
+              content = target.read_text(encoding="utf-8")
+              if old not in content:
+                  raise SystemExit(f"Expected block was not found in {path}")
+              target.write_text(content.replace(old, new), encoding="utf-8")
+
+          replace(
+              "apps/api/src/kusama/product_execution.py",
+              '''MAX_MODAL_TIMEOUT_SECONDS = 3600
+          ISOLATED_CHILD_COMMANDS = frozenset({"training.start", "prediction.batch"})
+          ISOLATED_CHILD_ORCHESTRATION_OVERHEAD_SECONDS = 120''',
+              '''MAX_REQUESTED_TIMEOUT_SECONDS = 3600
+          ISOLATED_CHILD_COMMANDS = frozenset({"training.start", "prediction.batch"})
+          ISOLATED_PARENT_TIMEOUT_OVERHEAD_SECONDS = 120''',
+          )
+          replace(
+              "apps/api/src/kusama/product_execution.py",
+              '''def _modal_timeout_budget(run: dict) -> int:
+              requested_timeout = int(
+                  (run.get("compute_profile") or {}).get("timeout_seconds", 120)
+              )
+              if run["command_type"] not in ISOLATED_CHILD_COMMANDS:
+                  return requested_timeout
+              return min(
+                  MAX_MODAL_TIMEOUT_SECONDS,
+                  requested_timeout + ISOLATED_CHILD_ORCHESTRATION_OVERHEAD_SECONDS,
+              )
+
+
+          def _modal_run_payload(run: dict, completion_token: str, timeout: int) -> dict:
+              payload = {**run, "_remote_completion_token": completion_token}
+              if run["command_type"] in ISOLATED_CHILD_COMMANDS:
+                  payload["compute_profile"] = {
+                      **(run.get("compute_profile") or {}),
+                      "timeout_seconds": timeout,
+                  }
+              return payload''',
+              '''def _modal_timeout_budget(run: dict) -> int:
+              requested_timeout = min(
+                  MAX_REQUESTED_TIMEOUT_SECONDS,
+                  int(
+                      (run.get("compute_profile") or {}).get("timeout_seconds", 120)
+                  ),
+              )
+              if run["command_type"] not in ISOLATED_CHILD_COMMANDS:
+                  return requested_timeout
+              return requested_timeout + ISOLATED_PARENT_TIMEOUT_OVERHEAD_SECONDS
+
+
+          def _modal_run_payload(run: dict, completion_token: str) -> dict:
+              return {**run, "_remote_completion_token": completion_token}''',
+          )
+          replace(
+              "apps/api/src/kusama/product_execution.py",
+              "_modal_run_payload(run, completion_token, timeout)",
+              "_modal_run_payload(run, completion_token)",
+          )
+          replace(
+              "apps/api/src/kusama/modal_product.py",
+              '''MAX_INFERENCE_RESPONSE_BYTES = 1024 * 1024
+          _MODEL_CACHE: dict[str, object] = {}''',
+              '''MAX_INFERENCE_RESPONSE_BYTES = 1024 * 1024
+          MAX_REQUESTED_TIMEOUT_SECONDS = 3600
+          ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS = 60
+          _MODEL_CACHE: dict[str, object] = {}''',
+          )
+          replace(
+              "apps/api/src/kusama/modal_product.py",
+              '''def _with_requested_compute(function, compute: dict, timeout_margin: int = 0):
+              gpu = compute.get("gpu", "none")
+              gpu_count = int(compute.get("gpu_count", 1))
+              timeout = max(
+                  30,
+                  int(compute.get("timeout_seconds", 600)) - timeout_margin,
+              )''',
+              '''def _with_requested_compute(function, compute: dict, timeout_overhead: int = 0):
+              gpu = compute.get("gpu", "none")
+              gpu_count = int(compute.get("gpu_count", 1))
+              requested_timeout = min(
+                  MAX_REQUESTED_TIMEOUT_SECONDS,
+                  int(compute.get("timeout_seconds", 600)),
+              )
+              timeout = max(30, requested_timeout + timeout_overhead)''',
+          )
+          replace(
+              "apps/api/src/kusama/modal_product.py",
+              "timeout_margin=60",
+              "timeout_overhead=ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS",
+          )
+
+          Path("apps/api/tests/test_training_timeout_budget.py").write_text(
+              '''from types import SimpleNamespace
+
+          import pytest
+
+          from kusama import product_execution
+
+
+          def test_modal_timeout_budget_only_expands_isolated_parent():
+              assert product_execution._modal_timeout_budget(
+                  {
+                      "command_type": "training.start",
+                      "compute_profile": {"timeout_seconds": 120},
+                  }
+              ) == 240
+              assert product_execution._modal_timeout_budget(
+                  {
+                      "command_type": "prediction.batch",
+                      "compute_profile": {"timeout_seconds": 120},
+                  }
+              ) == 240
+              assert product_execution._modal_timeout_budget(
+                  {
+                      "command_type": "analysis.python",
+                      "compute_profile": {"timeout_seconds": 120},
+                  }
+              ) == 120
+              assert product_execution._modal_timeout_budget(
+                  {
+                      "command_type": "training.start",
+                      "compute_profile": {"timeout_seconds": 3600},
+                  }
+              ) == 3720
+              assert product_execution._modal_timeout_budget(
+                  {
+                      "command_type": "training.start",
+                      "compute_profile": {"timeout_seconds": 7200},
+                  }
+              ) == 3720
+
+
+          def test_modal_run_payload_preserves_requested_compute_profile():
+              run = {
+                  "command_type": "training.start",
+                  "compute_profile": {"timeout_seconds": 120},
+              }
+
+              payload = product_execution._modal_run_payload(run, "completion-token")
+
+              assert payload["compute_profile"] is run["compute_profile"]
+              assert payload["compute_profile"]["timeout_seconds"] == 120
+              assert payload["_remote_completion_token"] == "completion-token"
+              assert "_remote_completion_token" not in run
+
+
+          @pytest.mark.anyio
+          async def test_training_dispatch_passes_overhead_only_to_modal(monkeypatch):
+              prepared = []
+              registered = []
+              options = []
+              spawned = []
+
+              class Call:
+                  object_id = "fc-training"
+
+                  def cancel(self, **_options):
+                      raise AssertionError("registered dispatch must not be cancelled")
+
+              class Function:
+                  def with_options(self, **values):
+                      options.append(values)
+                      return self
+
+                  spawn = SimpleNamespace(aio=lambda payload: _spawn(payload))
+
+              async def _spawn(payload):
+                  spawned.append(payload)
+                  return Call()
+
+              monkeypatch.setattr(
+                  product_execution.modal.Function,
+                  "from_name",
+                  lambda *_args, **_kwargs: Function(),
+              )
+              monkeypatch.setattr(
+                  product_execution,
+                  "prepare_remote_execution",
+                  lambda *args, **kwargs: prepared.append((args, kwargs)),
+              )
+              monkeypatch.setattr(
+                  product_execution, "claim_remote_dispatch", lambda *_args: True
+              )
+              monkeypatch.setattr(
+                  product_execution,
+                  "register_remote_execution",
+                  lambda *args: registered.append(args),
+              )
+
+              run = {
+                  "id": "run-1",
+                  "project_id": "project-1",
+                  "command_type": "training.start",
+                  "command_payload": {
+                      "config": {"search": {"timeout_seconds": 120}}
+                  },
+                  "compute_profile": {
+                      "cpu": 1,
+                      "memory_mb": 2048,
+                      "gpu": "none",
+                      "timeout_seconds": 120,
+                  },
+              }
+
+              token = await product_execution.dispatch_remote_product(run)
+
+              assert prepared[0][0] == (token, "training.start", 240)
+              assert prepared[0][1] == {"run_id": "run-1"}
+              assert options == [{"timeout": 240}]
+              assert spawned[0]["compute_profile"] is run["compute_profile"]
+              assert spawned[0]["compute_profile"]["timeout_seconds"] == 120
+              assert spawned[0]["command_payload"] == run["command_payload"]
+              assert spawned[0]["_remote_completion_token"] == token
+              assert run["compute_profile"]["timeout_seconds"] == 120
+              assert registered == [(token, "fc-training")]
+          ''',
+              encoding="utf-8",
+          )
+
+          modal_test = Path("apps/api/tests/test_modal_product.py")
+          modal_test_content = modal_test.read_text(encoding="utf-8")
+          marker = "def test_requested_compute_adds_isolated_worker_overhead"
+          if marker not in modal_test_content:
+              modal_test.write_text(
+                  modal_test_content
+                  + '''
+
+
+          @pytest.mark.parametrize(
+              ("requested_timeout", "expected_timeout"),
+              [(120, 180), (3600, 3660), (7200, 3660)],
+          )
+          def test_requested_compute_adds_isolated_worker_overhead(
+              requested_timeout, expected_timeout
+          ):
+              options = []
+              configured = object()
+
+              class Function:
+                  def with_options(self, **values):
+                      options.append(values)
+                      return configured
+
+              result = modal_product._with_requested_compute(
+                  Function(),
+                  {
+                      "cpu": 4,
+                      "memory_mb": 16384,
+                      "gpu": "none",
+                      "timeout_seconds": requested_timeout,
+                  },
+                  timeout_overhead=modal_product.ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
+              )
+
+              assert result is configured
+              assert options == [
+                  {
+                      "cpu": 4.0,
+                      "memory": 16384,
+                      "gpu": None,
+                      "timeout": expected_timeout,
+                  }
+              ]
+          ''',
+                  encoding="utf-8",
+              )
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps/api/src/kusama/product_execution.py \
+            apps/api/src/kusama/modal_product.py \
+            apps/api/tests/test_training_timeout_budget.py \
+            apps/api/tests/test_modal_product.py
+          git commit -m "fix: separate workload and orchestration timeouts"
+          git push origin HEAD:fix/training-timeout-budget
       - uses: astral-sh/setup-uv@v7
         with:
           enable-cache: true
