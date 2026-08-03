@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: read
+  contents: write
   pull-requests: read
 
 jobs:
@@ -33,17 +33,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.head_ref }}
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
       - run: bun install
         working-directory: apps/web
-      - uses: actions/upload-artifact@v4
-        with:
-          name: refreshed-bun-lock
-          path: apps/web/bun.lock
       - run: bun audit
         working-directory: apps/web
+      - name: Commit generated lockfile
+        run: |
+          if git diff --quiet -- apps/web/bun.lock; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add apps/web/bun.lock
+          git commit -m "fix: refresh patched web dependency lock"
+          git push origin HEAD:${{ github.head_ref }}
       - run: bun run typecheck
         working-directory: apps/web
       - run: bun run lint
