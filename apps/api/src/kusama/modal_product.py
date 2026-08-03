@@ -4,8 +4,9 @@ import json
 import logging
 import os
 import re
+import subprocess
 import tarfile
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import perf_counter
@@ -26,6 +27,9 @@ MAX_REMOTE_METADATA_BYTES = 512 * 1024
 MAX_INFERENCE_RESPONSE_BYTES = 1024 * 1024
 MAX_REQUESTED_TIMEOUT_SECONDS = 3600
 ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS = 60
+ISOLATED_HANDOFF_MOUNT_PATH = "/mnt/kusama-handoff"
+MAX_MODEL_ARTIFACT_BYTES = 2 * 1024 * 1024 * 1024
+MAX_TRAINING_METADATA_BYTES = 8 * 1024 * 1024
 _MODEL_CACHE: dict[str, object] = {}
 logger = logging.getLogger(__name__)
 
@@ -74,6 +78,76 @@ def _remove_uploaded(bucket: str, paths: list[str]) -> None:
         _client().storage.from_(bucket).remove(sorted(set(paths)))
     except Exception:
         logger.exception("Unable to remove failed %s upload bundle", bucket)
+
+
+def _handoff_manifest(*paths: Path) -> dict[str, dict]:
+    manifest: dict[str, dict] = {}
+    mount = Path(ISOLATED_HANDOFF_MOUNT_PATH).resolve()
+    for path in paths:
+        resolved = path.resolve(strict=True)
+        try:
+            relative = resolved.relative_to(mount)
+        except ValueError as error:
+            raise ValueError("Isolated handoff output escaped its mount") from error
+        if len(relative.parts) != 1 or not resolved.is_file():
+            raise ValueError("Isolated handoff output is invalid")
+        with resolved.open("rb") as stream:
+            checksum = file_digest(stream, "sha256").hexdigest()
+        manifest[relative.name] = {
+            "size_bytes": resolved.stat().st_size,
+            "checksum_sha256": checksum,
+        }
+    subprocess.run(
+        ["sync", ISOLATED_HANDOFF_MOUNT_PATH],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return manifest
+
+
+def _restore_handoff_file(
+    volume,
+    manifest: dict,
+    name: str,
+    destination: Path,
+    maximum_bytes: int,
+) -> None:
+    if Path(name).name != name:
+        raise ValueError("Isolated handoff filename is invalid")
+    entry = manifest.get(name) if isinstance(manifest, dict) else None
+    if not isinstance(entry, dict):
+        raise ValueError("Isolated handoff manifest is incomplete")
+    expected_size = entry.get("size_bytes")
+    expected_checksum = entry.get("checksum_sha256")
+    if (
+        not isinstance(expected_size, int)
+        or isinstance(expected_size, bool)
+        or expected_size < 0
+        or expected_size > maximum_bytes
+        or not isinstance(expected_checksum, str)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_checksum)
+    ):
+        raise ValueError("Isolated handoff manifest is invalid")
+
+    digest = sha256()
+    total = 0
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with destination.open("wb") as output:
+            for chunk in volume.read_file(name):
+                if not isinstance(chunk, bytes):
+                    raise ValueError("Isolated handoff returned invalid bytes")
+                total += len(chunk)
+                if total > maximum_bytes:
+                    raise ValueError("Isolated handoff output exceeds its limit")
+                digest.update(chunk)
+                output.write(chunk)
+        if total != expected_size or digest.hexdigest() != expected_checksum:
+            raise ValueError("Isolated handoff output failed integrity validation")
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def _bounded_dataset_metadata(profile: dict, preview: list[dict]) -> dict:
@@ -286,7 +360,12 @@ def _split_training_frame(frame, target: str, task: str, config: dict):
         ) from error
 
 
-def _with_requested_compute(function, compute: dict, timeout_overhead: int = 0):
+def _with_requested_compute(
+    function,
+    compute: dict,
+    timeout_overhead: int = 0,
+    volumes: dict[str, modal.Volume] | None = None,
+):
     gpu = compute.get("gpu", "none")
     gpu_count = int(compute.get("gpu_count", 1))
     requested_timeout = min(
@@ -294,12 +373,21 @@ def _with_requested_compute(function, compute: dict, timeout_overhead: int = 0):
         int(compute.get("timeout_seconds", 600)),
     )
     timeout = max(30, requested_timeout + timeout_overhead)
-    return function.with_options(
-        cpu=float(compute.get("cpu", 2)),
-        memory=int(compute.get("memory_mb", 2048)),
-        gpu=None if gpu == "none" else gpu if gpu_count == 1 else f"{gpu}:{gpu_count}",
-        timeout=timeout,
-    )
+    options = {
+        "cpu": float(compute.get("cpu", 2)),
+        "memory": int(compute.get("memory_mb", 2048)),
+        "gpu": (
+            None
+            if gpu == "none"
+            else gpu
+            if gpu_count == 1
+            else f"{gpu}:{gpu_count}"
+        ),
+        "timeout": timeout,
+    }
+    if volumes is not None:
+        options["volumes"] = volumes
+    return function.with_options(**options)
 
 
 @app.function(
@@ -327,6 +415,7 @@ def train_model_source(request: dict) -> dict:
     logs = ["Training worker started"]
     with TemporaryDirectory() as directory:
         root = Path(directory)
+        handoff_root = Path(ISOLATED_HANDOFF_MOUNT_PATH)
         dataset_file = root / "dataset.parquet"
         model_dir = root / "model"
         dataset_file.write_bytes(dataset_bytes)
@@ -359,10 +448,10 @@ def train_model_source(request: dict) -> dict:
         fit_runtime_ms = int((perf_counter() - started) * 1000)
         logs.append(f"Training completed in {fit_runtime_ms}ms")
         leaderboard = predictor.leaderboard(validation_frame, silent=True)
-        archive = root / "model.tar.gz"
+        archive = handoff_root / "model.tar.gz"
         with tarfile.open(archive, "w:gz") as bundle:
             bundle.add(model_dir, arcname="model")
-        metrics_file = root / "metrics.json"
+        metrics_file = handoff_root / "metrics.json"
         metrics = {
             "leaderboard": leaderboard.head(100).to_dict(orient="records"),
             "evaluation": predictor.evaluate(validation_frame, silent=True),
@@ -373,7 +462,7 @@ def train_model_source(request: dict) -> dict:
             },
         }
         metrics_file.write_text(json.dumps(metrics, default=str), encoding="utf-8")
-        logs_file = root / "training.jsonl"
+        logs_file = handoff_root / "training.jsonl"
         logs_file.write_text(
             "".join(
                 json.dumps({"level": "info", "message": line}) + "\n" for line in logs
@@ -395,9 +484,7 @@ def train_model_source(request: dict) -> dict:
                 }
             )
         return {
-            "model_bytes": archive.read_bytes(),
-            "metrics_bytes": metrics_file.read_bytes(),
-            "logs_bytes": logs_file.read_bytes(),
+            "handoff": _handoff_manifest(archive, metrics_file, logs_file),
             "candidates": candidates,
             "child_runtime_ms": max(0, int((perf_counter() - started) * 1000)),
         }
@@ -427,27 +514,45 @@ def train_model(run: dict) -> dict:
         _download(
             "datasets", _dataset_path(payload["dataset_version_id"]), dataset_file
         )
-        child = _with_requested_compute(
-            train_model_source,
-            run.get("compute_profile") or {},
-            timeout_overhead=ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
-        )
-        result = child.remote(
-            {"dataset_bytes": dataset_file.read_bytes(), "config": payload["config"]}
-        )
-        child_runtime_ms = result.pop("child_runtime_ms")
         archive = root / "model.tar.gz"
         metrics_file = root / "metrics.json"
         logs_file = root / "training.jsonl"
-        for key, destination in (
-            ("model_bytes", archive),
-            ("metrics_bytes", metrics_file),
-            ("logs_bytes", logs_file),
-        ):
-            value = result.pop(key)
-            if not isinstance(value, bytes):
-                raise ValueError("Training worker returned an invalid artifact")
-            destination.write_bytes(value)
+        with modal.Volume.ephemeral(version=2) as handoff:
+            child = _with_requested_compute(
+                train_model_source,
+                run.get("compute_profile") or {},
+                timeout_overhead=ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
+                volumes={ISOLATED_HANDOFF_MOUNT_PATH: handoff},
+            )
+            result = child.remote(
+                {
+                    "dataset_bytes": dataset_file.read_bytes(),
+                    "config": payload["config"],
+                }
+            )
+            child_runtime_ms = result.pop("child_runtime_ms")
+            manifest = result.pop("handoff", None)
+            _restore_handoff_file(
+                handoff,
+                manifest,
+                "model.tar.gz",
+                archive,
+                MAX_MODEL_ARTIFACT_BYTES,
+            )
+            _restore_handoff_file(
+                handoff,
+                manifest,
+                "metrics.json",
+                metrics_file,
+                MAX_TRAINING_METADATA_BYTES,
+            )
+            _restore_handoff_file(
+                handoff,
+                manifest,
+                "training.jsonl",
+                logs_file,
+                MAX_TRAINING_METADATA_BYTES,
+            )
 
         base_path = f"{run['project_id']}/{run['id']}"
         artifact_path = f"{base_path}/model.tar.gz"
@@ -554,9 +659,10 @@ def batch_prediction_source(request: dict) -> dict:
         raise ValueError("Batch prediction input is unavailable")
     with TemporaryDirectory() as directory:
         root = Path(directory)
+        handoff_root = Path(ISOLATED_HANDOFF_MOUNT_PATH)
         archive = root / "model.tar.gz"
         source = root / "input.parquet"
-        output = root / "predictions.parquet"
+        output = handoff_root / "predictions.parquet"
         archive.write_bytes(model_bytes)
         source.write_bytes(dataset_bytes)
         with tarfile.open(archive, "r:gz") as bundle:
@@ -578,6 +684,8 @@ def batch_prediction_source(request: dict) -> dict:
         except AssertionError:
             pass
         payload = _bounded_dataset_payload(result, output, started)
+        payload.pop("normalized_bytes")
+        payload["handoff"] = _handoff_manifest(output)
         return payload
 
 
@@ -606,19 +714,28 @@ def run_batch_prediction(run: dict) -> dict:
         output = root / "predictions.parquet"
         _download(ARTIFACT_BUCKET, model_path, archive)
         _download("datasets", _dataset_path(payload["dataset_version_id"]), source)
-        child = _with_requested_compute(
-            batch_prediction_source,
-            run.get("compute_profile") or {},
-            timeout_overhead=ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
-        )
-        result = child.remote(
-            {
-                "model_bytes": archive.read_bytes(),
-                "dataset_bytes": source.read_bytes(),
-                "model_name": model_name,
-            }
-        )
-        output.write_bytes(result.pop("normalized_bytes"))
+        with modal.Volume.ephemeral(version=2) as handoff:
+            child = _with_requested_compute(
+                batch_prediction_source,
+                run.get("compute_profile") or {},
+                timeout_overhead=ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
+                volumes={ISOLATED_HANDOFF_MOUNT_PATH: handoff},
+            )
+            result = child.remote(
+                {
+                    "model_bytes": archive.read_bytes(),
+                    "dataset_bytes": source.read_bytes(),
+                    "model_name": model_name,
+                }
+            )
+            manifest = result.pop("handoff", None)
+            _restore_handoff_file(
+                handoff,
+                manifest,
+                "predictions.parquet",
+                output,
+                MAX_DATASET_OUTPUT_BYTES,
+            )
         path = f"{run['project_id']}/{run['id']}/predictions.parquet"
         dataset_path = f"{run['project_id']}/batch/{run['id']}/normalized.parquet"
         distribution_path = dataset_path.rsplit("/", 1)[0] + "/distributions.json"
