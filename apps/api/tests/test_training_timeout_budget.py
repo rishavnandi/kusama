@@ -5,7 +5,7 @@ import pytest
 from kusama import product_execution
 
 
-def test_modal_timeout_budget_only_expands_isolated_children():
+def test_modal_timeout_budget_only_expands_isolated_parent():
     assert product_execution._modal_timeout_budget(
         {
             "command_type": "training.start",
@@ -29,7 +29,27 @@ def test_modal_timeout_budget_only_expands_isolated_children():
             "command_type": "training.start",
             "compute_profile": {"timeout_seconds": 3600},
         }
-    ) == 3600
+    ) == 3720
+    assert product_execution._modal_timeout_budget(
+        {
+            "command_type": "training.start",
+            "compute_profile": {"timeout_seconds": 7200},
+        }
+    ) == 3720
+
+
+def test_modal_run_payload_preserves_requested_compute_profile():
+    run = {
+        "command_type": "training.start",
+        "compute_profile": {"timeout_seconds": 120},
+    }
+
+    payload = product_execution._modal_run_payload(run, "completion-token")
+
+    assert payload["compute_profile"] is run["compute_profile"]
+    assert payload["compute_profile"]["timeout_seconds"] == 120
+    assert payload["_remote_completion_token"] == "completion-token"
+    assert "_remote_completion_token" not in run
 
 
 @pytest.mark.anyio
@@ -66,7 +86,9 @@ async def test_training_dispatch_passes_overhead_only_to_modal(monkeypatch):
         "prepare_remote_execution",
         lambda *args, **kwargs: prepared.append((args, kwargs)),
     )
-    monkeypatch.setattr(product_execution, "claim_remote_dispatch", lambda *_args: True)
+    monkeypatch.setattr(
+        product_execution, "claim_remote_dispatch", lambda *_args: True
+    )
     monkeypatch.setattr(
         product_execution,
         "register_remote_execution",
@@ -93,7 +115,8 @@ async def test_training_dispatch_passes_overhead_only_to_modal(monkeypatch):
     assert prepared[0][0] == (token, "training.start", 240)
     assert prepared[0][1] == {"run_id": "run-1"}
     assert options == [{"timeout": 240}]
-    assert spawned[0]["compute_profile"]["timeout_seconds"] == 240
+    assert spawned[0]["compute_profile"] is run["compute_profile"]
+    assert spawned[0]["compute_profile"]["timeout_seconds"] == 120
     assert spawned[0]["command_payload"] == run["command_payload"]
     assert spawned[0]["_remote_completion_token"] == token
     assert run["compute_profile"]["timeout_seconds"] == 120

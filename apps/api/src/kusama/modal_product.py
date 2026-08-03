@@ -24,6 +24,8 @@ MAX_CONNECTOR_SOURCE_BYTES = 50 * 1024 * 1024
 MAX_DATASET_OUTPUT_BYTES = 50 * 1024 * 1024
 MAX_REMOTE_METADATA_BYTES = 512 * 1024
 MAX_INFERENCE_RESPONSE_BYTES = 1024 * 1024
+MAX_REQUESTED_TIMEOUT_SECONDS = 3600
+ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS = 60
 _MODEL_CACHE: dict[str, object] = {}
 logger = logging.getLogger(__name__)
 
@@ -284,13 +286,14 @@ def _split_training_frame(frame, target: str, task: str, config: dict):
         ) from error
 
 
-def _with_requested_compute(function, compute: dict, timeout_margin: int = 0):
+def _with_requested_compute(function, compute: dict, timeout_overhead: int = 0):
     gpu = compute.get("gpu", "none")
     gpu_count = int(compute.get("gpu_count", 1))
-    timeout = max(
-        30,
-        int(compute.get("timeout_seconds", 600)) - timeout_margin,
+    requested_timeout = min(
+        MAX_REQUESTED_TIMEOUT_SECONDS,
+        int(compute.get("timeout_seconds", 600)),
     )
+    timeout = max(30, requested_timeout + timeout_overhead)
     return function.with_options(
         cpu=float(compute.get("cpu", 2)),
         memory=int(compute.get("memory_mb", 2048)),
@@ -427,7 +430,7 @@ def train_model(run: dict) -> dict:
         child = _with_requested_compute(
             train_model_source,
             run.get("compute_profile") or {},
-            timeout_margin=60,
+            timeout_overhead=ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
         )
         result = child.remote(
             {"dataset_bytes": dataset_file.read_bytes(), "config": payload["config"]}
@@ -606,7 +609,7 @@ def run_batch_prediction(run: dict) -> dict:
         child = _with_requested_compute(
             batch_prediction_source,
             run.get("compute_profile") or {},
-            timeout_margin=60,
+            timeout_overhead=ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
         )
         result = child.remote(
             {

@@ -75,3 +75,41 @@ def test_regression_rejects_stratified_split(monkeypatch):
             "regression",
             {"split": {"strategy": "stratified"}},
         )
+
+
+
+@pytest.mark.parametrize(
+    ("requested_timeout", "expected_timeout"),
+    [(120, 180), (3600, 3660), (7200, 3660)],
+)
+def test_requested_compute_adds_isolated_worker_overhead(
+    requested_timeout, expected_timeout
+):
+    options = []
+    configured = object()
+
+    class Function:
+        def with_options(self, **values):
+            options.append(values)
+            return configured
+
+    result = modal_product._with_requested_compute(
+        Function(),
+        {
+            "cpu": 4,
+            "memory_mb": 16384,
+            "gpu": "none",
+            "timeout_seconds": requested_timeout,
+        },
+        timeout_overhead=modal_product.ISOLATED_CHILD_TIMEOUT_OVERHEAD_SECONDS,
+    )
+
+    assert result is configured
+    assert options == [
+        {
+            "cpu": 4.0,
+            "memory": 16384,
+            "gpu": None,
+            "timeout": expected_timeout,
+        }
+    ]

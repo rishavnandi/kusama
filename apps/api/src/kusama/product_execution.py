@@ -18,9 +18,9 @@ from kusama.store import (
 
 MODAL_ENVIRONMENT = os.environ.get("MODAL_ENVIRONMENT")
 PRODUCT_APP_NAME = os.environ.get("KUSAMA_PRODUCT_MODAL_APP_NAME", "kusama-product")
-MAX_MODAL_TIMEOUT_SECONDS = 3600
+MAX_REQUESTED_TIMEOUT_SECONDS = 3600
 ISOLATED_CHILD_COMMANDS = frozenset({"training.start", "prediction.batch"})
-ISOLATED_CHILD_ORCHESTRATION_OVERHEAD_SECONDS = 120
+ISOLATED_PARENT_TIMEOUT_OVERHEAD_SECONDS = 120
 
 
 def _json_schema_type(data_type: str) -> str:
@@ -78,25 +78,19 @@ def _remote_function_name(run: dict) -> str | None:
 
 
 def _modal_timeout_budget(run: dict) -> int:
-    requested_timeout = int(
-        (run.get("compute_profile") or {}).get("timeout_seconds", 120)
+    requested_timeout = min(
+        MAX_REQUESTED_TIMEOUT_SECONDS,
+        int(
+            (run.get("compute_profile") or {}).get("timeout_seconds", 120)
+        ),
     )
     if run["command_type"] not in ISOLATED_CHILD_COMMANDS:
         return requested_timeout
-    return min(
-        MAX_MODAL_TIMEOUT_SECONDS,
-        requested_timeout + ISOLATED_CHILD_ORCHESTRATION_OVERHEAD_SECONDS,
-    )
+    return requested_timeout + ISOLATED_PARENT_TIMEOUT_OVERHEAD_SECONDS
 
 
-def _modal_run_payload(run: dict, completion_token: str, timeout: int) -> dict:
-    payload = {**run, "_remote_completion_token": completion_token}
-    if run["command_type"] in ISOLATED_CHILD_COMMANDS:
-        payload["compute_profile"] = {
-            **(run.get("compute_profile") or {}),
-            "timeout_seconds": timeout,
-        }
-    return payload
+def _modal_run_payload(run: dict, completion_token: str) -> dict:
+    return {**run, "_remote_completion_token": completion_token}
 
 
 async def dispatch_remote_product(run: dict) -> str:
@@ -140,7 +134,7 @@ async def dispatch_remote_product(run: dict) -> str:
             timeout=timeout,
         )
     call = await function.spawn.aio(
-        _modal_run_payload(run, completion_token, timeout)
+        _modal_run_payload(run, completion_token)
     )
     try:
         await asyncio.to_thread(
