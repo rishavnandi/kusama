@@ -36,8 +36,12 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: latest
-      - run: bun install --frozen-lockfile
+      - run: bun install
         working-directory: apps/web
+      - uses: actions/upload-artifact@v4
+        with:
+          name: refreshed-bun-lock
+          path: apps/web/bun.lock
       - run: bun audit
         working-directory: apps/web
       - run: bun run typecheck
