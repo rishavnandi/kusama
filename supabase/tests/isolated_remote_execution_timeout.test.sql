@@ -25,7 +25,7 @@ insert into public.dataset_versions (
   ('5e000000-0000-0000-0000-000000000001',
    '4e000000-0000-0000-0000-000000000001', 1, 'ready', 'ready.csv', 'csv',
    'timeout/ready.csv', 'timeout/ready.parquet', 10, 2, 100, 100, 0,
-   'complete', 100, now(), '1e000000-0000-0000-0000-000000000001'),
+   'ready', 100, now(), '1e000000-0000-0000-0000-000000000001'),
   ('5e000000-0000-0000-0000-000000000002',
    '4e000000-0000-0000-0000-000000000001', 2, 'processing',
    'processing.csv', 'csv', 'timeout/processing.csv',
