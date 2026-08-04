@@ -52,7 +52,7 @@ composio==0.18.0
     # via kusama-api
 composio-client==1.42.0
     # via composio
-cryptography==49.0.0
+cryptography==50.0.0
     # via
     #   kusama-api
     #   pyjwt
