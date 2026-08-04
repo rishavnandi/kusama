@@ -143,7 +143,7 @@ mcp==1.28.1
     # via kusama-api
 mdurl==0.1.2
     # via markdown-it-py
-modal==1.5.2
+modal==1.5.3
     # via kusama-api
 multidict==6.7.1
     # via
