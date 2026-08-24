@@ -22,7 +22,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "motion": "^12.42.2",
-    "next": "16.2.12",
+    "next": "16.3.0",
     "next-themes": "^0.4.6",
     "pixelarticons": "^2.2.0",
     "posthog-js": "^1.409.0",
